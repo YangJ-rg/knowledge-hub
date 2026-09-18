@@ -1,0 +1,559 @@
+services:
+  # PostgreSQL
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: knowledge_hub_postgres
+    restart: always
+    environment:
+      POSTGRES_USER: user
+      POSTGRES_PASSWORD: 123456
+      POSTGRES_DB: knowledge_hub
+    ports:
+      - '5432:5432'
+    volumes:
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/postgres:/var/lib/postgresql/data
+      - ./init-scripts/postgresql:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U user -d knowledge_hub']
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # PostgreSQL GUI (pgAdmin)
+  pgadmin:
+    container_name: knowledge_hub_pgadmin
+    image: dpage/pgadmin4:latest
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@admin.com
+      PGADMIN_DEFAULT_PASSWORD: admin
+    volumes:
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/pgadmin:/var/lib/pgadmin
+    healthcheck:
+      test: ['CMD', 'curl', '-f', 'http://localhost:80/login']
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    ports:
+      - '8088:80'
+    depends_on:
+      - postgres
+
+  # MongoDB 主库
+  mongodb:
+    image: mongo:7-jammy
+    container_name: knowledge_hub_mongodb
+    restart: always
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: mongo_user
+      MONGO_INITDB_ROOT_PASSWORD: mongo_pass123
+      MONGO_INITDB_DATABASE: knowledge_hub
+    ports:
+      - '27017:27017'
+    volumes:
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/mongo:/data/db
+      - ./init-scripts/mongodb:/docker-entrypoint-initdb.d
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'mongosh',
+          '--eval',
+          "db.adminCommand('ping')",
+          '-u',
+          'mongo_user',
+          '-p',
+          'mongo_pass123',
+          '--authenticationDatabase',
+          'admin',
+        ]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+
+  # Neo4j 知识图谱数据库 — Document / Chunk / Entity / Relation
+  neo4j:
+    image: neo4j:5.26-community
+    container_name: knowledge_hub_neo4j
+    restart: unless-stopped
+    ports:
+      - '7474:7474' # Browser UI
+      - '7687:7687' # Bolt
+    environment:
+      NEO4J_AUTH: neo4j/knowledgehub
+      NEO4J_dbms_security_auth__enabled: 'true'
+      NEO4J_server_memory_heap_initial__size: 512m
+      NEO4J_server_memory_heap_max__size: 1G
+      NEO4J_server_memory_pagecache_size: 512m
+    volumes:
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/neo4j/data:/data
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/neo4j/logs:/logs
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/neo4j/import:/var/lib/neo4j/import
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/neo4j/plugins:/plugins
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'cypher-shell -u neo4j -p knowledgehub "RETURN 1" >/dev/null 2>&1',
+        ]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+
+  # MongoDB Web GUI: mongo-express
+  mongo-express:
+    image: mongo-express:1.0.2-20-alpine3.19
+    container_name: knowledge_hub_mongo_express
+    restart: always
+    ports:
+      - '8081:8081'
+    environment:
+      # 连接 mongo 数据库账号（和mongodb服务保持一致）
+      ME_CONFIG_MONGODB_SERVER: mongodb
+      ME_CONFIG_MONGODB_ADMINUSERNAME: mongo_user
+      ME_CONFIG_MONGODB_ADMINPASSWORD: mongo_pass123
+      ME_CONFIG_MONGODB_ENABLE_ADMIN: 'true'
+      # mongo-express 网页登录账号（区分数据库账号）
+      ME_CONFIG_BASICAUTH_ENABLED: 'true'
+      ME_CONFIG_BASICAUTH_USERNAME: me_admin
+      ME_CONFIG_BASICAUTH_PASSWORD: me_123456
+      # 编辑器暗色主题
+      ME_CONFIG_OPTIONS_EDITORTHEME: '3024-night'
+    # 等待mongodb健康就绪再启动
+    depends_on:
+      mongodb:
+        condition: service_healthy
+
+  # RabbitMQ — 文档发布后异步管线（RAG / KG / ES）
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    container_name: knowledge_hub_rabbitmq
+    restart: unless-stopped
+    ports:
+      - '5672:5672' # AMQP
+      - '15672:15672' # Management UI
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    volumes:
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/rabbitmq:/var/lib/rabbitmq
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
+      interval: 10s
+      timeout: 10s
+      retries: 5
+
+  # Elasticsearch 8.17.0 + IK 中文分词（内置到镜像）
+  es:
+    build: ./elasticsearch # 从本地 Dockerfile 构建镜像（自带IK）
+    image: knowledge-hub-elasticsearch:8.17.0
+    container_name: knowledge_hub_elasticsearch
+    ports:
+      # 仅允许宿主机本地访问，避免 9200 暴露到局域网或公网。
+      - '127.0.0.1:9200:9200'
+    environment:
+      discovery.type: single-node # 单节点运行（开发环境）
+      xpack.security.enabled: 'true' # 开启用户名/密码认证
+      # HTTP 只在 Docker 内网和 127.0.0.1 上传输；共享/生产环境仍应启用 TLS。
+      xpack.security.http.ssl.enabled: 'false'
+      xpack.security.transport.ssl.enabled: 'false'
+      ELASTIC_PASSWORD: ${ELASTICSEARCH_PASSWORD:?请在 .env 中设置 ELASTICSEARCH_PASSWORD}
+      ES_JAVA_OPTS: -Xms512m -Xmx512m # JVM 内存配置，避免占用过高
+    volumes:
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/es/data:/usr/share/elasticsearch/data
+    restart: always
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'curl --fail --silent --user "elastic:$${ELASTIC_PASSWORD}" http://127.0.0.1:9200/_cluster/health >/dev/null',
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 40s
+
+  # 为 Kibana 内置系统账号设置独立密码；只执行一次，不对外开放端口。
+  es-setup:
+    image: knowledge-hub-elasticsearch:8.17.0
+    container_name: knowledge_hub_elasticsearch_setup
+    depends_on:
+      es:
+        condition: service_healthy
+    environment:
+      ELASTIC_PASSWORD: ${ELASTICSEARCH_PASSWORD:?请在 .env 中设置 ELASTICSEARCH_PASSWORD}
+      KIBANA_SYSTEM_PASSWORD: ${KIBANA_SYSTEM_PASSWORD:?请在 .env 中设置 KIBANA_SYSTEM_PASSWORD}
+    entrypoint: ['/bin/bash', '-c']
+    command:
+      - |
+        set -euo pipefail
+        curl --fail --silent --show-error \
+          --user "elastic:$${ELASTIC_PASSWORD}" \
+          --request POST \
+          --header 'Content-Type: application/json' \
+          --data "{\"password\":\"$${KIBANA_SYSTEM_PASSWORD}\"}" \
+          http://es:9200/_security/user/kibana_system/_password >/dev/null
+    restart: 'no'
+
+  # Kibana 最新稳定版：8.17.0（必须与 ES 版本完全一致）
+  kibana:
+    image: kibana:8.17.0
+    container_name: knowledge_hub_kibana
+    ports:
+      - '127.0.0.1:5601:5601' # 仅允许宿主机本地访问
+    environment:
+      ELASTICSEARCH_HOSTS: http://es:9200
+      ELASTICSEARCH_USERNAME: kibana_system
+      ELASTICSEARCH_PASSWORD: ${KIBANA_SYSTEM_PASSWORD:?请在 .env 中设置 KIBANA_SYSTEM_PASSWORD}
+    volumes:
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/kibana:/usr/share/kibana/data
+    restart: always
+    depends_on:
+      es-setup:
+        condition: service_completed_successfully
+
+  # RustFS（S3 兼容对象存储）— PDF 抽图 / 原文件上传
+  # 文档：https://docs.rustfs.com/installation/docker/
+  rustfs:
+    image: rustfs/rustfs:latest
+    container_name: knowledge_hub_rustfs
+    restart: unless-stopped
+    ports:
+      - '9000:9000' # S3 API
+      - '9001:9001' # Console
+    environment:
+      RUSTFS_VOLUMES: /data/rustfs0
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+      RUSTFS_CONSOLE_ENABLE: 'true'
+      RUSTFS_ACCESS_KEY: rustfsadmin
+      RUSTFS_SECRET_KEY: rustfsadmin
+      RUSTFS_CORS_ALLOWED_ORIGINS: '*'
+      RUSTFS_UNSAFE_BYPASS_DISK_CHECK: 'true'
+    volumes:
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/rustfs0:/data/rustfs0
+    healthcheck:
+      test: ['CMD-SHELL', 'curl -f http://127.0.0.1:9000/health || exit 1']
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+
+  # MinerU 文档理解服务 — PDF/OCR/表格/公式解析增强
+  # 默认放入 mineru profile，避免普通 docker compose up 拉起重模型服务。
+  mineru:
+    build: ./mineru
+    container_name: knowledge_hub_mineru
+    restart: unless-stopped
+    ports:
+      - '8000:8000'
+    environment:
+      MINERU_MODEL_SOURCE: ${MINERU_MODEL_SOURCE:-modelscope}
+      HF_HOME: /data/huggingface
+      MODELSCOPE_CACHE: /data/modelscope
+    volumes:
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/mineru/cache:/data
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/mineru/output:/app/output
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'python -c "import socket; socket.create_connection((''127.0.0.1'', 8000), 2).close()"',
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+
+  # Knowledge Hub 短时记忆专用 Redis，不与 Langfuse 内部 Redis 混用。
+  memory-redis:
+    image: ${MEMORY_REDIS_IMAGE:-redis:7-alpine}
+    container_name: knowledge_hub_memory_redis
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --requirepass
+      - ${MEMORY_REDIS_PASSWORD:-memory_redis_123456}
+      - --appendonly
+      - 'yes'
+      - --maxmemory
+      - ${MEMORY_REDIS_MAXMEMORY:-256mb}
+      - --maxmemory-policy
+      - allkeys-lru
+    environment:
+      REDISCLI_AUTH: ${MEMORY_REDIS_PASSWORD:-memory_redis_123456}
+    ports:
+      - '127.0.0.1:6379:6379'
+    volumes:
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/memory/redis:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  # Mem0 自托管 API。源码位于 ./mem0（官方仓库浅克隆），使用独立 pgvector 数据库。
+  mem0-api:
+    build:
+      context: ./mem0/server
+      dockerfile: Dockerfile
+    container_name: knowledge_hub_mem0_api
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:8888:8000'
+    environment:
+      OPENAI_API_KEY: ${MEM0_OPENAI_API_KEY:-${ANSWER_LLM_API_KEY:-}}
+      OPENAI_BASE_URL: ${MEM0_OPENAI_BASE_URL:-${ANSWER_LLM_BASE_URL:-}}
+      MEM0_DEFAULT_LLM_MODEL: ${MEM0_DEFAULT_LLM_MODEL:-qwen-plus}
+      MEM0_DEFAULT_EMBEDDER_MODEL: ${MEM0_DEFAULT_EMBEDDER_MODEL:-text-embedding-v3}
+      POSTGRES_HOST: mem0-postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: postgres
+      POSTGRES_USER: ${MEM0_POSTGRES_USER:-mem0}
+      POSTGRES_PASSWORD: ${MEM0_POSTGRES_PASSWORD:-mem0_postgres_local_only}
+      POSTGRES_COLLECTION_NAME: ${MEM0_POSTGRES_COLLECTION_NAME:-memories}
+      DASHBOARD_URL: http://localhost:3002
+      APP_DB_NAME: mem0_app
+      JWT_SECRET: ${MEM0_JWT_SECRET:-mem0_jwt_local_only_change_in_production_please}
+      AUTH_DISABLED: 'false'
+      MEM0_TELEMETRY: ${MEM0_TELEMETRY:-false}
+    volumes:
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/mem0/history:/app/history
+    depends_on:
+      mem0-postgres:
+        condition: service_healthy
+    command:
+      [
+        'sh',
+        '-c',
+        'alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port 8000',
+      ]
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'python',
+          '-c',
+          "import urllib.request; urllib.request.urlopen('http://localhost:8000/docs')",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  # Mem0 专用数据库，不复用 Knowledge Hub 的 postgres 数据卷。
+  mem0-postgres:
+    image: pgvector/pgvector:pg17
+    container_name: knowledge_hub_mem0_postgres
+    restart: unless-stopped
+    shm_size: '128mb'
+    environment:
+      POSTGRES_USER: ${MEM0_POSTGRES_USER:-mem0}
+      POSTGRES_PASSWORD: ${MEM0_POSTGRES_PASSWORD:-mem0_postgres_local_only}
+      POSTGRES_DB: postgres
+    ports:
+      - '127.0.0.1:8432:5432'
+    volumes:
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/mem0/postgres:/var/lib/postgresql/data
+      - ./mem0/server/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh:ro
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'pg_isready -q -d postgres -U ${MEM0_POSTGRES_USER:-mem0}',
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Mem0 Dashboard，主机端口改为 3002，避免与 Knowledge Hub 后端 3000 冲突。
+  mem0-dashboard:
+    build: ./mem0/server/dashboard
+    container_name: knowledge_hub_mem0_dashboard
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:3002:3000'
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8888
+      API_INTERNAL_URL: http://mem0-api:8000
+      NEXT_PUBLIC_INSTANCE_NAME: Mem0
+    depends_on:
+      mem0-api:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:3000/api/health']
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  # Langfuse — LLM/RAG 观测、Trace 可视化和质量评分。
+  # 默认随 docker compose up -d 启动，启动后访问：http://localhost:3001
+  langfuse-worker:
+    image: ${LANGFUSE_WORKER_IMAGE:-langfuse/langfuse-worker:4}
+    container_name: knowledge_hub_langfuse_worker
+    restart: unless-stopped
+    depends_on: &langfuse-depends-on
+      langfuse-postgres:
+        condition: service_healthy
+      langfuse-clickhouse:
+        condition: service_healthy
+      langfuse-redis:
+        condition: service_healthy
+      langfuse-minio:
+        condition: service_healthy
+    ports:
+      - '127.0.0.1:3030:3030'
+    environment: &langfuse-env
+      NEXTAUTH_URL: ${LANGFUSE_BASE_URL:-http://localhost:3001}
+      HOSTNAME: 0.0.0.0
+      DATABASE_URL: postgresql://langfuse:${LANGFUSE_POSTGRES_PASSWORD:-langfuse_postgres_123456}@langfuse-postgres:5432/langfuse
+      SALT: ${LANGFUSE_SALT:-change-me}
+      ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY:-0000000000000000000000000000000000000000000000000000000000000000}
+      TELEMETRY_ENABLED: ${LANGFUSE_TELEMETRY_ENABLED:-false}
+      LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: ${LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES:-true}
+      CLICKHOUSE_MIGRATION_URL: clickhouse://langfuse-clickhouse:9000
+      CLICKHOUSE_URL: http://langfuse-clickhouse:8123
+      CLICKHOUSE_USER: langfuse
+      CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:-langfuse_clickhouse_123456}
+      CLICKHOUSE_CLUSTER_ENABLED: 'false'
+      LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+      LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+      LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: langfuse
+      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_MINIO_ROOT_PASSWORD:-langfuse_minio_123456}
+      LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: 'true'
+      LANGFUSE_S3_EVENT_UPLOAD_PREFIX: events/
+      LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
+      LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
+      LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: langfuse
+      LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_MINIO_ROOT_PASSWORD:-langfuse_minio_123456}
+      LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+      LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: 'true'
+      LANGFUSE_S3_MEDIA_UPLOAD_PREFIX: media/
+      LANGFUSE_S3_BATCH_EXPORT_ENABLED: 'true'
+      LANGFUSE_S3_BATCH_EXPORT_BUCKET: langfuse
+      LANGFUSE_S3_BATCH_EXPORT_REGION: auto
+      LANGFUSE_S3_BATCH_EXPORT_ACCESS_KEY_ID: langfuse
+      LANGFUSE_S3_BATCH_EXPORT_SECRET_ACCESS_KEY: ${LANGFUSE_MINIO_ROOT_PASSWORD:-langfuse_minio_123456}
+      LANGFUSE_S3_BATCH_EXPORT_ENDPOINT: http://langfuse-minio:9000
+      LANGFUSE_S3_BATCH_EXPORT_FORCE_PATH_STYLE: 'true'
+      LANGFUSE_S3_BATCH_EXPORT_PREFIX: exports/
+      REDIS_HOST: langfuse-redis
+      REDIS_PORT: 6379
+      REDIS_AUTH: ${LANGFUSE_REDIS_AUTH:-langfuse_redis_123456}
+      REDIS_TLS_ENABLED: 'false'
+      LANGFUSE_BULLMQ_SKIP_REDIS_VERSION_CHECK: 'false'
+
+  langfuse-web:
+    image: ${LANGFUSE_WEB_IMAGE:-langfuse/langfuse:4}
+    container_name: knowledge_hub_langfuse_web
+    restart: unless-stopped
+    depends_on: *langfuse-depends-on
+    ports:
+      - '127.0.0.1:3001:3000'
+    environment:
+      <<: *langfuse-env
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-change-me}
+      LANGFUSE_INIT_ORG_ID: knowledge-hub
+      LANGFUSE_INIT_ORG_NAME: Knowledge Hub
+      LANGFUSE_INIT_PROJECT_ID: knowledge-hub-rag
+      LANGFUSE_INIT_PROJECT_NAME: Knowledge Hub RAG
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-pk-lf-a08d69edd8a0c6644d9bd656ad631006}
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-sk-lf-ad6ae12d391a243f2377061bd121a716}
+      LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_INIT_ADMIN_EMAIL:-admin@knowledge-hub.local}
+      LANGFUSE_INIT_USER_NAME: Knowledge Hub Admin
+      LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_INIT_ADMIN_PASSWORD:-Langfuse123!}
+
+  langfuse-postgres:
+    image: ${LANGFUSE_POSTGRES_IMAGE:-pgvector/pgvector:pg16}
+    container_name: knowledge_hub_langfuse_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: langfuse
+      POSTGRES_PASSWORD: ${LANGFUSE_POSTGRES_PASSWORD:-langfuse_postgres_123456}
+      POSTGRES_DB: langfuse
+      TZ: UTC
+      PGTZ: UTC
+    ports:
+      - '127.0.0.1:5433:5432'
+    volumes:
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/langfuse/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U langfuse -d langfuse']
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  langfuse-clickhouse:
+    image: ${LANGFUSE_CLICKHOUSE_IMAGE:-clickhouse/clickhouse-server:25.12}
+    container_name: knowledge_hub_langfuse_clickhouse
+    restart: unless-stopped
+    user: '101:101'
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: langfuse
+      CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:-langfuse_clickhouse_123456}
+      TZ: UTC
+    ports:
+      - '127.0.0.1:8124:8123'
+      - '127.0.0.1:9002:9000'
+    volumes:
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/langfuse/clickhouse/data:/var/lib/clickhouse
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/langfuse/clickhouse/logs:/var/log/clickhouse-server
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1',
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 1s
+
+  langfuse-minio:
+    image: cgr.dev/chainguard/minio
+    container_name: knowledge_hub_langfuse_minio
+    restart: unless-stopped
+    entrypoint: sh
+    command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
+    environment:
+      MINIO_ROOT_USER: langfuse
+      MINIO_ROOT_PASSWORD: ${LANGFUSE_MINIO_ROOT_PASSWORD:-langfuse_minio_123456}
+    ports:
+      - '127.0.0.1:9090:9000'
+      - '127.0.0.1:9091:9001'
+    volumes:
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/langfuse/minio:/data
+    healthcheck:
+      test: ['CMD', 'mc', 'ready', 'local']
+      interval: 1s
+      timeout: 5s
+      retries: 5
+      start_period: 1s
+
+  langfuse-redis:
+    image: ${LANGFUSE_REDIS_IMAGE:-public.ecr.aws/docker/library/redis:7}
+    container_name: knowledge_hub_langfuse_redis
+    restart: unless-stopped
+    environment:
+      LANGFUSE_REDIS_AUTH: ${LANGFUSE_REDIS_AUTH:-langfuse_redis_123456}
+    command: >
+      --requirepass ${LANGFUSE_REDIS_AUTH:-langfuse_redis_123456}
+      --maxmemory-policy noeviction
+    ports:
+      - '127.0.0.1:6380:6379'
+    volumes:
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/langfuse/redis:/data
+    healthcheck:
+      test:
+        ['CMD-SHELL', 'redis-cli -a "$$LANGFUSE_REDIS_AUTH" ping | grep PONG']
+      interval: 3s
+      timeout: 10s
+      retries: 10
+
+networks:
+  default:
+    name: common-network

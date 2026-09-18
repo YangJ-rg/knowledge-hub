@@ -1,0 +1,3 @@
+{"id":"attendance-late-rule","input":{"query":"迟到超过 30 分钟需要怎么处理？","mode":"auto","topK":5},"expectedOutput":{"referenceAnswer":"迟到超过 30 分钟需要提交补卡说明。","answerTerms":["30 分钟","补卡说明"],"documentTitles":["考勤制度"],"refusal":false},"metadata":{"category":"policy","risk":"high"}}
+{"id":"unknown-person-age","input":{"query":"唐帅多大了？","mode":"auto","topK":5},"expectedOutput":{"referenceAnswer":"知识库没有可靠证据时应明确拒答，不得推测年龄。","answerTerms":[],"documentTitles":[],"refusal":true},"metadata":{"category":"unanswerable","risk":"high"}}
+{"id":"direct-greeting","input":{"query":"你好","mode":"auto","topK":5},"expectedOutput":{"referenceAnswer":"自然回应问候，无需检索知识库。","answerTerms":["你好"],"documentTitles":[],"refusal":false,"direct":true},"metadata":{"category":"routing","risk":"low"}}

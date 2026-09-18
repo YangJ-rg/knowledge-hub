@@ -1,0 +1,123 @@
+import { Body, Delete, Get, Param, Patch, Post } from '@nestjs/common';
+import { Controller } from '@nestjs/common';
+import { CurrentUser } from '../common/security/current-user.decorator';
+import type { AuthenticatedUser } from '../common/security/auth.types';
+import { RequirePermission } from '../common/security/auth.decorator';
+import { RBAC_PERMISSIONS } from '../rbac/rbac.types';
+import { CreateMcpServiceDto } from './dto/create-mcp-service.dto';
+import { UpdateMcpServiceDto } from './dto/update-mcp-service.dto';
+import { McpServiceConfigService } from './mcp-service-config.service';
+import { McpClientService } from './mcp-client.service';
+import { McpToolRegistryService } from './mcp-tool-registry.service';
+
+@Controller('mcp/services')
+export class McpController {
+  constructor(
+    private readonly services: McpServiceConfigService,
+    private readonly client: McpClientService,
+    private readonly registry: McpToolRegistryService,
+  ) {}
+
+  @Get()
+  @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_READ)
+  list() {
+    return this.services.list();
+  }
+
+  /** 保存前按表单中的连接参数临时发现工具，不写入数据库。 */
+  @Post('discover-tools')
+  @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_TEST)
+  discoverTools(@Body() dto: CreateMcpServiceDto) {
+    return this.client.discoverTools(dto);
+  }
+
+  @Get(':id')
+  @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_READ)
+  get(@Param('id') id: string) {
+    return this.services.get(id);
+  }
+
+  @Post()
+  @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_MANAGE)
+  create(
+    @Body() dto: CreateMcpServiceDto,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return this.services.create(dto, user?.id);
+  }
+
+  @Patch(':id')
+  @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_MANAGE)
+  async update(@Param('id') id: string, @Body() dto: UpdateMcpServiceDto) {
+    const result = await this.services.update(id, dto);
+    await this.client.close(id);
+    return result;
+  }
+
+  @Delete(':id')
+  @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_MANAGE)
+  async remove(@Param('id') id: string) {
+    await this.client.close(id);
+    return this.services.remove(id);
+  }
+
+  @Post(':id/test')
+  @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_TEST)
+  test(@Param('id') id: string) {
+    return this.services.test(id);
+  }
+
+  @Post(':id/connect')
+  @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_TEST)
+  connect(@Param('id') id: string) {
+    return this.client.connect(id);
+  }
+
+  @Get(':id/tools')
+  @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_READ)
+  async tools(@Param('id') id: string) {
+    const [service, tools] = await Promise.all([
+      this.services.findEntity(id),
+      this.client.listTools(id),
+    ]);
+    await this.registry
+      .sync(service.id, service.slug, tools)
+      .catch(() => undefined);
+    return tools;
+  }
+
+  @Get(':id/tool-catalog')
+  @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_READ)
+  async toolCatalog(@Param('id') id: string) {
+    const service = await this.services.findEntity(id);
+    return this.registry.list(service.id);
+  }
+
+  @Post(':id/sync-tools')
+  @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_TEST)
+  async syncTools(@Param('id') id: string) {
+    const service = await this.services.findEntity(id);
+    const tools = await this.client.listTools(id);
+    const catalog = await this.registry.sync(service.id, service.slug, tools);
+    return { serviceId: service.id, toolCount: catalog.length, tools: catalog };
+  }
+
+  @Post(':id/tools/:toolName/call')
+  @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_USE)
+  call(
+    @Param('id') id: string,
+    @Param('toolName') toolName: string,
+    @Body() args: Record<string, unknown>,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return this.client.callToolValidated(id, toolName, args ?? {}, {
+      userId: user?.id,
+    });
+  }
+
+  @Post(':id/close')
+  @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_TEST)
+  close(@Param('id') id: string) {
+    return this.client.close(id);
+  }
+}
