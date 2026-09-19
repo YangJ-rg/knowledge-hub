@@ -35,7 +35,7 @@ export default new DataSource({
   host: process.env.POSTGRES_HOST ?? 'localhost',
   port: Number(process.env.POSTGRES_PORT ?? 5432),
   username: process.env.POSTGRES_USER ?? 'user',
-  password: process.env.POSTGRES_PASSWORD ?? '123456',
+  password: process.env.POSTGRES_PASSWORD ?? '',
   database: process.env.POSTGRES_DB ?? 'knowledge_hub',
   entities: [
     DocumentEntity,

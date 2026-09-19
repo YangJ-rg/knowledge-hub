@@ -5,6 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BACKEND_IMAGE="${KNOWLEDGE_HUB_BACKEND_IMAGE:-knowledge-hub-backend:latest}"
 FRONTEND_IMAGE="${KNOWLEDGE_HUB_FRONTEND_IMAGE:-knowledge-hub-frontend:latest}"
 ELASTICSEARCH_IMAGE="${KNOWLEDGE_HUB_ELASTICSEARCH_IMAGE:-knowledge-hub-elasticsearch:8.17.0}"
+MINERU_IMAGE="${KNOWLEDGE_HUB_MINERU_IMAGE:-knowledge-hub-mineru:latest}"
 PLATFORMS="${DOCKER_PLATFORMS:-linux/amd64,linux/arm64}"
 
 require_docker() {
@@ -28,17 +29,18 @@ build_local() {
     --project-directory "$ROOT_DIR" \
     --file "$ROOT_DIR/docker-compose.yml" \
     "${env_args[@]}" \
-    build backend frontend es
+    build backend frontend es mineru
 }
 
 push_multiarch() {
-  if [[ "$BACKEND_IMAGE" != */* || "$FRONTEND_IMAGE" != */* || "$ELASTICSEARCH_IMAGE" != */* ]]; then
+  if [[ "$BACKEND_IMAGE" != */* || "$FRONTEND_IMAGE" != */* || "$ELASTICSEARCH_IMAGE" != */* || "$MINERU_IMAGE" != */* ]]; then
     cat >&2 <<EOF
 Error: Docker Hub image names must include a namespace before pushing.
 Example:
   KNOWLEDGE_HUB_BACKEND_IMAGE=your-user/knowledge-hub-backend:latest \\
   KNOWLEDGE_HUB_FRONTEND_IMAGE=your-user/knowledge-hub-frontend:latest \\
   KNOWLEDGE_HUB_ELASTICSEARCH_IMAGE=your-user/knowledge-hub-elasticsearch:8.17.0 \\
+  KNOWLEDGE_HUB_MINERU_IMAGE=your-user/knowledge-hub-mineru:latest \\
   pnpm run docker:push
 EOF
     exit 1
@@ -66,13 +68,20 @@ EOF
     --tag "$ELASTICSEARCH_IMAGE" \
     --push \
     "$ROOT_DIR/knowledge-hub-backend/elasticsearch"
+
+  echo "Building and pushing $MINERU_IMAGE for $PLATFORMS"
+  docker buildx build \
+    --platform "$PLATFORMS" \
+    --tag "$MINERU_IMAGE" \
+    --push \
+    "$ROOT_DIR/knowledge-hub-backend/mineru"
 }
 
 pull_images() {
   docker compose \
     --project-directory "$ROOT_DIR" \
     --file "$ROOT_DIR/docker-compose.yml" \
-    pull backend frontend es
+    pull backend frontend es mineru
 }
 
 require_docker

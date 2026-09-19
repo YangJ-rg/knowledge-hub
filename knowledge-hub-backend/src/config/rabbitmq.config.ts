@@ -26,10 +26,9 @@ export const RABBITMQ_CONFIG_NAMESPACE = 'rabbitmq';
 const rabbitMqConfig = registerAs(
   RABBITMQ_CONFIG_NAMESPACE,
   (): RabbitMqConfig => ({
-    // 约定只有显式写成字符串 "false" 才关闭 MQ；
-    // 这样本地不配 `.env` 时，默认仍然会尝试连本机 RabbitMQ。
+    // 约定只有显式写成字符串 "false" 才关闭 MQ。
     enabled: process.env.RABBITMQ_ENABLED?.toLowerCase() !== 'false',
-    url: process.env.RABBITMQ_URL ?? 'amqp://guest:guest@localhost:5672',
+    url: process.env.RABBITMQ_URL ?? 'amqp://localhost:5672',
     connectTimeoutMs: Number(process.env.RABBITMQ_CONNECT_TIMEOUT_MS ?? 15000),
     // 消费侧失败后的延迟重试时间：消息先进入 retry queue，TTL 到期后死信回主 exchange。
     retryDelayMs: Number(process.env.RABBITMQ_RETRY_DELAY_MS ?? 30000),

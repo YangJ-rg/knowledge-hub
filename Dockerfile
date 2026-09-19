@@ -14,7 +14,7 @@ RUN pnpm install --frozen-lockfile
 
 FROM backend-deps AS backend-build
 COPY knowledge-hub-backend/ ./
-RUN pnpm run build && pnpm prune --prod
+RUN pnpm run build && CI=true pnpm prune --prod
 
 FROM node:${NODE_VERSION} AS backend
 ENV NODE_ENV=production \

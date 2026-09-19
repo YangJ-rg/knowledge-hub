@@ -34,8 +34,8 @@ const rustfsConfig = registerAs(RUSTFS_CONFIG_NAMESPACE, (): RustfsConfig => {
     // 这样本地开发时即使没有配置 `.env`，也能默认连到本地 RustFS/MinIO。
     enabled: process.env.RUSTFS_ENABLED?.toLowerCase() !== 'false',
     endpoint,
-    accessKey: process.env.RUSTFS_ACCESS_KEY ?? 'rustfsadmin',
-    secretKey: process.env.RUSTFS_SECRET_KEY ?? 'rustfsadmin',
+    accessKey: process.env.RUSTFS_ACCESS_KEY ?? '',
+    secretKey: process.env.RUSTFS_SECRET_KEY ?? '',
     region: process.env.RUSTFS_REGION ?? 'us-east-1',
     bucket: process.env.RUSTFS_BUCKET ?? 'knowledge-hub',
     // `publicUrl` 允许与 SDK 连接地址分离：

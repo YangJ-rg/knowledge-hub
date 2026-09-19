@@ -54,20 +54,14 @@ pnpm run docker:logs
 pnpm run docker:down
 ```
 
-默认部署会启动应用及其核心基础设施服务。管理工具和重量级可选服务通过 Compose profiles 按需启用：
+默认部署会启动应用、核心基础设施、MinerU 和 Langfuse。管理工具和 Mem0 仍通过 Compose profiles 按需启用：
 
 ```bash
 # PostgreSQL、MongoDB 和 Elasticsearch 管理界面
 docker compose --profile admin up -d
 
-# MinerU 文档解析服务
-docker compose --profile mineru up -d
-
 # Mem0 长期记忆服务
 docker compose --profile mem0 up -d
-
-# Langfuse 可观测性服务
-docker compose --profile observability up -d
 ```
 
 ## 推送应用镜像到 Docker Hub
@@ -78,30 +72,43 @@ docker compose --profile observability up -d
 docker login
 ```
 
-构建并推送 AMD64 和 ARM64 架构的后端、前端以及带 IK 中文分词插件的 Elasticsearch 镜像：
+当前 Docker Hub 套餐使用一个私有仓库，并通过不同标签保存后端、前端、带 IK 中文分词插件的 Elasticsearch 和 MinerU 镜像。当前发布使用的 Linux AMD64 镜像为：
 
 ```bash
-KNOWLEDGE_HUB_BACKEND_IMAGE=your-user/knowledge-hub-backend:latest \
-KNOWLEDGE_HUB_FRONTEND_IMAGE=your-user/knowledge-hub-frontend:latest \
-KNOWLEDGE_HUB_ELASTICSEARCH_IMAGE=your-user/knowledge-hub-elasticsearch:8.17.0 \
+yangjia8620/knowledge-hub-backend:backend-2026.09.19
+yangjia8620/knowledge-hub-backend:frontend-2026.09.19
+yangjia8620/knowledge-hub-backend:elasticsearch-8.17.0-ik
+yangjia8620/knowledge-hub-backend:mineru-2026.09.19
+```
+
+如需发布新版本或同时支持 AMD64、ARM64，可指定新标签后使用项目脚本：
+
+```bash
+KNOWLEDGE_HUB_BACKEND_IMAGE=yangjia8620/knowledge-hub-backend:backend-<version> \
+KNOWLEDGE_HUB_FRONTEND_IMAGE=yangjia8620/knowledge-hub-backend:frontend-<version> \
+KNOWLEDGE_HUB_ELASTICSEARCH_IMAGE=yangjia8620/knowledge-hub-backend:elasticsearch-8.17.0-ik-<version> \
+KNOWLEDGE_HUB_MINERU_IMAGE=yangjia8620/knowledge-hub-backend:mineru-<version> \
 pnpm run docker:push
 ```
 
-请将 `your-user` 替换为实际的 Docker Hub 用户名。
-
 ## 服务器部署
 
-在服务器根目录 `.env` 中配置与推送时相同的三个镜像名称，然后执行：
+该仓库为私有仓库，因此服务器需要先登录 Docker Hub：
+
+```bash
+docker login --username yangjia8620
+```
+
+建议输入只具备读取权限的 Docker Hub Personal Access Token，而不是账号密码。然后在服务器根目录 `.env` 中配置上述四个镜像名称，再执行：
 
 ```bash
 pnpm run docker:pull
 docker compose up -d --no-build
 ```
 
-`mineru` 和 `mem0` profile 包含需要根据项目源码构建的可选镜像，不包含在 `docker:push` 的默认推送范围内。启用这些服务时，需要在部署服务器上进行构建：
+Mem0 仍包含需要根据项目源码构建的可选镜像。启用该服务时，需要在部署服务器上进行构建：
 
 ```bash
-docker compose --profile mineru up -d --build
 docker compose --profile mem0 up -d --build
 ```
 

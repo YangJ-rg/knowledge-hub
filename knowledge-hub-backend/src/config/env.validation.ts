@@ -274,6 +274,52 @@ export function validateEnv(config: Env): Env {
   boolValue(config, 'AGENT_SECURITY_BLOCK_HIGH_RISK_INPUT', true);
   boolValue(config, 'MCP_AGENT_ENABLED', false);
 
+  if (stringValue(config, 'NODE_ENV') === 'production') {
+    requireAny(
+      config,
+      ['POSTGRES_PASSWORD'],
+      'production database credentials are required',
+    );
+    requireAny(
+      config,
+      ['MONGO_URI'],
+      'production MongoDB credentials are required',
+    );
+    if (boolValue(config, 'RABBITMQ_ENABLED', true)) {
+      requireAny(
+        config,
+        ['RABBITMQ_URL'],
+        'production RabbitMQ credentials are required',
+      );
+    }
+    if (boolValue(config, 'NEO4J_ENABLED', false)) {
+      requireAny(
+        config,
+        ['NEO4J_PASSWORD'],
+        'production Neo4j credentials are required',
+      );
+    }
+    if (boolValue(config, 'SHORT_TERM_MEMORY_ENABLED', true)) {
+      requireAny(
+        config,
+        ['SHORT_TERM_MEMORY_REDIS_URL'],
+        'production short-term memory credentials are required',
+      );
+    }
+    if (boolValue(config, 'RUSTFS_ENABLED', true)) {
+      requireAny(
+        config,
+        ['RUSTFS_ACCESS_KEY'],
+        'production object storage credentials are required',
+      );
+      requireAny(
+        config,
+        ['RUSTFS_SECRET_KEY'],
+        'production object storage credentials are required',
+      );
+    }
+  }
+
   const modelConfigKey = stringValue(config, 'MODEL_CONFIG_ENCRYPTION_KEY');
   if (modelConfigKey && modelConfigKey.length < 32) {
     throw new Error(

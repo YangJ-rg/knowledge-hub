@@ -27,8 +27,7 @@ const shortTermMemoryConfig = registerAs(
   (): ShortTermMemoryConfig => ({
     enabled: parseBoolean(process.env.SHORT_TERM_MEMORY_ENABLED, true),
     redisUrl:
-      process.env.SHORT_TERM_MEMORY_REDIS_URL ??
-      'redis://:memory_redis_123456@localhost:6379/0',
+      process.env.SHORT_TERM_MEMORY_REDIS_URL ?? 'redis://localhost:6379/0',
     keyPrefix: process.env.SHORT_TERM_MEMORY_KEY_PREFIX ?? 'kh:stm:v1',
     ttlSeconds: Number(process.env.SHORT_TERM_MEMORY_TTL_SECONDS ?? 86400),
     maxItems: Number(process.env.SHORT_TERM_MEMORY_MAX_ITEMS ?? 32),

@@ -5,8 +5,7 @@ async function main() {
   const shortTermConfig = {
     enabled: true,
     redisUrl:
-      process.env.SHORT_TERM_MEMORY_REDIS_URL ??
-      'redis://:memory_redis_123456@localhost:6379/0',
+      process.env.SHORT_TERM_MEMORY_REDIS_URL ?? 'redis://localhost:6379/0',
     keyPrefix: 'kh:stm:probe:v1',
     ttlSeconds: 120,
     maxItems: 4,

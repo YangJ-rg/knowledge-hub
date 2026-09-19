@@ -66,7 +66,7 @@ export const postgresConfig = registerAs(
     host: process.env.POSTGRES_HOST ?? 'localhost',
     port: Number(process.env.POSTGRES_PORT ?? 5432),
     username: process.env.POSTGRES_USER ?? 'user',
-    password: process.env.POSTGRES_PASSWORD ?? '123456',
+    password: process.env.POSTGRES_PASSWORD ?? '',
     database: process.env.POSTGRES_DB ?? 'knowledge_hub',
   }),
 );
@@ -81,9 +81,7 @@ export const postgresConfig = registerAs(
 export const mongoConfig = registerAs(
   MONGO_CONFIG_NAMESPACE,
   (): MongoConfig => ({
-    uri:
-      process.env.MONGO_URI ??
-      'mongodb://mongo_user:mongo_pass123@localhost:27017/knowledge_hub?authSource=admin',
+    uri: process.env.MONGO_URI ?? 'mongodb://localhost:27017/knowledge_hub',
   }),
 );
 

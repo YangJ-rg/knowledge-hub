@@ -25,7 +25,7 @@ const neo4jConfig = registerAs(NEO4J_CONFIG_NAMESPACE, (): Neo4jConfig => ({
   enabled: parseBoolean(process.env.NEO4J_ENABLED, false),
   uri: process.env.NEO4J_URI || 'bolt://localhost:7687',
   user: process.env.NEO4J_USER || 'neo4j',
-  password: process.env.NEO4J_PASSWORD || 'knowledgehub',
+  password: process.env.NEO4J_PASSWORD || '',
   database: process.env.NEO4J_DATABASE || 'neo4j',
 }));
 
