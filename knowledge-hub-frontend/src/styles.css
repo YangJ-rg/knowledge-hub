@@ -1018,6 +1018,21 @@ button {
   color: #24282f;
 }
 
+.message-row.assistant .bubble.is-typing > p:last-of-type::after {
+  display: inline-block;
+  width: 1px;
+  height: 1em;
+  margin-left: 3px;
+  vertical-align: -0.12em;
+  background: #6f7782;
+  content: "";
+  animation: answer-caret-blink .8s steps(1, end) infinite;
+}
+
+@keyframes answer-caret-blink {
+  50% { opacity: 0; }
+}
+
 .message-row.user .bubble {
   font-size: 13.5px;
   line-height: 1.62;

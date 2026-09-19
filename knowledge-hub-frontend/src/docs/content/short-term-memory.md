@@ -168,7 +168,7 @@ constraint.answer_language
 
 ## Redis 部署
 
-`docker-compose.yml` 中的 `memory-redis` 是 Knowledge Hub 专用实例，不复用 `langfuse-redis`。两者需要独立管理容量、密码、淘汰策略和故障边界。
+项目根目录 `docker-compose.yml` 中的 `memory-redis` 是 Knowledge Hub 专用实例，不复用 `langfuse-redis`。两者需要独立管理容量、密码、淘汰策略和故障边界。以下 Compose 命令均在项目根目录执行：
 
 ```bash
 docker compose up -d memory-redis
@@ -183,7 +183,9 @@ pnpm run short-memory:probe
 redis://:memory_redis_123456@localhost:6379/0
 ```
 
-如果后端也运行在 Compose 网络内，主机名改为 `memory-redis`。
+Compose 启动的后端使用根 `.env` 中的
+`SHORT_TERM_MEMORY_CONTAINER_REDIS_URL` 连接 `memory-redis`；宿主机直接
+运行时继续使用 `SHORT_TERM_MEMORY_REDIS_URL`，无需来回修改同一变量。
 
 ## 数据结构
 

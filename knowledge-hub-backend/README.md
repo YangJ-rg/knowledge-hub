@@ -17,10 +17,12 @@ NestJS backend for document upload, parsing, search, RAG retrieval, answer gener
 
 ## Local Setup
 
-Before starting Elasticsearch for the first time, add two independent random
-passwords to the ignored local `.env` file:
+The infrastructure Compose file now lives at the repository root. Before
+starting Elasticsearch for the first time, copy the root environment template
+and add two independent random passwords to the ignored root `.env` file:
 
 ```bash
+cp .env.example .env
 openssl rand -hex 32
 openssl rand -hex 32
 ```
@@ -33,16 +35,22 @@ ELASTICSEARCH_PASSWORD=<a-unique-random-password>
 KIBANA_SYSTEM_PASSWORD=<another-unique-random-password>
 ```
 
-`docker-compose.yml` refuses to start Elasticsearch or Kibana when either
+The root `docker-compose.yml` refuses to start Elasticsearch or Kibana when either
 password is missing. Do not commit these values or reuse them outside the local
 environment.
 
 ```bash
-pnpm install
+pnpm run install:all
 docker compose up -d postgres mongodb rabbitmq memory-redis es rustfs
-pnpm run migration:run
-pnpm run start:dev
+pnpm --dir knowledge-hub-backend run migration:run
+pnpm --dir knowledge-hub-backend run start:dev
 ```
+
+Run these commands from the repository root. The backend, frontend development
+server, maintenance scripts, migrations, and Compose all read the root `.env`.
+Host-facing variables use addresses such as `localhost`; Compose maps them to
+container-only variables such as `MONGO_CONTAINER_URI` and service names such
+as `postgres`, `mongodb`, and `es`.
 
 For a lightweight upload-parse check without object storage:
 
@@ -57,7 +65,10 @@ curl -v --max-time 15 -X POST http://localhost:3000/documents/upload/parse \
 
 ## Environment
 
-Use the local `.env` file as the source of truth. Startup validates numeric ranges, boolean values, required API keys for explicitly enabled features, and URL-shaped settings.
+Use the repository root `.env` as the single configuration source for direct
+development, maintenance commands, migrations, and the integrated Compose
+deployment. Startup validates numeric ranges, boolean values, required API keys
+for explicitly enabled features, and URL-shaped settings.
 
 Important toggles:
 
@@ -191,6 +202,6 @@ Agent 安全边界、Prompt Injection 防御、工具调用限制、模型密钥
 ## Runtime Notes
 
 - `volumes/` contains local Docker data and is ignored by git.
-- `.env` is ignored and used as the local runtime configuration source.
+- The root `.env` is ignored and is the only runtime configuration file; do not create a second environment file inside the backend or frontend directory.
 - API key auth is off by default for local development.
 - The in-memory rate limiter is process-local. Use an edge gateway or Redis-backed limiter for multi-instance production deployments.

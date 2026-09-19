@@ -301,6 +301,7 @@ Neo4j 未启用或连接失败时，概览与列表返回空结果而不是让�
 ```bash
 NEO4J_ENABLED=true
 NEO4J_URI=bolt://localhost:7687
+NEO4J_CONTAINER_URI=bolt://neo4j:7687
 NEO4J_USER=neo4j
 NEO4J_PASSWORD=knowledgehub
 NEO4J_DATABASE=neo4j
@@ -336,6 +337,8 @@ KG_LLM_MAX_BATCHES=20
 ## 手动验证 {#manual-verification}
 
 启动 Neo4j：
+
+以下 Compose 命令在项目根目录执行：
 
 ```bash
 docker compose up -d neo4j

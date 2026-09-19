@@ -22,6 +22,8 @@ import {
 import { Code2, LoaderCircle, Star, ThumbsDown, ThumbsUp } from '@lucide/vue';
 import { createAskSseTransport } from '../lib/askSseTransport';
 import { stripCitationMarkers } from '../lib/citationMarkers';
+import { getLatestFinishedMcpCall, mergeMcpCallEvents } from '../lib/mcpCalls';
+import { advanceTypewriterText } from '../lib/typewriter';
 import { getCurrentUserContext } from '../lib/userContext';
 import { createMcpFormValues, normalizeMcpArguments } from '../lib/mcpInput';
 import AppHeader from '../components/AppHeader.vue';
@@ -66,6 +68,7 @@ const feedbackState = ref({});
 const feedbackAnimationState = ref({});
 const mcpInputState = ref({});
 const mcpInputTargets = ref({});
+const mcpCallsByUserMessageId = ref({});
 const mobileSidebarOpen = ref(false);
 const sidebarSettingsVisible = ref(false);
 const modelConfigVisible = ref(false);
@@ -189,6 +192,11 @@ let conversationOpenRevision = 0;
 let chatInitializationPromise = Promise.resolve();
 let activeQuestionRunId = 0;
 let activeAnswerUserMessageId = null;
+let activeTypewriterSessionId = '';
+const typewriterContent = ref({});
+const typewriterTargets = new Map();
+const TYPEWRITER_INTERVAL_MS = 18;
+let typewriterTimer = null;
 const mcpAnswerUserMessageIds = new Map();
 const pendingQuestionIdsByLocalMessageId = new Map();
 let mcpInputRecoveryTimer = null;
@@ -248,6 +256,7 @@ const { messages, status, error, sendMessage, stop, clearError } = useChat({
       return;
     }
     if (part.type === 'data-mcp-call') {
+      registerMcpCallEvent(part.data);
       const tool = part.data?.tool;
       if (typeof tool === 'string' && tool) {
         processingStageMessage.value = part.data.status === 'started'
@@ -314,20 +323,30 @@ const displayMessages = computed(() => {
   const baseMessages = sourceMessages.map((message, index) => {
     const evaluation = getMessageEvaluation(message);
     const local = feedbackState.value[message.id] ?? {};
+    const fullContent = getMessageText(message);
+    const animatedContent = message.role === 'assistant'
+      ? typewriterContent.value[getTypewriterMessageKey(message)]
+      : undefined;
+    const content = animatedContent ?? fullContent;
+    const isTyping = animatedContent !== undefined && content !== fullContent;
     return {
       id: message.id,
       role: message.role,
-      content: getMessageText(message),
+      content,
+      isTyping,
       code: getMessageCode(),
       mcpInputRequests: getMessageMcpInputRequests(message),
-      mcpCalls: getMessageMcpCalls(message),
+      mcpCalls: getMessageMcpCalls(
+        message,
+        getLiveMcpCallsForAssistant(sourceMessages, index),
+      ),
       time: formatMessageTime(getMessageCreatedAt(message, index)),
       evaluation: { ...evaluation, ...local },
       feedbackAnimation: feedbackAnimationState.value[message.id] ?? null,
       durationText: getMessageDurationText(message),
       // data-done 是服务端明确发出的回答完成信号。仅依赖全局 status
       // 会在自动处理下一条问题或状态切换的瞬间，把读秒文案挂在上一条答案上。
-      isCompleted: hasCompletedAnswer(message),
+      isCompleted: hasCompletedAnswer(message) && !isTyping,
     };
   });
   const requestsByAssistant = new Map();
@@ -612,6 +631,7 @@ async function dispatchQuestion(
   const sessionId = String(conversation.id);
   messagesSessionId.value = sessionId;
   activeAnswerUserMessageId = visibleUserMessage.id;
+  activeTypewriterSessionId = sessionId;
   scheduleAnswerDeliveryRecovery(visibleUserMessage, runId);
   await nextTick();
   scrollToBottom();
@@ -1037,6 +1057,79 @@ function scrollToBottom() {
   messageList.value.scrollTop = messageList.value.scrollHeight;
 }
 
+function getTypewriterMessageKey(message) {
+  return String(message?.id || '');
+}
+
+function scheduleTypewriterTick() {
+  if (typewriterTimer || !typewriterTargets.size) return;
+  typewriterTimer = window.setTimeout(runTypewriterTick, TYPEWRITER_INTERVAL_MS);
+}
+
+function runTypewriterTick() {
+  typewriterTimer = null;
+  const nextContent = { ...typewriterContent.value };
+  let changed = false;
+
+  for (const [messageId, target] of typewriterTargets) {
+    const current = nextContent[messageId] ?? '';
+    const next = advanceTypewriterText(current, target);
+    if (next !== current) {
+      nextContent[messageId] = next;
+      changed = true;
+    }
+    if (next === target) typewriterTargets.delete(messageId);
+  }
+
+  if (changed) {
+    typewriterContent.value = nextContent;
+    void nextTick().then(scrollToBottom);
+  }
+  scheduleTypewriterTick();
+}
+
+function syncCurrentAnswerTypewriter(messageList) {
+  if (
+    !activeAnswerUserMessageId ||
+    !activeTypewriterSessionId ||
+    String(messagesSessionId.value) !== activeTypewriterSessionId
+  ) return;
+
+  let userIndex = messageList.findIndex(
+    (message) => message.id === activeAnswerUserMessageId && message.role === 'user',
+  );
+  // 持久化补偿会把前端临时 ID 换成数据库 ID，但当前问题仍是最后一条用户消息。
+  if (userIndex < 0) {
+    userIndex = messageList.findLastIndex((message) => message.role === 'user');
+  }
+  const assistantIndex = userIndex >= 0
+    ? findAssistantAfterUser(messageList, userIndex)
+    : -1;
+  if (assistantIndex < 0) return;
+
+  const assistant = messageList[assistantIndex];
+  const messageId = getTypewriterMessageKey(assistant);
+  const target = getMessageText(assistant);
+  if (!messageId || !target) return;
+
+  const current = typewriterContent.value[messageId];
+  if (current === undefined || !target.startsWith(current)) {
+    typewriterContent.value = {
+      ...typewriterContent.value,
+      [messageId]: '',
+    };
+  }
+
+  typewriterTargets.set(messageId, target);
+  scheduleTypewriterTick();
+}
+
+function stopTypewriter() {
+  if (typewriterTimer) window.clearTimeout(typewriterTimer);
+  typewriterTimer = null;
+  typewriterTargets.clear();
+}
+
 function getMessageText(message) {
   if (!Array.isArray(message.parts)) return '';
 
@@ -1250,31 +1343,60 @@ function mergeMcpInputRequests(existing = [], incoming = []) {
   return [...requests.values()];
 }
 
-function getMessageMcpCalls(message) {
+function registerMcpCallEvent(event) {
+  if (!activeAnswerUserMessageId || !event?.id) return;
+  const current = mcpCallsByUserMessageId.value[activeAnswerUserMessageId] ?? [];
+  mcpCallsByUserMessageId.value = {
+    ...mcpCallsByUserMessageId.value,
+    [activeAnswerUserMessageId]: mergeMcpCallEvents(current, [event]),
+  };
+}
+
+function getLiveMcpCallsForAssistant(messageList, assistantIndex) {
+  if (messageList[assistantIndex]?.role !== 'assistant') return [];
+  let userIndex = assistantIndex - 1;
+  while (userIndex >= 0 && messageList[userIndex]?.role !== 'user') userIndex -= 1;
+  const userMessageId = messageList[userIndex]?.id;
+  const direct = mcpCallsByUserMessageId.value[userMessageId] ?? [];
+  if (direct.length) return direct;
+
+  // 持久化补偿可能会把临时用户消息 ID 替换为数据库 ID。当前回答仍需读取
+  // 本轮缓存，避免 SSE 已结束但调用详情随临时 ID 一起丢失。
+  const isCurrentAnswer =
+    String(messagesSessionId.value) === activeTypewriterSessionId &&
+    findAssistantAfterUser(messageList, userIndex) === assistantIndex &&
+    !messageList.slice(assistantIndex + 1).some((item) => item.role === 'user');
+  return isCurrentAnswer
+    ? mcpCallsByUserMessageId.value[activeAnswerUserMessageId] ?? []
+    : [];
+}
+
+function getMessageMcpCalls(message, liveCalls = []) {
   if (message.hideMcpCallDetails) return [];
-  if (!Array.isArray(message.parts)) return [];
-  const calls = new Map();
-  for (const part of message.parts) {
+  const streamedEvents = [];
+  for (const part of message.parts ?? []) {
     if (part?.type !== 'data-mcp-call' || !part.data?.id) continue;
-    const previous = calls.get(part.data.id) ?? {};
-    calls.set(part.data.id, { ...previous, ...part.data });
+    streamedEvents.push(part.data);
   }
-  const streamedCalls = [...calls.values()].filter(
-    (call) => call.status !== 'started',
+  const latestStreamedCall = getLatestFinishedMcpCall(
+    mergeMcpCallEvents(streamedEvents, liveCalls),
   );
   // 当前流式消息同时包含 data-mcp-call 和 data-done。已有实时终态记录时
   // 直接使用它，避免再从 data-done 的 Agent 轮次恢复出一条重复记录。
   // 一次回答可能连续调用多个工具，列表只展示最后一次已结束的调用详情。
-  if (streamedCalls.length) return [streamedCalls[streamedCalls.length - 1]];
+  if (latestStreamedCall) return [latestStreamedCall];
 
   // 页面刷新后的历史消息不再保留 SSE part，此时才从持久化轮次恢复。
-  const donePart = [...message.parts].reverse().find((part) => part?.type === 'data-done');
+  const donePart = [...(message.parts ?? [])]
+    .reverse()
+    .find((part) => part?.type === 'data-done');
   const rounds = donePart?.data?.retrieval?.agent?.rounds ?? [];
+  const historyCalls = [];
   for (const round of rounds) {
     for (const [index, step] of (round.steps ?? []).entries()) {
       if (step.source !== 'mcp') continue;
       const id = `history-${round.round}-${index}`;
-      calls.set(id, {
+      historyCalls.push({
         id,
         tool: String(step.tool || '').split('.').pop() || step.tool,
         service: step.mcpService,
@@ -1285,9 +1407,9 @@ function getMessageMcpCalls(message) {
       });
     }
   }
-  const historyCalls = [...calls.values()].filter((call) => call.status !== 'started');
   // 历史消息没有实时 part，同样只保留最后一次调用，保持和流式回答一致。
-  return historyCalls.length ? [historyCalls[historyCalls.length - 1]] : [];
+  const latestHistoryCall = getLatestFinishedMcpCall(historyCalls);
+  return latestHistoryCall ? [latestHistoryCall] : [];
 }
 
 function updateMcpInputValue(requestId, name, value) {
@@ -1940,6 +2062,12 @@ watch(
   { deep: true },
 );
 
+watch(
+  messages,
+  (messageList) => syncCurrentAnswerTypewriter(messageList),
+  { deep: true, flush: 'sync' },
+);
+
 watch(status, (nextStatus) => {
   if (nextStatus === 'ready' && processingStartedAt) {
     stopProcessingTimer();
@@ -1973,6 +2101,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   stopProcessingTimer();
+  stopTypewriter();
   stopMcpInputRecovery();
   stopAnswerDeliveryRecovery();
   conversationTitleResizeObserver?.disconnect();
@@ -2139,7 +2268,7 @@ onBeforeUnmount(() => {
             </el-avatar>
 
             <div class="message-stack">
-              <div class="bubble">
+              <div class="bubble" :class="{ 'is-typing': message.isTyping }">
                 <template v-if="message.content || !message.mcpInputRequests.length">
                   <p
                     v-for="(line, lineIndex) in (
@@ -2258,7 +2387,9 @@ onBeforeUnmount(() => {
               </div>
               <div
                 v-if="
-                  message.role === 'assistant' && message.evaluation?.qaRecordId
+                  message.role === 'assistant' &&
+                  message.isCompleted &&
+                  message.evaluation?.qaRecordId
                 "
                 class="answer-feedback"
                 aria-label="回答反馈"

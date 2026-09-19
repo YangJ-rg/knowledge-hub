@@ -16,13 +16,14 @@ MinerU 在本项目中定位为“文档理解增强层”，放在上传解析�
 
 当前版本对 `pdf / docx / pptx / xlsx` 优先使用 MinerU。
 `txt / md` 仍然直接按 UTF-8 读取，因为它们已经是纯文本/Markdown，不需要 OCR 或版面理解。
-MinerU 统一通过 `docker-compose.yml` 中的 `mineru` 服务接入，后端通过 `MINERU_API_URL` 调用 `mineru-api`。
+MinerU 统一通过项目根目录 `docker-compose.yml` 引入的 `mineru` 服务接入，后端通过 `MINERU_API_URL` 调用 MinerU API。
 
 ## 环境变量
 
 ```bash
 MINERU_ENABLED=true
 MINERU_API_URL=http://localhost:8000
+MINERU_CONTAINER_API_URL=http://mineru:8000
 MINERU_EXTENSIONS=pdf,docx,pptx,xlsx
 MINERU_TIMEOUT_MS=180000
 ```
@@ -39,7 +40,7 @@ MINERU_LANG=ch
 
 - 默认 `MINERU_ENABLED=false`，没有启动 Docker MinerU 服务的环境不受影响。
 - 本机运行后端、Docker 运行 MinerU 时，`MINERU_API_URL` 使用 `http://localhost:8000`。
-- 如果后端也进入同一个 compose 网络，`MINERU_API_URL` 使用 `http://mineru:8000`。
+- Compose 启动的后端使用 `MINERU_CONTAINER_API_URL=http://mineru:8000`，不会改写宿主机使用的 `MINERU_API_URL`。
 
 ## 兜底逻辑
 
@@ -68,6 +69,8 @@ flowchart TD
 
 启动 MinerU：
 
+以下 Compose 命令均在项目根目录执行：
+
 ```bash
 docker compose --profile mineru up -d mineru
 ```
@@ -84,10 +87,10 @@ docker compose --profile mineru ps mineru
 MINERU_ENABLED=true MINERU_API_URL=http://localhost:8000 pnpm run start:dev
 ```
 
-如果后端未来也放进同一个 compose 网络，`MINERU_API_URL` 应改为：
+如果后端也由根 Compose 启动，容器内地址由根 `.env` 的以下变量提供：
 
 ```bash
-MINERU_API_URL=http://mineru:8000
+MINERU_CONTAINER_API_URL=http://mineru:8000
 ```
 
 上传 PDF：

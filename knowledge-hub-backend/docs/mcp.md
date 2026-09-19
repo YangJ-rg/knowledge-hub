@@ -8,7 +8,7 @@ Knowledge Hub 现在同时具备 MCP Server 和 MCP Client 基础能力：
 
 ## 启用对外 MCP Server
 
-在 `.env` 中配置：
+在项目根目录 `.env` 中配置：
 
 ```dotenv
 MCP_ENABLED=true
@@ -114,7 +114,7 @@ MCP_ALLOW_STDIO=true
 执行：
 
 ```bash
-node --env-file=.env -r ts-node/register node_modules/typeorm/cli.js migration:run -d src/config/typeorm-data-source.ts
+node --env-file=../.env -r ts-node/register node_modules/typeorm/cli.js migration:run -d src/config/typeorm-data-source.ts
 ```
 
 ## 在 AI 智能问答中受控调用

@@ -5,16 +5,20 @@ services:
     container_name: knowledge_hub_postgres
     restart: always
     environment:
-      POSTGRES_USER: user
-      POSTGRES_PASSWORD: 123456
-      POSTGRES_DB: knowledge_hub
+      POSTGRES_USER: ${POSTGRES_USER:-user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-123456}
+      POSTGRES_DB: ${POSTGRES_DB:-knowledge_hub}
     ports:
       - '5432:5432'
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/postgres:/var/lib/postgresql/data
-      - ./init-scripts/postgresql:/docker-entrypoint-initdb.d
+      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/postgres:/var/lib/postgresql/data
+      - ./knowledge-hub-backend/init-scripts/postgresql:/docker-entrypoint-initdb.d
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -U user -d knowledge_hub']
+      test:
+        [
+          'CMD-SHELL',
+          'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"',
+        ]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -23,11 +27,12 @@ services:
   pgadmin:
     container_name: knowledge_hub_pgadmin
     image: dpage/pgadmin4:latest
+    profiles: ['admin']
     environment:
       PGADMIN_DEFAULT_EMAIL: admin@admin.com
       PGADMIN_DEFAULT_PASSWORD: admin
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/pgadmin:/var/lib/pgadmin
+      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/pgadmin:/var/lib/pgadmin
     healthcheck:
       test: ['CMD', 'curl', '-f', 'http://localhost:80/login']
       interval: 30s
@@ -44,14 +49,14 @@ services:
     container_name: knowledge_hub_mongodb
     restart: always
     environment:
-      MONGO_INITDB_ROOT_USERNAME: mongo_user
-      MONGO_INITDB_ROOT_PASSWORD: mongo_pass123
-      MONGO_INITDB_DATABASE: knowledge_hub
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER:-mongo_user}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:-mongo_pass123}
+      MONGO_INITDB_DATABASE: ${MONGO_DB:-knowledge_hub}
     ports:
       - '27017:27017'
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/mongo:/data/db
-      - ./init-scripts/mongodb:/docker-entrypoint-initdb.d
+      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/mongo:/data/db
+      - ./knowledge-hub-backend/init-scripts/mongodb:/docker-entrypoint-initdb.d
     healthcheck:
       test:
         [
@@ -60,9 +65,9 @@ services:
           '--eval',
           "db.adminCommand('ping')",
           '-u',
-          'mongo_user',
+          '${MONGO_USER:-mongo_user}',
           '-p',
-          'mongo_pass123',
+          '${MONGO_PASSWORD:-mongo_pass123}',
           '--authenticationDatabase',
           'admin',
         ]
@@ -79,21 +84,22 @@ services:
       - '7474:7474' # Browser UI
       - '7687:7687' # Bolt
     environment:
-      NEO4J_AUTH: neo4j/knowledgehub
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-knowledgehub}
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-knowledgehub}
       NEO4J_dbms_security_auth__enabled: 'true'
       NEO4J_server_memory_heap_initial__size: 512m
       NEO4J_server_memory_heap_max__size: 1G
       NEO4J_server_memory_pagecache_size: 512m
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/neo4j/data:/data
-      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/neo4j/logs:/logs
-      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/neo4j/import:/var/lib/neo4j/import
-      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/neo4j/plugins:/plugins
+      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/neo4j/data:/data
+      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/neo4j/logs:/logs
+      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/neo4j/import:/var/lib/neo4j/import
+      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/neo4j/plugins:/plugins
     healthcheck:
       test:
         [
           'CMD-SHELL',
-          'cypher-shell -u neo4j -p knowledgehub "RETURN 1" >/dev/null 2>&1',
+          'cypher-shell -u neo4j -p "$${NEO4J_PASSWORD}" "RETURN 1" >/dev/null 2>&1',
         ]
       interval: 15s
       timeout: 10s
@@ -103,6 +109,7 @@ services:
   # MongoDB Web GUI: mongo-express
   mongo-express:
     image: mongo-express:1.0.2-20-alpine3.19
+    profiles: ['admin']
     container_name: knowledge_hub_mongo_express
     restart: always
     ports:
@@ -110,8 +117,8 @@ services:
     environment:
       # 连接 mongo 数据库账号（和mongodb服务保持一致）
       ME_CONFIG_MONGODB_SERVER: mongodb
-      ME_CONFIG_MONGODB_ADMINUSERNAME: mongo_user
-      ME_CONFIG_MONGODB_ADMINPASSWORD: mongo_pass123
+      ME_CONFIG_MONGODB_ADMINUSERNAME: ${MONGO_USER:-mongo_user}
+      ME_CONFIG_MONGODB_ADMINPASSWORD: ${MONGO_PASSWORD:-mongo_pass123}
       ME_CONFIG_MONGODB_ENABLE_ADMIN: 'true'
       # mongo-express 网页登录账号（区分数据库账号）
       ME_CONFIG_BASICAUTH_ENABLED: 'true'
@@ -133,10 +140,10 @@ services:
       - '5672:5672' # AMQP
       - '15672:15672' # Management UI
     environment:
-      RABBITMQ_DEFAULT_USER: guest
-      RABBITMQ_DEFAULT_PASS: guest
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-guest}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-guest}
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/rabbitmq:/var/lib/rabbitmq
+      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/rabbitmq:/var/lib/rabbitmq
     healthcheck:
       test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
       interval: 10s
@@ -145,8 +152,8 @@ services:
 
   # Elasticsearch 8.17.0 + IK 中文分词（内置到镜像）
   es:
-    build: ./elasticsearch # 从本地 Dockerfile 构建镜像（自带IK）
-    image: knowledge-hub-elasticsearch:8.17.0
+    build: ./knowledge-hub-backend/elasticsearch # 从本地 Dockerfile 构建镜像（自带IK）
+    image: ${KNOWLEDGE_HUB_ELASTICSEARCH_IMAGE:-knowledge-hub-elasticsearch:8.17.0}
     container_name: knowledge_hub_elasticsearch
     ports:
       # 仅允许宿主机本地访问，避免 9200 暴露到局域网或公网。
@@ -160,7 +167,7 @@ services:
       ELASTIC_PASSWORD: ${ELASTICSEARCH_PASSWORD:?请在 .env 中设置 ELASTICSEARCH_PASSWORD}
       ES_JAVA_OPTS: -Xms512m -Xmx512m # JVM 内存配置，避免占用过高
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/es/data:/usr/share/elasticsearch/data
+      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/es/data:/usr/share/elasticsearch/data
     restart: always
     healthcheck:
       test:
@@ -175,8 +182,9 @@ services:
 
   # 为 Kibana 内置系统账号设置独立密码；只执行一次，不对外开放端口。
   es-setup:
-    image: knowledge-hub-elasticsearch:8.17.0
+    image: ${KNOWLEDGE_HUB_ELASTICSEARCH_IMAGE:-knowledge-hub-elasticsearch:8.17.0}
     container_name: knowledge_hub_elasticsearch_setup
+    profiles: ['admin']
     depends_on:
       es:
         condition: service_healthy
@@ -198,6 +206,7 @@ services:
   # Kibana 最新稳定版：8.17.0（必须与 ES 版本完全一致）
   kibana:
     image: kibana:8.17.0
+    profiles: ['admin']
     container_name: knowledge_hub_kibana
     ports:
       - '127.0.0.1:5601:5601' # 仅允许宿主机本地访问
@@ -206,7 +215,7 @@ services:
       ELASTICSEARCH_USERNAME: kibana_system
       ELASTICSEARCH_PASSWORD: ${KIBANA_SYSTEM_PASSWORD:?请在 .env 中设置 KIBANA_SYSTEM_PASSWORD}
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/kibana:/usr/share/kibana/data
+      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/kibana:/usr/share/kibana/data
     restart: always
     depends_on:
       es-setup:
@@ -226,12 +235,12 @@ services:
       RUSTFS_ADDRESS: 0.0.0.0:9000
       RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
       RUSTFS_CONSOLE_ENABLE: 'true'
-      RUSTFS_ACCESS_KEY: rustfsadmin
-      RUSTFS_SECRET_KEY: rustfsadmin
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-rustfsadmin}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-rustfsadmin}
       RUSTFS_CORS_ALLOWED_ORIGINS: '*'
       RUSTFS_UNSAFE_BYPASS_DISK_CHECK: 'true'
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/rustfs0:/data/rustfs0
+      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/rustfs0:/data/rustfs0
     healthcheck:
       test: ['CMD-SHELL', 'curl -f http://127.0.0.1:9000/health || exit 1']
       interval: 15s
@@ -242,7 +251,8 @@ services:
   # MinerU 文档理解服务 — PDF/OCR/表格/公式解析增强
   # 默认放入 mineru profile，避免普通 docker compose up 拉起重模型服务。
   mineru:
-    build: ./mineru
+    build: ./knowledge-hub-backend/mineru
+    profiles: ['mineru']
     container_name: knowledge_hub_mineru
     restart: unless-stopped
     ports:
@@ -252,8 +262,8 @@ services:
       HF_HOME: /data/huggingface
       MODELSCOPE_CACHE: /data/modelscope
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/mineru/cache:/data
-      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/mineru/output:/app/output
+      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/mineru/cache:/data
+      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/mineru/output:/app/output
     healthcheck:
       test:
         [
@@ -285,7 +295,7 @@ services:
     ports:
       - '127.0.0.1:6379:6379'
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/memory/redis:/data
+      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/memory/redis:/data
     healthcheck:
       test: ['CMD', 'redis-cli', 'ping']
       interval: 5s
@@ -296,8 +306,9 @@ services:
   # Mem0 自托管 API。源码位于 ./mem0（官方仓库浅克隆），使用独立 pgvector 数据库。
   mem0-api:
     build:
-      context: ./mem0/server
+      context: ./knowledge-hub-backend/mem0/server
       dockerfile: Dockerfile
+    profiles: ['mem0']
     container_name: knowledge_hub_mem0_api
     restart: unless-stopped
     ports:
@@ -319,7 +330,7 @@ services:
       AUTH_DISABLED: 'false'
       MEM0_TELEMETRY: ${MEM0_TELEMETRY:-false}
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/mem0/history:/app/history
+      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/mem0/history:/app/history
     depends_on:
       mem0-postgres:
         condition: service_healthy
@@ -345,6 +356,7 @@ services:
   # Mem0 专用数据库，不复用 Knowledge Hub 的 postgres 数据卷。
   mem0-postgres:
     image: pgvector/pgvector:pg17
+    profiles: ['mem0']
     container_name: knowledge_hub_mem0_postgres
     restart: unless-stopped
     shm_size: '128mb'
@@ -355,8 +367,8 @@ services:
     ports:
       - '127.0.0.1:8432:5432'
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/mem0/postgres:/var/lib/postgresql/data
-      - ./mem0/server/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh:ro
+      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/mem0/postgres:/var/lib/postgresql/data
+      - ./knowledge-hub-backend/mem0/server/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh:ro
     healthcheck:
       test:
         [
@@ -369,7 +381,8 @@ services:
 
   # Mem0 Dashboard，主机端口改为 3002，避免与 Knowledge Hub 后端 3000 冲突。
   mem0-dashboard:
-    build: ./mem0/server/dashboard
+    build: ./knowledge-hub-backend/mem0/server/dashboard
+    profiles: ['mem0']
     container_name: knowledge_hub_mem0_dashboard
     restart: unless-stopped
     ports:
@@ -392,6 +405,7 @@ services:
   # 默认随 docker compose up -d 启动，启动后访问：http://localhost:3001
   langfuse-worker:
     image: ${LANGFUSE_WORKER_IMAGE:-langfuse/langfuse-worker:4}
+    profiles: ['observability']
     container_name: knowledge_hub_langfuse_worker
     restart: unless-stopped
     depends_on: &langfuse-depends-on
@@ -448,6 +462,7 @@ services:
 
   langfuse-web:
     image: ${LANGFUSE_WEB_IMAGE:-langfuse/langfuse:4}
+    profiles: ['observability']
     container_name: knowledge_hub_langfuse_web
     restart: unless-stopped
     depends_on: *langfuse-depends-on
@@ -468,6 +483,7 @@ services:
 
   langfuse-postgres:
     image: ${LANGFUSE_POSTGRES_IMAGE:-pgvector/pgvector:pg16}
+    profiles: ['observability']
     container_name: knowledge_hub_langfuse_postgres
     restart: unless-stopped
     environment:
@@ -479,7 +495,7 @@ services:
     ports:
       - '127.0.0.1:5433:5432'
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/langfuse/postgres:/var/lib/postgresql/data
+      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/langfuse/postgres:/var/lib/postgresql/data
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U langfuse -d langfuse']
       interval: 3s
@@ -488,6 +504,7 @@ services:
 
   langfuse-clickhouse:
     image: ${LANGFUSE_CLICKHOUSE_IMAGE:-clickhouse/clickhouse-server:25.12}
+    profiles: ['observability']
     container_name: knowledge_hub_langfuse_clickhouse
     restart: unless-stopped
     user: '101:101'
@@ -500,8 +517,8 @@ services:
       - '127.0.0.1:8124:8123'
       - '127.0.0.1:9002:9000'
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/langfuse/clickhouse/data:/var/lib/clickhouse
-      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/langfuse/clickhouse/logs:/var/log/clickhouse-server
+      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/langfuse/clickhouse/data:/var/lib/clickhouse
+      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/langfuse/clickhouse/logs:/var/log/clickhouse-server
     healthcheck:
       test:
         [
@@ -515,6 +532,7 @@ services:
 
   langfuse-minio:
     image: cgr.dev/chainguard/minio
+    profiles: ['observability']
     container_name: knowledge_hub_langfuse_minio
     restart: unless-stopped
     entrypoint: sh
@@ -526,7 +544,7 @@ services:
       - '127.0.0.1:9090:9000'
       - '127.0.0.1:9091:9001'
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/langfuse/minio:/data
+      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/langfuse/minio:/data
     healthcheck:
       test: ['CMD', 'mc', 'ready', 'local']
       interval: 1s
@@ -536,6 +554,7 @@ services:
 
   langfuse-redis:
     image: ${LANGFUSE_REDIS_IMAGE:-public.ecr.aws/docker/library/redis:7}
+    profiles: ['observability']
     container_name: knowledge_hub_langfuse_redis
     restart: unless-stopped
     environment:
@@ -546,7 +565,7 @@ services:
     ports:
       - '127.0.0.1:6380:6379'
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/langfuse/redis:/data
+      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/langfuse/redis:/data
     healthcheck:
       test:
         ['CMD-SHELL', 'redis-cli -a "$$LANGFUSE_REDIS_AUTH" ping | grep PONG']

@@ -14,6 +14,8 @@ Document
 
 ## 启动 Neo4j
 
+在项目根目录执行：
+
 ```bash
 docker compose up -d neo4j
 ```
@@ -36,15 +38,16 @@ password: knowledgehub
 ```bash
 NEO4J_ENABLED=true
 NEO4J_URI=bolt://localhost:7687
+NEO4J_CONTAINER_URI=bolt://neo4j:7687
 NEO4J_USER=neo4j
 NEO4J_PASSWORD=knowledgehub
 NEO4J_DATABASE=neo4j
 ```
 
-如果后端未来也进入同一个 compose 网络，`NEO4J_URI` 改为：
+Compose 启动的后端使用独立的容器内地址：
 
 ```bash
-NEO4J_URI=bolt://neo4j:7687
+NEO4J_CONTAINER_URI=bolt://neo4j:7687
 ```
 
 ## MQ 链路

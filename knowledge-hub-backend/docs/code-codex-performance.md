@@ -15,7 +15,7 @@ flowchart TD
 
 ## 配置
 
-`.env` 中的默认值如下：
+项目根目录 `.env` 中的默认值如下：
 
 ```dotenv
 CODEX_TIMEOUT_MS=90000

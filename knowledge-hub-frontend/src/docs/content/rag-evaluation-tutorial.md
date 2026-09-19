@@ -78,7 +78,7 @@ cd knowledge-hub-backend
 1. 要测试的文档已上传、解析完成，并已建立 RAG 检索索引；否则评估到的是“空知识库”，不是模型质量。
 2. 评估环境连接的是固定版本的数据库、Elasticsearch 和模型配置。不要在一次实验中途重建索引或更换 embedding/reranker。
 3. 若希望结果进入 Langfuse Experiment，配置可用的 Langfuse 凭据；若要启用语义 Judge，再配置一个兼容 OpenAI Chat Completions 的 Judge 模型。
-4. `.env` 只保存在部署或本地环境，不把 API Key 提交到代码仓库。
+4. 根目录 `.env` 只保存在部署或本地环境，不把 API Key 提交到代码仓库。
 
 最小配置示例：
 

@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { join } from 'node:path';
 import { DataSource } from 'typeorm';
 import { ChatMessageEntity } from '../chat/entities/chat-message.entity';
 import { ChatSessionEntity } from '../chat/entities/chat-session.entity';
@@ -66,6 +67,6 @@ export default new DataSource({
     McpAuditLogEntity,
     McpToolCatalogEntity,
   ],
-  migrations: ['src/migrations/*.ts'],
+  migrations: [join(__dirname, '../migrations/*{.ts,.js}')],
   synchronize: false,
 });

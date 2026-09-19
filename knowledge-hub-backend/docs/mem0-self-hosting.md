@@ -11,7 +11,7 @@ cd knowledge-hub-backend
 git clone --depth 1 https://github.com/mem0ai/mem0.git mem0
 ```
 
-在 `knowledge-hub-backend/.env` 中至少设置：
+在项目根目录 `.env` 中至少设置：
 
 ```dotenv
 MEM0_OPENAI_API_KEY=<模型服务密钥>
@@ -24,23 +24,27 @@ MEM0_TELEMETRY=false
 从 Knowledge Hub 根目录启动整个 Compose 项目：
 
 ```bash
-docker compose up -d --build
+docker compose --profile mem0 up -d --build
 ```
 
 Mem0 API 端口是 `8888`，Dashboard 端口是 `3002`。首次访问 `http://localhost:3002` 完成管理员初始化并创建 API Key。生产环境应通过反向代理提供 HTTPS，并保持认证开启。
 
 ## Knowledge Hub 配置
 
-在 `knowledge-hub-backend/.env` 中加入：
+在根目录 `.env` 中加入：
 
 ```dotenv
 MEM0_ENABLED=true
 MEM0_BASE_URL=http://localhost:8888
+MEM0_CONTAINER_BASE_URL=http://mem0-api:8000
 MEM0_API_KEY=<Mem0 bootstrap 输出的 API Key>
 MEM0_TIMEOUT_MS=5000
 MEM0_TOP_K=5
 MEM0_FAIL_OPEN=true
 ```
+
+后端直接运行在宿主机时使用 `MEM0_BASE_URL`；Compose 启动的后端会
+通过 `MEM0_CONTAINER_BASE_URL` 自动覆盖为容器内地址。
 
 后端使用自托管 API 的 `/memories`、`/search` 和 `/memories/:id` 路径。自托管 REST Server 不使用 Platform 的 `/v1/` 前缀，因此不要把 Platform `MemoryClient` 的 URL 直接改成本地地址。
 
