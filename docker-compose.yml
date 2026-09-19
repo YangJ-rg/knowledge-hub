@@ -1,3 +1,5 @@
+name: knowledge-hub
+
 include:
   - path: ./compose.infrastructure.yml
 
@@ -40,7 +42,7 @@ services:
       CODE_REPOSITORY_CLONE_ROOT: /data/code-repositories
       RUN_MIGRATIONS: ${RUN_MIGRATIONS:-true}
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/code-repositories:/data/code-repositories
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/code-repositories:/data/code-repositories
     ports:
       - '${BACKEND_BIND_ADDRESS:-127.0.0.1}:${BACKEND_PORT:-3000}:3000'
     depends_on:

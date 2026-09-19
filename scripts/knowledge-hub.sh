@@ -19,14 +19,15 @@ Knowledge Hub unified project commands
 
 Usage:
   ./scripts/knowledge-hub.sh install   Install backend and frontend dependencies
-  ./scripts/knowledge-hub.sh start     Start backend and frontend in development mode
+  ./scripts/knowledge-hub.sh start     Start Docker infrastructure, then local backend and frontend
   ./scripts/knowledge-hub.sh dev       Alias for start
-  ./scripts/knowledge-hub.sh stop      Stop both development processes
+  ./scripts/knowledge-hub.sh stop      Stop both development processes (keep Docker running)
   ./scripts/knowledge-hub.sh status    Show process status and log locations
   ./scripts/knowledge-hub.sh build     Build backend and frontend
 
 The same commands are available through pnpm at the project root:
   pnpm run install:all
+  pnpm run start
   pnpm run dev
   pnpm run stop
 EOF
@@ -101,16 +102,34 @@ start_service() {
 
 start_services() {
   require_command pnpm
+  require_command docker
   require_project_dirs
-  mkdir -p "$LOG_DIR" "$PID_DIR"
 
   local existing_backend existing_frontend
   existing_backend="$(read_pid "$BACKEND_PID_FILE")"
   existing_frontend="$(read_pid "$FRONTEND_PID_FILE")"
+  if is_running "$existing_backend" && is_running "$existing_frontend"; then
+    echo "Knowledge Hub is already running."
+    echo "Backend:  http://127.0.0.1:3000"
+    echo "Frontend: http://127.0.0.1:5173"
+    return 0
+  fi
   if is_running "$existing_backend" || is_running "$existing_frontend"; then
-    echo "Knowledge Hub is already running. Use '$0 status' or '$0 stop'."
+    echo "Knowledge Hub is only partially running. Use '$0 status' to inspect it or '$0 stop' before restarting." >&2
     exit 1
   fi
+
+  if ! docker info >/dev/null 2>&1; then
+    echo "Error: Docker is not running. Start Docker Desktop or the Docker daemon first." >&2
+    exit 1
+  fi
+
+  echo "Stopping containerized backend and frontend if present..."
+  docker compose -f "$ROOT_DIR/docker-compose.yml" stop backend frontend
+  echo "Starting Docker infrastructure and waiting for it to be ready..."
+  docker compose -p knowledge-hub -f "$ROOT_DIR/compose.infrastructure.yml" up -d --wait
+
+  mkdir -p "$LOG_DIR" "$PID_DIR"
   rm -f "$BACKEND_PID_FILE" "$FRONTEND_PID_FILE"
 
   start_service "Backend" "$BACKEND_DIR" "$BACKEND_PID_FILE" "$BACKEND_LOG" \

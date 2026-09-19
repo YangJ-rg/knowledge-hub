@@ -1,3 +1,5 @@
+name: knowledge-hub
+
 services:
   # PostgreSQL
   postgres:
@@ -11,7 +13,7 @@ services:
     ports:
       - '5432:5432'
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/postgres:/var/lib/postgresql/data
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/postgres:/var/lib/postgresql/data
       - ./knowledge-hub-backend/init-scripts/postgresql:/docker-entrypoint-initdb.d
     healthcheck:
       test:
@@ -32,7 +34,7 @@ services:
       PGADMIN_DEFAULT_EMAIL: admin@admin.com
       PGADMIN_DEFAULT_PASSWORD: admin
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/pgadmin:/var/lib/pgadmin
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/pgadmin:/var/lib/pgadmin
     healthcheck:
       test: ['CMD', 'curl', '-f', 'http://localhost:80/login']
       interval: 30s
@@ -55,7 +57,7 @@ services:
     ports:
       - '27017:27017'
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/mongo:/data/db
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/mongo:/data/db
       - ./knowledge-hub-backend/init-scripts/mongodb:/docker-entrypoint-initdb.d
     healthcheck:
       test:
@@ -85,21 +87,20 @@ services:
       - '7687:7687' # Bolt
     environment:
       NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-knowledgehub}
-      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-knowledgehub}
       NEO4J_dbms_security_auth__enabled: 'true'
       NEO4J_server_memory_heap_initial__size: 512m
       NEO4J_server_memory_heap_max__size: 1G
       NEO4J_server_memory_pagecache_size: 512m
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/neo4j/data:/data
-      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/neo4j/logs:/logs
-      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/neo4j/import:/var/lib/neo4j/import
-      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/neo4j/plugins:/plugins
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/neo4j/data:/data
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/neo4j/logs:/logs
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/neo4j/import:/var/lib/neo4j/import
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/neo4j/plugins:/plugins
     healthcheck:
       test:
         [
           'CMD-SHELL',
-          'cypher-shell -u neo4j -p "$${NEO4J_PASSWORD}" "RETURN 1" >/dev/null 2>&1',
+          'cypher-shell -u neo4j -p "$${NEO4J_AUTH#*/}" "RETURN 1" >/dev/null 2>&1',
         ]
       interval: 15s
       timeout: 10s
@@ -143,7 +144,7 @@ services:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-guest}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-guest}
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/rabbitmq:/var/lib/rabbitmq
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/rabbitmq:/var/lib/rabbitmq
     healthcheck:
       test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
       interval: 10s
@@ -167,7 +168,7 @@ services:
       ELASTIC_PASSWORD: ${ELASTICSEARCH_PASSWORD:?请在 .env 中设置 ELASTICSEARCH_PASSWORD}
       ES_JAVA_OPTS: -Xms512m -Xmx512m # JVM 内存配置，避免占用过高
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/es/data:/usr/share/elasticsearch/data
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/es/data:/usr/share/elasticsearch/data
     restart: always
     healthcheck:
       test:
@@ -215,7 +216,7 @@ services:
       ELASTICSEARCH_USERNAME: kibana_system
       ELASTICSEARCH_PASSWORD: ${KIBANA_SYSTEM_PASSWORD:?请在 .env 中设置 KIBANA_SYSTEM_PASSWORD}
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/kibana:/usr/share/kibana/data
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/kibana:/usr/share/kibana/data
     restart: always
     depends_on:
       es-setup:
@@ -240,7 +241,7 @@ services:
       RUSTFS_CORS_ALLOWED_ORIGINS: '*'
       RUSTFS_UNSAFE_BYPASS_DISK_CHECK: 'true'
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/rustfs0:/data/rustfs0
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/rustfs0:/data/rustfs0
     healthcheck:
       test: ['CMD-SHELL', 'curl -f http://127.0.0.1:9000/health || exit 1']
       interval: 15s
@@ -261,8 +262,8 @@ services:
       HF_HOME: /data/huggingface
       MODELSCOPE_CACHE: /data/modelscope
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/mineru/cache:/data
-      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/mineru/output:/app/output
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/mineru/cache:/data
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/mineru/output:/app/output
     healthcheck:
       test:
         [
@@ -294,7 +295,7 @@ services:
     ports:
       - '127.0.0.1:6379:6379'
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/memory/redis:/data
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/memory/redis:/data
     healthcheck:
       test: ['CMD', 'redis-cli', 'ping']
       interval: 5s
@@ -329,7 +330,7 @@ services:
       AUTH_DISABLED: 'false'
       MEM0_TELEMETRY: ${MEM0_TELEMETRY:-false}
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/mem0/history:/app/history
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/mem0/history:/app/history
     depends_on:
       mem0-postgres:
         condition: service_healthy
@@ -366,7 +367,7 @@ services:
     ports:
       - '127.0.0.1:8432:5432'
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/mem0/postgres:/var/lib/postgresql/data
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/mem0/postgres:/var/lib/postgresql/data
       - ./knowledge-hub-backend/mem0/server/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh:ro
     healthcheck:
       test:
@@ -491,7 +492,7 @@ services:
     ports:
       - '127.0.0.1:5433:5432'
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/langfuse/postgres:/var/lib/postgresql/data
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/langfuse/postgres:/var/lib/postgresql/data
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U langfuse -d langfuse']
       interval: 3s
@@ -512,8 +513,8 @@ services:
       - '127.0.0.1:8124:8123'
       - '127.0.0.1:9002:9000'
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/langfuse/clickhouse/data:/var/lib/clickhouse
-      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/langfuse/clickhouse/logs:/var/log/clickhouse-server
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/langfuse/clickhouse/data:/var/lib/clickhouse
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/langfuse/clickhouse/logs:/var/log/clickhouse-server
     healthcheck:
       test:
         [
@@ -538,7 +539,7 @@ services:
       - '127.0.0.1:9090:9000'
       - '127.0.0.1:9091:9001'
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/langfuse/minio:/data
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/langfuse/minio:/data
     healthcheck:
       test: ['CMD', 'mc', 'ready', 'local']
       interval: 1s
@@ -558,7 +559,7 @@ services:
     ports:
       - '127.0.0.1:6380:6379'
     volumes:
-      - ${DOCKER_VOLUME_DIRECTORY:-./knowledge-hub-backend}/volumes/langfuse/redis:/data
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/langfuse/redis:/data
     healthcheck:
       test:
         ['CMD-SHELL', 'redis-cli -a "$$LANGFUSE_REDIS_AUTH" ping | grep PONG']
@@ -568,4 +569,4 @@ services:
 
 networks:
   default:
-    name: common-network
+    name: knowledge-hub-network

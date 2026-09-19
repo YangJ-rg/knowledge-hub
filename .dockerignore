@@ -13,6 +13,7 @@
 **/build
 **/coverage
 **/volumes
+/volumes
 **/.pnpm-store
 knowledge-hub-backend/mem0
 knowledge-hub-backend/test-files

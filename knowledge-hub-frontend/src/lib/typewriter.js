@@ -33,3 +33,13 @@ export function advanceTypewriterText(currentValue, targetValue) {
   const nextGrapheme = getFirstGrapheme(target.slice(prefix.length));
   return prefix + nextGrapheme;
 }
+
+export function transferTypewriterProgress(content, previousId, nextId, target) {
+  if (!previousId || previousId === nextId) return content;
+  const visible = content[previousId];
+  if (visible === undefined || !String(target).startsWith(visible)) return content;
+
+  const nextContent = { ...content, [nextId]: visible };
+  delete nextContent[previousId];
+  return nextContent;
+}

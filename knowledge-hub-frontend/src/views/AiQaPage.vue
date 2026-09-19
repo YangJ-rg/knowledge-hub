@@ -23,7 +23,7 @@ import { Code2, LoaderCircle, Star, ThumbsDown, ThumbsUp } from '@lucide/vue';
 import { createAskSseTransport } from '../lib/askSseTransport';
 import { stripCitationMarkers } from '../lib/citationMarkers';
 import { getLatestFinishedMcpCall, mergeMcpCallEvents } from '../lib/mcpCalls';
-import { advanceTypewriterText } from '../lib/typewriter';
+import { advanceTypewriterText, transferTypewriterProgress } from '../lib/typewriter';
 import { getCurrentUserContext } from '../lib/userContext';
 import { createMcpFormValues, normalizeMcpArguments } from '../lib/mcpInput';
 import AppHeader from '../components/AppHeader.vue';
@@ -193,6 +193,7 @@ let chatInitializationPromise = Promise.resolve();
 let activeQuestionRunId = 0;
 let activeAnswerUserMessageId = null;
 let activeTypewriterSessionId = '';
+let activeTypewriterMessageId = '';
 const typewriterContent = ref({});
 const typewriterTargets = new Map();
 const TYPEWRITER_INTERVAL_MS = 18;
@@ -632,6 +633,7 @@ async function dispatchQuestion(
   messagesSessionId.value = sessionId;
   activeAnswerUserMessageId = visibleUserMessage.id;
   activeTypewriterSessionId = sessionId;
+  activeTypewriterMessageId = '';
   scheduleAnswerDeliveryRecovery(visibleUserMessage, runId);
   await nextTick();
   scrollToBottom();
@@ -1111,6 +1113,14 @@ function syncCurrentAnswerTypewriter(messageList) {
   const messageId = getTypewriterMessageKey(assistant);
   const target = getMessageText(assistant);
   if (!messageId || !target) return;
+
+  if (activeTypewriterMessageId && activeTypewriterMessageId !== messageId) {
+    typewriterContent.value = transferTypewriterProgress(
+      typewriterContent.value, activeTypewriterMessageId, messageId, target,
+    );
+    typewriterTargets.delete(activeTypewriterMessageId);
+  }
+  activeTypewriterMessageId = messageId;
 
   const current = typewriterContent.value[messageId];
   if (current === undefined || !target.startsWith(current)) {

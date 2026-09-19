@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { advanceTypewriterText, splitGraphemes } from './typewriter';
+import { advanceTypewriterText, splitGraphemes, transferTypewriterProgress } from './typewriter';
 
 describe('typewriter text', () => {
   it('reveals Chinese content one grapheme at a time', () => {
@@ -26,5 +26,20 @@ describe('typewriter text', () => {
 
   it('stays unchanged after reaching the target', () => {
     expect(advanceTypewriterText('完成', '完成')).toBe('完成');
+  });
+
+  it('continues an answer after its streamed message ID is replaced', () => {
+    const content = transferTypewriterProgress(
+      { streamed: '已显示', earlier: '其他回答' },
+      'streamed', 'persisted', '已显示新内容',
+    );
+    expect(content).toEqual({ persisted: '已显示', earlier: '其他回答' });
+    expect(advanceTypewriterText(content.persisted, '已显示新内容')).toBe('已显示新');
+  });
+
+  it('does not carry an unrelated prompt into a new answer', () => {
+    expect(transferTypewriterProgress(
+      { streamed: '请补充参数' }, 'streamed', 'persisted', '服务卡权益如下',
+    )).toEqual({ streamed: '请补充参数' });
   });
 });

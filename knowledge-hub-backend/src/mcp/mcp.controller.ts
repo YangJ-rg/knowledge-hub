@@ -63,8 +63,10 @@ export class McpController {
 
   @Post(':id/test')
   @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_TEST)
-  test(@Param('id') id: string) {
-    return this.services.test(id);
+  async test(@Param('id') id: string) {
+    const started = Date.now();
+    const tools = await this.client.listTools(id);
+    return { id, status: 'ready', toolCount: tools.length, durationMs: Date.now() - started };
   }
 
   @Post(':id/connect')

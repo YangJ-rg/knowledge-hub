@@ -1,5 +1,7 @@
 import {
   BadRequestException,
+  BadGatewayException,
+  HttpException,
   Injectable,
   Logger,
   NotFoundException,
@@ -90,21 +92,33 @@ export class McpClientService {
       await this.configs.markConnectionReady(id, capabilities);
       return { id, status: 'ready', serverVersion, capabilities };
     } catch (error) {
-      await this.configs.markConnectionError(id, error).catch(() => undefined);
+      const connectionError = this.connectionError(error);
+      await this.configs
+        .markConnectionError(id, connectionError)
+        .catch(() => undefined);
       await client.close().catch(() => undefined);
-      throw error;
+      throw connectionError;
     }
   }
 
   async listTools(id: string) {
     const client = await this.ensureClient(id);
-    const result = await client.listTools();
-    const row = await this.getEntity(id);
-    return result.tools.map((tool) => ({
-      ...tool,
-      serviceId: id,
-      serviceSlug: row.slug,
-    })) as McpToolDefinition[];
+    try {
+      const result = await client.listTools();
+      const row = await this.getEntity(id);
+      return result.tools.map((tool) => ({
+        ...tool,
+        serviceId: id,
+        serviceSlug: row.slug,
+      })) as McpToolDefinition[];
+    } catch (error) {
+      const connectionError = this.connectionError(error);
+      await this.configs
+        .markConnectionError(id, connectionError)
+        .catch(() => undefined);
+      await this.close(id).catch(() => undefined);
+      throw connectionError;
+    }
   }
 
   /**
@@ -168,6 +182,8 @@ export class McpClientService {
         'MCP 工具发现',
       );
       return result.tools as McpToolDefinition[];
+    } catch (error) {
+      throw this.connectionError(error);
     } finally {
       await client.close().catch(() => undefined);
     }
@@ -291,6 +307,23 @@ export class McpClientService {
     return type === 'api_key'
       ? { 'X-API-Key': secret }
       : { Authorization: `Bearer ${secret}` };
+  }
+
+  private connectionError(error: unknown): HttpException {
+    if (error instanceof HttpException) return error;
+    const code = (error as { code?: unknown })?.code;
+    if (code === 405) {
+      return new BadRequestException(
+        'MCP Endpoint 返回 HTTP 405：该地址不接受 POST。请确认填写的是 Streamable HTTP MCP 接口地址，而非网页或旧版 SSE 地址，并检查网关是否放行 POST。',
+      );
+    }
+    if (code === 401 || code === 403)
+      return new BadRequestException(`MCP Endpoint 返回 HTTP ${code}：请检查认证方式和密钥。`);
+    if (code === 404)
+      return new BadRequestException('MCP Endpoint 返回 HTTP 404：请检查接口路径。');
+    if (typeof code === 'number' && code >= 400 && code <= 599)
+      return new BadGatewayException(`MCP Endpoint 返回 HTTP ${code}，请检查上游服务状态。`);
+    return new BadGatewayException('MCP 连接或工具发现失败，请检查 Endpoint、网络连接和服务端日志。');
   }
 
   private toolErrorMessage(result: unknown) {

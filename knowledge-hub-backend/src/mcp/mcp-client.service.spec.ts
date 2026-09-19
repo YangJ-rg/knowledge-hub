@@ -67,4 +67,30 @@ describe('McpClientService', () => {
       service.callTool('service-1', 'lookup', { userId: 'u1' }),
     ).rejects.toThrow('外部 MCP 工具执行失败，未返回错误详情');
   });
+
+  it('explains when a configured endpoint rejects Streamable HTTP POST', () => {
+    const { service } = create({});
+    const error = (service as any).connectionError({ code: 405 });
+    expect(error.getStatus()).toBe(400);
+    expect(error.message).toContain('不接受 POST');
+    expect(error.message).toContain('Streamable HTTP MCP 接口地址');
+  });
+
+  it('explains endpoint authentication failures', () => {
+    const { service } = create({});
+    const error = (service as any).connectionError({ code: 401 });
+    expect(error.getStatus()).toBe(400);
+    expect(error.message).toContain('认证方式和密钥');
+  });
+
+  it('does not expose raw transport details for unknown connection errors', () => {
+    const { service } = create({});
+    const error = (service as any).connectionError(
+      new Error('request failed with secret=do-not-expose'),
+    );
+    expect(error.getStatus()).toBe(502);
+    expect(error.message).toBe(
+      'MCP 连接或工具发现失败，请检查 Endpoint、网络连接和服务端日志。',
+    );
+  });
 });

@@ -512,7 +512,7 @@ async function testService(service) {
       { method: "POST" },
     );
     ElMessage.success(
-      `连通性测试成功（HTTP ${result.httpStatus ?? "-"}，耗时 ${result.durationMs ?? "-"} ms）`,
+      `MCP 协议测试成功（发现 ${result.toolCount ?? 0} 个工具，耗时 ${result.durationMs ?? "-"} ms）`,
     );
     await loadServices();
   } catch (error) {
