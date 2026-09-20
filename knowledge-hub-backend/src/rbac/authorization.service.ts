@@ -127,7 +127,7 @@ export class AuthorizationService {
             permissionCode: row.permission_code ?? null,
           }));
         context.isSystemAdmin =
-          context.roleCodes.includes('yangjia_admin') ||
+          context.roleCodes.includes('platform_admin') ||
           context.permissionCodes.includes('system:admin');
       } catch (error) {
         // RBAC 数据源不可用时保持空权限，由调用方统一 Fail-Closed。
@@ -658,8 +658,14 @@ export class AuthorizationService {
     );
     if (!role[0])
       throw new BadRequestException(`角色不存在或已禁用：${roleCode}`);
-    if (roleCode === 'default_user' && !operator.isSystemAdmin) {
-      throw new ForbiddenException('只有平台管理员可以分配默认用户角色');
+    if (
+      ['default_user', 'platform_admin'].includes(roleCode) &&
+      !operator.isSystemAdmin
+    ) {
+      throw new ForbiddenException('只有平台管理员可以分配系统内置角色');
+    }
+    if (roleCode === 'platform_admin' && normalizedScope !== 'global') {
+      throw new BadRequestException('平台管理员角色只能使用 global 作用域');
     }
     const normalizedScopeId = scopeId?.trim() ?? null;
     await this.em.transaction(async (manager) => {
@@ -720,7 +726,45 @@ export class AuthorizationService {
     scopeType = 'global',
     scopeId?: string | null,
   ) {
-    await this.assertAdmin(operatorId, 'system:user_role_manage');
+    const operator = await this.assertAdmin(
+      operatorId,
+      'system:user_role_manage',
+    );
+    if (roleCode === 'platform_admin' && !operator.isSystemAdmin) {
+      throw new ForbiddenException('只有平台管理员可以撤销平台管理员角色');
+    }
+    if (roleCode === 'platform_admin' && scopeType !== 'global') {
+      throw new BadRequestException('平台管理员角色只能使用 global 作用域');
+    }
+    if (roleCode === 'platform_admin') {
+      const activeAssignments = await this.em.query(
+        `SELECT COUNT(*)::int AS count
+         FROM kh_user_role ur
+         JOIN kh_role r ON r.id = ur.role_id
+         WHERE r.code = 'platform_admin'
+           AND ur.scope_type = 'global'
+           AND ur.scope_id IS NULL
+           AND (ur.expires_at IS NULL OR ur.expires_at > NOW())`,
+      );
+      const targetAssignments = await this.em.query(
+        `SELECT 1
+         FROM kh_user_role ur
+         JOIN kh_role r ON r.id = ur.role_id
+         WHERE r.code = 'platform_admin'
+           AND ur.user_id = $1
+           AND ur.scope_type = 'global'
+           AND ur.scope_id IS NULL
+           AND (ur.expires_at IS NULL OR ur.expires_at > NOW())
+         LIMIT 1`,
+        [userId],
+      );
+      if (
+        targetAssignments[0] &&
+        Number(activeAssignments[0]?.count ?? 0) <= 1
+      ) {
+        throw new BadRequestException('不能撤销最后一个有效的平台管理员');
+      }
+    }
     await this.em.query(
       `DELETE FROM kh_user_role ur USING kh_role r
        WHERE ur.role_id = r.id AND ur.user_id = $1 AND r.code = $2

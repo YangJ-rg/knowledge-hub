@@ -27,7 +27,7 @@ pnpm run short-memory:probe
 本地连接默认为：
 
 ```text
-redis://:memory_redis_123456@localhost:6379/0
+redis://:<configured-password>@localhost:6379/0
 ```
 
 Compose 启动的后端使用根 `.env` 中的
@@ -74,20 +74,20 @@ Hash field 是稳定的记忆 key，例如 `constraint.answer_language`；value 
 
 ## 配置
 
-| 环境变量                                   |                                          默认值 | 说明                             |
-| ------------------------------------------ | ----------------------------------------------: | -------------------------------- |
-| `SHORT_TERM_MEMORY_ENABLED`                |                                          `true` | 总开关                           |
-| `SHORT_TERM_MEMORY_REDIS_URL`              | `redis://:memory_redis_123456@localhost:6379/0` | Redis 连接串                     |
-| `SHORT_TERM_MEMORY_KEY_PREFIX`             |                                     `kh:stm:v1` | 带版本的 key 前缀                |
-| `SHORT_TERM_MEMORY_TTL_SECONDS`            |                                         `86400` | 无活动过期时间                   |
-| `SHORT_TERM_MEMORY_MAX_ITEMS`              |                                            `32` | 单会话最大条数                   |
-| `SHORT_TERM_MEMORY_RETRIEVAL_LIMIT`        |                                             `8` | 单轮最大召回条数                 |
-| `SHORT_TERM_MEMORY_MAX_CHARS`              |                                          `3000` | 注入 prompt 的字符上限           |
-| `SHORT_TERM_MEMORY_EXTRACTION_TIMEOUT_MS`  |                                          `3000` | LLM 抽取超时                     |
-| `SHORT_TERM_MEMORY_CONNECT_TIMEOUT_MS`     |                                          `1500` | Redis 连接超时                   |
-| `SHORT_TERM_MEMORY_FAIL_OPEN`              |                                          `true` | Redis 失败时是否跳过记忆继续回答 |
-| `SHORT_TERM_MEMORY_LLM_EXTRACTION_ENABLED` |                                          `true` | 是否启用 LLM 增强抽取            |
-| `SHORT_TERM_MEMORY_MANAGEMENT_API_ENABLED` |                                          `true` | 是否开放调试管理接口             |
+| 环境变量                                   |                 默认值 | 说明                             |
+| ------------------------------------------ | ---------------------: | -------------------------------- |
+| `SHORT_TERM_MEMORY_ENABLED`                |                 `true` | 总开关                           |
+| `SHORT_TERM_MEMORY_REDIS_URL`              | 在根目录 `.env` 中配置 | Redis 连接串                     |
+| `SHORT_TERM_MEMORY_KEY_PREFIX`             |            `kh:stm:v1` | 带版本的 key 前缀                |
+| `SHORT_TERM_MEMORY_TTL_SECONDS`            |                `86400` | 无活动过期时间                   |
+| `SHORT_TERM_MEMORY_MAX_ITEMS`              |                   `32` | 单会话最大条数                   |
+| `SHORT_TERM_MEMORY_RETRIEVAL_LIMIT`        |                    `8` | 单轮最大召回条数                 |
+| `SHORT_TERM_MEMORY_MAX_CHARS`              |                 `3000` | 注入 prompt 的字符上限           |
+| `SHORT_TERM_MEMORY_EXTRACTION_TIMEOUT_MS`  |                 `3000` | LLM 抽取超时                     |
+| `SHORT_TERM_MEMORY_CONNECT_TIMEOUT_MS`     |                 `1500` | Redis 连接超时                   |
+| `SHORT_TERM_MEMORY_FAIL_OPEN`              |                 `true` | Redis 失败时是否跳过记忆继续回答 |
+| `SHORT_TERM_MEMORY_LLM_EXTRACTION_ENABLED` |                 `true` | 是否启用 LLM 增强抽取            |
+| `SHORT_TERM_MEMORY_MANAGEMENT_API_ENABLED` |                 `true` | 是否开放调试管理接口             |
 
 生产环境建议关闭管理接口，并使用只在应用内网可访问的 Redis 地址和独立强密码。
 

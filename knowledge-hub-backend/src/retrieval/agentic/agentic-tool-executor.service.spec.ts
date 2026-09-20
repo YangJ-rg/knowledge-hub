@@ -230,7 +230,7 @@ describe('AgenticToolExecutorService', () => {
         kind: 'mcp',
         query: '杨家是不是绑定阿姨？',
         reason: '查询绑定关系',
-        arguments: { userId: 'yangjia' },
+        arguments: { userId: 'test-user' },
       },
       1,
       {
@@ -246,7 +246,7 @@ describe('AgenticToolExecutorService', () => {
     expect(onMcpInputRequired).toHaveBeenCalledWith(
       expect.objectContaining({
         toolName: 'checkBinding',
-        arguments: { userId: 'yangjia' },
+        arguments: { userId: 'test-user' },
       }),
     );
   });

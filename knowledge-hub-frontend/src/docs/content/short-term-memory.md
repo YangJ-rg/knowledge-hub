@@ -180,7 +180,7 @@ pnpm run short-memory:probe
 本地连接默认为：
 
 ```text
-redis://:memory_redis_123456@localhost:6379/0
+redis://:<configured-password>@localhost:6379/0
 ```
 
 Compose 启动的后端使用根 `.env` 中的
@@ -307,7 +307,7 @@ Schema 只定义输出的数据形状。什么内容值得保存由 `SHORT_TERM_
 | 环境变量                                   |                                          默认值 | 说明                             |
 | ------------------------------------------ | ----------------------------------------------: | -------------------------------- |
 | `SHORT_TERM_MEMORY_ENABLED`                |                                          `true` | 总开关                           |
-| `SHORT_TERM_MEMORY_REDIS_URL`              | `redis://:memory_redis_123456@localhost:6379/0` | Redis 连接串                     |
+| `SHORT_TERM_MEMORY_REDIS_URL`              | 在根目录 `.env` 中配置                         | Redis 连接串                     |
 | `SHORT_TERM_MEMORY_KEY_PREFIX`             |                                     `kh:stm:v1` | 带版本的 key 前缀                |
 | `SHORT_TERM_MEMORY_TTL_SECONDS`            |                                         `86400` | 无活动过期时间                   |
 | `SHORT_TERM_MEMORY_MAX_ITEMS`              |                                            `32` | 单会话最大条数                   |

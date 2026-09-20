@@ -30,7 +30,7 @@ http://localhost:7474
 
 ```text
 username: neo4j
-password: knowledgehub
+password: <configured-in-root-.env>
 ```
 
 后端环境变量：
@@ -40,7 +40,7 @@ NEO4J_ENABLED=true
 NEO4J_URI=bolt://localhost:7687
 NEO4J_CONTAINER_URI=bolt://neo4j:7687
 NEO4J_USER=neo4j
-NEO4J_PASSWORD=knowledgehub
+NEO4J_PASSWORD=<generate-a-unique-password>
 NEO4J_DATABASE=neo4j
 ```
 

@@ -58,7 +58,7 @@ const editingQueueText = ref('');
 const priorityQuestion = ref(null);
 let questionQueueId = 0;
 // AI 回答消息使用统一的品牌头像，避免与用户头像混淆。
-const assistantAvatarUrl = 'https://pic4.58cdn.com.cn/nowater/lbgfe/image/n_v37a3b31d6ed8c47b9a597d75e504f2294.png';
+const assistantAvatarUrl = '';
 // 默认查询文档知识库，避免普通业务问题仅因“接口”等词被自动误路由到代码。
 // 用户可在每次发送前明确切换，当前选择会持续用于本会话后续提问。
 const knowledgeScope = ref('knowledge');

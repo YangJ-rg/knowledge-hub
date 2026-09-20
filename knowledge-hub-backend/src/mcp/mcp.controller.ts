@@ -66,7 +66,12 @@ export class McpController {
   async test(@Param('id') id: string) {
     const started = Date.now();
     const tools = await this.client.listTools(id);
-    return { id, status: 'ready', toolCount: tools.length, durationMs: Date.now() - started };
+    return {
+      id,
+      status: 'ready',
+      toolCount: tools.length,
+      durationMs: Date.now() - started,
+    };
   }
 
   @Post(':id/connect')

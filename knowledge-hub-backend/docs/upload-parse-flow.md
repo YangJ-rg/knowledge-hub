@@ -86,9 +86,9 @@ flowchart TD
 
 ## 链路说明
 
-- 入口在 [src/document/document.controller.ts](/Users/yangjia/project/agent/knowledge-hub-backend/src/document/document.controller.ts:33)，真正业务主线在 [src/document/document.service.ts](/Users/yangjia/project/agent/knowledge-hub-backend/src/document/document.service.ts:279)。
-- 文件解析分发由 [src/document/parser/file-parser.service.ts](/Users/yangjia/project/agent/knowledge-hub-backend/src/document/parser/file-parser.service.ts:31) 统一完成，图片上传回调也在这里注入到各 parser。
-- 原文件上传和 parser 中的图片上传最终都走 [src/storage/rustfs.service.ts](/Users/yangjia/project/agent/knowledge-hub-backend/src/storage/rustfs.service.ts:123)。
+- 入口在 [src/document/document.controller.ts](../src/document/document.controller.ts:33)，真正业务主线在 [src/document/document.service.ts](../src/document/document.service.ts:279)。
+- 文件解析分发由 [src/document/parser/file-parser.service.ts](../src/document/parser/file-parser.service.ts:31) 统一完成，图片上传回调也在这里注入到各 parser。
+- 原文件上传和 parser 中的图片上传最终都走 [src/storage/rustfs.service.ts](../src/storage/rustfs.service.ts:123)。
 - 正文先写 Mongo，再写 Postgres 元数据；如果 Postgres 保存失败，会删除刚写入的 Mongo 正文，避免只落一半数据。
 
 ## 文档发布与索引构建流程
@@ -144,9 +144,9 @@ flowchart TD
 
 ### 关键代码
 
-- 发布入口：[src/document/document.controller.ts](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/document/document.controller.ts:107)
-- 发布状态变更与触发：[src/document/document.service.ts](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/document/document.service.ts:418)
-- 发布/下架分支：[src/document/document.service.ts](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/document/document.service.ts:351)
-- 三类 MQ 消息生产：[src/mq/document-pipeline.publisher.ts](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/mq/document-pipeline.publisher.ts:39)
-- RabbitMQ 消费分流：[src/mq/document-pipeline.consumer.ts](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/mq/document-pipeline.consumer.ts:42)
-- 失败消息补投：[src/mq/mq-outbox.service.ts](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/mq/mq-outbox.service.ts:13)
+- 发布入口：[src/document/document.controller.ts](../src/document/document.controller.ts:107)
+- 发布状态变更与触发：[src/document/document.service.ts](../src/document/document.service.ts:418)
+- 发布/下架分支：[src/document/document.service.ts](../src/document/document.service.ts:351)
+- 三类 MQ 消息生产：[src/mq/document-pipeline.publisher.ts](../src/mq/document-pipeline.publisher.ts:39)
+- RabbitMQ 消费分流：[src/mq/document-pipeline.consumer.ts](../src/mq/document-pipeline.consumer.ts:42)
+- 失败消息补投：[src/mq/mq-outbox.service.ts](../src/mq/mq-outbox.service.ts:13)

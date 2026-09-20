@@ -26,7 +26,7 @@ Knowledge Hub 包含 Vue 前端、NestJS 后端，以及 PostgreSQL、MongoDB、
 cp .env.example .env
 ```
 
-将 `.env` 中的 `replace-*` 占位值替换为自己的配置，不要提交 `.env` 或将真实密钥写入 `.env.example`。重点检查：
+将 `.env` 中所有必填但为空的密码、密钥和连接地址补充完整；缺失时 Compose 会拒绝启动。不要提交 `.env` 或将真实密钥写入 `.env.example`。重点检查：
 
 - 将 `JWT_SECRET` 设置为长度不少于 32 个字符的随机密钥，并为 `MODEL_CONFIG_ENCRYPTION_KEY` 设置独立密钥。
 - 使用 `openssl rand -hex 32` 生成 `LANGFUSE_ENCRYPTION_KEY`，并设置 Langfuse 初始化账号密码及其他密钥。
@@ -70,11 +70,12 @@ docker compose ps
 
 `docker:build` 构建后端、前端、带 IK 插件的 Elasticsearch 和 MinerU 镜像，首次构建可能较慢；`docker:up` 启动 Compose 服务，本身不会启动 Docker Desktop。容器版后端会在启动时自动运行数据库迁移。访问地址为 `http://127.0.0.1:8080`（由 `.env` 中的 `APP_PORT` 控制）；后端仍通过 `127.0.0.1:3000` 提供服务。前端会将 `/api/*` 请求代理到后端，并支持流式响应。
 
-默认启动应用、核心基础设施、MinerU 和 Langfuse。管理工具和 Mem0 通过 Compose profiles 按需启用：
+默认启动应用、核心基础设施、MinerU 和 Langfuse。管理工具使用独立 Compose 文件，只有显式启用时才会读取其账号密码；Mem0 通过 profile 按需启用：
 
 ```bash
 # PostgreSQL、MongoDB 和 Elasticsearch 管理界面
-docker compose --profile admin up -d
+# 运行前需在 .env 中配置 PGADMIN_*、MONGO_EXPRESS_* 和 KIBANA_SYSTEM_PASSWORD
+docker compose -f docker-compose.yml -f compose.admin.yml up -d pgadmin mongo-express kibana
 
 # Mem0 长期记忆服务
 docker compose --profile mem0 up -d
@@ -98,9 +99,17 @@ pnpm run docker:down
 ## 启动后如何使用
 
 1. 打开对应模式的前端地址，进入登录页。首次使用可在页面上注册账号，再返回登录页登录。新注册用户默认只有只读角色；上传、审核、MCP 配置等操作需要管理员授予相应权限，界面菜单会按权限显示。
-2. 在“知识管理”上传文档，按权限完成审核/发布；等待解析和索引完成后，在“智能搜索”输入关键词验证内容可检索。也可在“知识管理”导入代码仓库并等待索引构建。
-3. 进入“AI智能问答”，选择文档知识库或代码库范围，输入问题并发送。需要模型能力时，先在 `.env` 中配置模型密钥与启用项，或由有权限的用户在问答侧栏的“模型配置”设置模型。
-4. 若需调用外部 MCP 服务，由有权限的用户在“系统管理 > MCP 配置”添加服务，同时启用 `.env` 中对应的 MCP 开关。Langfuse 页面默认位于 `http://127.0.0.1:3001`，可使用 `.env` 中设置的初始化账号查看追踪。
+2. 首次部署时，在完成数据库迁移且目标账号已经注册后，由部署者显式授予平台管理员角色：
+
+```bash
+pnpm --dir knowledge-hub-backend run rbac:grant-admin -- <已注册用户名>
+```
+
+此命令只对指定的已启用账号授权。项目不再包含固定用户名或自动提权逻辑；请仅在可信终端执行，并通过审计日志复核后续权限变更。
+
+3. 在“知识管理”上传文档，按权限完成审核/发布；等待解析和索引完成后，在“智能搜索”输入关键词验证内容可检索。也可在“知识管理”导入代码仓库并等待索引构建。
+4. 进入“AI智能问答”，选择文档知识库或代码库范围，输入问题并发送。需要模型能力时，先在 `.env` 中配置模型密钥与启用项，或由有权限的用户在问答侧栏的“模型配置”设置模型。
+5. 若需调用外部 MCP 服务，由有权限的用户在“系统管理 > MCP 配置”添加服务，同时启用 `.env` 中对应的 MCP 开关。Langfuse 页面默认位于 `http://127.0.0.1:3001`，可使用 `.env` 中设置的初始化账号查看追踪。
 
 更多功能说明可从页面顶部的“说明文档”进入；不同账号可见的模块取决于权限。
 
@@ -187,3 +196,12 @@ DOCKER_VOLUME_DIRECTORY=/path/to/knowledge-hub-data
 - 注册、知识管理提示数据库表不存在：确认基础设施已就绪，在项目根目录执行 `pnpm --dir knowledge-hub-backend run migration:run`，然后重启本机后端；容器版则检查 `docker compose logs backend` 中的自动迁移日志。
 - 容器未就绪或镜像拉取失败：先运行 `docker compose ps` 和 `docker compose logs --tail=100 <服务名>` 查看具体原因。示例中的应用、Elasticsearch 和 MinerU 镜像标签位于私有仓库；本地可按上文自行构建，拉取私有镜像则需要先 `docker login`。若提示容器名称冲突，先用 `docker ps -a` 确认旧容器归属，不要直接删除 `volumes` 或不明容器。
 - 问答结果不符合预期：检查 `.env` 中模型开关、API Key、模型地址、文档是否已发布并完成索引，以及登录账号是否具备相应模块权限。修改 `.env` 后应重启对应应用进程或容器。
+
+## 安全与开源
+
+- `.env`、`volumes`、运行日志、克隆的代码库和本地运行状态均已被 Git 忽略；不要用 `git add -f` 提交这些内容。
+- Compose 不提供密码、Token 或加密密钥的默认值，缺少必填变量时会直接拒绝启动。请为不同环境生成独立随机值，并通过服务器密钥管理或权限受限的 `.env` 注入。
+- 数据库、缓存、队列、对象存储和管理界面默认只绑定 `127.0.0.1`。公网部署应使用 HTTPS 反向代理暴露前端，不要直接开放基础设施端口。
+- 在公开仓库前必须扫描当前文件和完整 Git 历史；仅删除当前工作树中的敏感文件不能清除旧提交。
+
+本项目以 Apache License 2.0 发布，详见 [LICENSE](LICENSE)。仓库包含的第三方代码及其许可证信息见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

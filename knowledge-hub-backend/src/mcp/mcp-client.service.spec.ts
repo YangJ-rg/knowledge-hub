@@ -1,4 +1,7 @@
-import { McpClientService } from './mcp-client.service';
+import {
+  McpClientService,
+  normalizeMcpConnectionError,
+} from './mcp-client.service';
 
 describe('McpClientService', () => {
   function create(result: unknown) {
@@ -69,23 +72,20 @@ describe('McpClientService', () => {
   });
 
   it('explains when a configured endpoint rejects Streamable HTTP POST', () => {
-    const { service } = create({});
-    const error = (service as any).connectionError({ code: 405 });
+    const error = normalizeMcpConnectionError({ code: 405 });
     expect(error.getStatus()).toBe(400);
     expect(error.message).toContain('不接受 POST');
     expect(error.message).toContain('Streamable HTTP MCP 接口地址');
   });
 
   it('explains endpoint authentication failures', () => {
-    const { service } = create({});
-    const error = (service as any).connectionError({ code: 401 });
+    const error = normalizeMcpConnectionError({ code: 401 });
     expect(error.getStatus()).toBe(400);
     expect(error.message).toContain('认证方式和密钥');
   });
 
   it('does not expose raw transport details for unknown connection errors', () => {
-    const { service } = create({});
-    const error = (service as any).connectionError(
+    const error = normalizeMcpConnectionError(
       new Error('request failed with secret=do-not-expose'),
     );
     expect(error.getStatus()).toBe(502);

@@ -315,7 +315,7 @@ curl -s -u "${ELASTICSEARCH_USERNAME}:${ELASTICSEARCH_PASSWORD}" \
 Neo4j HTTP 查询模板：
 
 ```bash
-curl -s -u "neo4j:knowledgehub" \
+curl -s -u "${NEO4J_USER}:${NEO4J_PASSWORD}" \
   -H "Content-Type: application/json" \
   -X POST "http://localhost:7474/db/neo4j/tx/commit" \
   -d '{"statements":[{"statement":"RETURN 1 AS ok"}]}'
@@ -324,7 +324,7 @@ curl -s -u "neo4j:knowledgehub" \
 查看某篇文档图谱节点数量：
 
 ```bash
-curl -s -u "neo4j:knowledgehub" \
+curl -s -u "${NEO4J_USER}:${NEO4J_PASSWORD}" \
   -H "Content-Type: application/json" \
   -X POST "http://localhost:7474/db/neo4j/tx/commit" \
   -d '{
@@ -355,7 +355,7 @@ curl -s -u "neo4j:knowledgehub" \
 查看文档节点详情：
 
 ```bash
-curl -s -u "neo4j:knowledgehub" \
+curl -s -u "${NEO4J_USER}:${NEO4J_PASSWORD}" \
   -H "Content-Type: application/json" \
   -X POST "http://localhost:7474/db/neo4j/tx/commit" \
   -d '{
@@ -382,7 +382,7 @@ curl -s -u "neo4j:knowledgehub" \
 查看 Page / Block / Asset / Chunk：
 
 ```bash
-curl -s -u "neo4j:knowledgehub" \
+curl -s -u "${NEO4J_USER}:${NEO4J_PASSWORD}" \
   -H "Content-Type: application/json" \
   -X POST "http://localhost:7474/db/neo4j/tx/commit" \
   -d '{
@@ -407,7 +407,7 @@ curl -s -u "neo4j:knowledgehub" \
 查看实体与关系：
 
 ```bash
-curl -s -u "neo4j:knowledgehub" \
+curl -s -u "${NEO4J_USER}:${NEO4J_PASSWORD}" \
   -H "Content-Type: application/json" \
   -X POST "http://localhost:7474/db/neo4j/tx/commit" \
   -d '{
@@ -431,7 +431,7 @@ curl -s -u "neo4j:knowledgehub" \
 验证删除后 Neo4j 节点已清理：
 
 ```bash
-curl -s -u "neo4j:knowledgehub" \
+curl -s -u "${NEO4J_USER}:${NEO4J_PASSWORD}" \
   -H "Content-Type: application/json" \
   -X POST "http://localhost:7474/db/neo4j/tx/commit" \
   -d '{
@@ -450,7 +450,7 @@ curl -s -u "neo4j:knowledgehub" \
 手动清理某篇文档图谱，慎用：
 
 ```bash
-curl -s -u "neo4j:knowledgehub" \
+curl -s -u "${NEO4J_USER}:${NEO4J_PASSWORD}" \
   -H "Content-Type: application/json" \
   -X POST "http://localhost:7474/db/neo4j/tx/commit" \
   -d '{

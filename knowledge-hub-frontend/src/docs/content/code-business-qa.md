@@ -88,7 +88,7 @@ try {
 }
 ```
 
-对应源码：[document-ask.service.ts](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/retrieval/document-ask.service.ts:826)、[code-ask.service.ts](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/code/code-ask.service.ts:70)、[code-direct-answer.service.ts](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/code/code-direct-answer.service.ts:78)。
+对应源码：[document-ask.service.ts](../../../../knowledge-hub-backend/src/retrieval/document-ask.service.ts:826)、[code-ask.service.ts](../../../../knowledge-hub-backend/src/code/code-ask.service.ts:70)、[code-direct-answer.service.ts](../../../../knowledge-hub-backend/src/code/code-direct-answer.service.ts:78)。
 
 ## 全流程 {#flow}
 
@@ -236,7 +236,7 @@ flowchart TD
 
 ### Git 地址、分支与 SSH 私钥 {#git-address}
 
-Git 地址只说明“远端代码在哪里”，例如 `https://igit.58corp.com/lbg-fe/mfangxin-custom.git` 指向 `igit.58corp.com` 上的 `lbg-fe/mfangxin-custom` 仓库；它本身不包含代码，也不包含访问权限。真正拉取代码的是后端服务器上的 Git 进程，而不是用户浏览器。地址对应的仓库若允许内网匿名访问，或后端机器已经配置企业 Git 凭据，HTTPS 克隆可以直接成功；没有访问权限时，克隆会失败并把 Git 返回的原因显示在代码库卡片上。
+Git 地址只说明“远端代码在哪里”，例如 `https://github.com/example/order-service.git` 指向 GitHub 上的示例仓库；它本身不包含代码，也不包含访问权限。真正拉取代码的是后端服务器上的 Git 进程，而不是用户浏览器。地址对应的仓库若允许匿名访问，或后端机器已经配置 Git 凭据，HTTPS 克隆可以直接成功；没有访问权限时，克隆会失败并把 Git 返回的原因显示在代码库卡片上。
 
 分支必须由用户明确选择，避免“默认分支”变化或错误分支被纳入索引。展示名称只是知识管理页面中的别名，不会修改远端仓库。对于私有 SSH 仓库，可以使用 `git@主机:组织/项目.git` 或 `ssh://` 地址，并可在弹窗粘贴 PEM 格式私钥及密码短语；HTTPS 地址不能附带 SSH 私钥。
 
@@ -260,7 +260,7 @@ Git 地址只说明“远端代码在哪里”，例如 `https://igit.58corp.com
 
 读取源码文本后，系统会先对常见 API Key、Token、密码字段做脱敏，再交给代码解析适配层。适配层通过 `CODE_ANALYZER_PROVIDER` 选择本地规则解析或服务端 Codex 模型：设置为 `codex` 时，后端通过配置的 OpenAI-compatible API 按文件请求结构化符号 JSON；未配置 API Key、超时、返回不合法或文件超过模型上下文上限时，默认回退本地静态解析。整个阶段不会 `npm install`、不会编译 Java、不会执行 `package.json` 脚本，也不会启动被导入项目的任何服务；因此“入库”得到的是可检索的静态代码快照，而不是运行时调用追踪。
 
-代码库问答若要直接使用 Codex CLI，需要配置 `CODE_DIRECT_ANSWER_ENABLED=true`、`CODEX_EXECUTABLE`（默认 `codex`）、`CODEX_MODEL` 和 `CODEX_TIMEOUT_MS`。当前项目本地配置使用 `gpt-5.6-sol`，并通过 `CODEX_BASE_URL` 指向已授权的企业 OpenAI-compatible Responses 服务；`CODEX_REQUIRES_OPENAI_AUTH=true` 复用当前服务用户保存的 Codex CLI 登录凭据。Codex 通过 `codex exec --sandbox read-only --ignore-user-config --ignore-rules` 在目标项目目录中工作，输出严格的回答 JSON；模型 provider 由后端显式注入，不加载个人 MCP、插件和 Hook。请求取消、超时、未安装或未登录时会回退索引问答。代码符号同步保持 `CODE_ANALYZER_PROVIDER=static`，避免在同步阶段逐文件调用模型；它只负责兜底索引，不等同于“直接项目问答”。
+代码库问答若要直接使用 Codex CLI，需要配置 `CODE_DIRECT_ANSWER_ENABLED=true`、`CODEX_EXECUTABLE`（默认 `codex`）、`CODEX_MODEL` 和 `CODEX_TIMEOUT_MS`。如需使用自建 OpenAI-compatible Responses 服务，可通过 `CODEX_BASE_URL` 指向已经授权的服务；`CODEX_REQUIRES_OPENAI_AUTH=true` 复用当前服务用户保存的 Codex CLI 登录凭据。Codex 通过 `codex exec --sandbox read-only --ignore-user-config --ignore-rules` 在目标项目目录中工作，输出严格的回答 JSON；模型 provider 由后端显式注入，不加载个人 MCP、插件和 Hook。请求取消、超时、未安装或未登录时会回退索引问答。代码符号同步保持 `CODE_ANALYZER_PROVIDER=static`，避免在同步阶段逐文件调用模型；它只负责兜底索引，不等同于“直接项目问答”。
 
 ### 实时进度、恢复与重新同步 {#progress}
 
@@ -296,7 +296,7 @@ Git 地址只说明“远端代码在哪里”，例如 `https://igit.58corp.com
 }
 ```
 
-支持 HTTPS、`ssh://` 和 `git@host:group/repository.git` 地址。默认允许 GitHub、GitLab、Gitee 以及本项目内部 Git 主机 `igit.58corp.com`；部署其他内部 GitLab/Gitea 时，在 `CODE_REPOSITORY_GIT_ALLOWED_HOSTS` 中以逗号配置允许主机，例如 `github.com,gitlab.com,igit.58corp.com,git.example.com`。配置该环境变量后会以它作为完整白名单，不会自动追加默认主机。克隆目录由 `CODE_REPOSITORY_CLONE_ROOT` 配置，默认位于后端工作目录下的 `data/code-repositories`。
+支持 HTTPS、`ssh://` 和 `git@host:group/repository.git` 地址。默认只允许 GitHub、GitLab 和 Gitee；部署自建 GitLab/Gitea 时，在 `CODE_REPOSITORY_GIT_ALLOWED_HOSTS` 中以逗号配置允许主机，例如 `github.com,gitlab.com,gitee.com,git.example.com`。配置该环境变量后会以它作为完整白名单，不会自动追加默认主机。克隆目录由 `CODE_REPOSITORY_CLONE_ROOT` 配置，默认位于后端工作目录下的 `data/code-repositories`。
 
 ### Git 地址与凭据安全边界 {#git-security}
 

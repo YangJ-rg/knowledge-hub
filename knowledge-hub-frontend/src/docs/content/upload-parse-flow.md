@@ -159,9 +159,9 @@ flowchart TD
 
 ## 链路说明 {#flow-notes}
 
-- 入口在 [src/document/document.controller.ts](/Users/yangjia/project/agent/knowledge-hub-backend/src/document/document.controller.ts:33)，真正业务主线在 [src/document/document.service.ts](/Users/yangjia/project/agent/knowledge-hub-backend/src/document/document.service.ts:279)。
-- 文件解析分发由 [src/document/parser/file-parser.service.ts](/Users/yangjia/project/agent/knowledge-hub-backend/src/document/parser/file-parser.service.ts:86) 的 `parseDetailed()` 统一完成：复杂文档优先走 MinerU，失败或未启用时降级内置 parser；图片上传回调也在这里注入到各 parser。详细 MinerU 行为见[MinerU 解析集成](./mineru-integration-plan.md#goal)。
-- 原文件上传和 parser 中的图片上传最终都走 [src/storage/rustfs.service.ts](/Users/yangjia/project/agent/knowledge-hub-backend/src/storage/rustfs.service.ts:123)。
+- 入口在 [src/document/document.controller.ts](../../../../knowledge-hub-backend/src/document/document.controller.ts:33)，真正业务主线在 [src/document/document.service.ts](../../../../knowledge-hub-backend/src/document/document.service.ts:279)。
+- 文件解析分发由 [src/document/parser/file-parser.service.ts](../../../../knowledge-hub-backend/src/document/parser/file-parser.service.ts:86) 的 `parseDetailed()` 统一完成：复杂文档优先走 MinerU，失败或未启用时降级内置 parser；图片上传回调也在这里注入到各 parser。详细 MinerU 行为见[MinerU 解析集成](./mineru-integration-plan.md#goal)。
+- 原文件上传和 parser 中的图片上传最终都走 [src/storage/rustfs.service.ts](../../../../knowledge-hub-backend/src/storage/rustfs.service.ts:123)。
 - 正文先写 Mongo，再写 Postgres 元数据；如果 Postgres 保存失败，会删除刚写入的 Mongo 正文，避免只落一半数据。
 
 ## 请求入口与上传校验 {#upload-request-validation}

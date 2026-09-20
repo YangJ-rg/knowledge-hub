@@ -74,7 +74,7 @@ flowchart TD
 
 **输入与输出：** 输入是文档行对象 `row`；确认后发起 `PUT /api/documents/:id/publish`，成功后刷新文档列表，不在前端等待索引完成。
 
-**关键代码：** [DocumentManagementPage.vue:757](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-frontend/src/views/DocumentManagementPage.vue:757) 的 `publishDocument(row)`。
+**关键代码：** [DocumentManagementPage.vue:757](../../../../knowledge-hub-frontend/src/views/DocumentManagementPage.vue:757) 的 `publishDocument(row)`。
 
 ```js
 async function publishDocument(row) {
@@ -94,7 +94,7 @@ async function publishDocument(row) {
 
 **职责：** 前端用 `isOwnedByCurrentUser(row)` 做快速校验，非上传人直接提示“只有上传人可以发布”，不会发送发布请求。后端仍会再次校验，前端校验不能替代服务端鉴权。
 
-**关键代码：** [DocumentManagementPage.vue:758](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-frontend/src/views/DocumentManagementPage.vue:758)；服务端最终鉴权在 [document.service.ts:428](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/document/document.service.ts:428) 的 `assertOwner`。
+**关键代码：** [DocumentManagementPage.vue:758](../../../../knowledge-hub-frontend/src/views/DocumentManagementPage.vue:758)；服务端最终鉴权在 [document.service.ts:428](../../../../knowledge-hub-backend/src/document/document.service.ts:428) 的 `assertOwner`。
 
 ```js
 if (!isOwnedByCurrentUser(row)) {
@@ -109,7 +109,7 @@ if (!isOwnedByCurrentUser(row)) {
 
 **输入：** 路径参数 `id` 和查询参数 `userId`；不携带正文，因为发布使用已保存的 `contentId` 回源。
 
-**关键代码：** [document.controller.ts:107](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/document/document.controller.ts:107) 的 `@Put(':id/publish') publish(...)`。
+**关键代码：** [document.controller.ts:107](../../../../knowledge-hub-backend/src/document/document.controller.ts:107) 的 `@Put(':id/publish') publish(...)`。
 
 ```ts
 @Put(':id/publish')
@@ -124,7 +124,7 @@ publish(@Param('id') id: string, @Query('userId') userId?: string) {
 
 **处理顺序：** 查询文档 → 校验拥有者 → 校验状态 → 保存 `Published` → 回源正文 → 调用 `triggerPipelineAfterPublish` → 返回结果。
 
-**关键代码：** [document.service.ts:418](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/document/document.service.ts:418)。
+**关键代码：** [document.service.ts:418](../../../../knowledge-hub-backend/src/document/document.service.ts:418)。
 
 ```ts
 async publish(id: string, userId?: string) {
@@ -141,7 +141,7 @@ async publish(id: string, userId?: string) {
 
 **职责：** 只查询 `deleted=false` 的文档，避免对不存在或已软删除的数据发布。
 
-**关键代码：** [document.service.ts:421](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/document/document.service.ts:421)：`findOne({ where: { id, deleted: false } })`。
+**关键代码：** [document.service.ts:421](../../../../knowledge-hub-backend/src/document/document.service.ts:421)：`findOne({ where: { id, deleted: false } })`。
 
 ```ts
 const doc = await this.em.findOne(DocumentEntity, {
@@ -155,7 +155,7 @@ const doc = await this.em.findOne(DocumentEntity, {
 
 **结果：** 抛出 `NotFoundException`，NestJS 将其转换为 HTTP 404；不会修改状态，也不会发送 MQ 消息。
 
-**关键代码：** [document.service.ts:425](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/document/document.service.ts:425)。
+**关键代码：** [document.service.ts:425](../../../../knowledge-hub-backend/src/document/document.service.ts:425)。
 
 ```ts
 if (!doc) {
@@ -167,7 +167,7 @@ if (!doc) {
 
 **职责：** 限制只有草稿和已发布文档可以进入发布管线。已发布状态允许重复发布，便于正文或元数据变更后重建索引。
 
-**关键代码：** [document.service.ts:430](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/document/document.service.ts:430) 的 `DocumentStatus` 判断。
+**关键代码：** [document.service.ts:430](../../../../knowledge-hub-backend/src/document/document.service.ts:430) 的 `DocumentStatus` 判断。
 
 ```ts
 if (
@@ -184,7 +184,7 @@ if (
 
 **结果：** 抛出 `BadRequestException('当前文档状态不允许发布')`，数据库状态保持不变，也不触发索引任务。
 
-**关键代码：** [document.service.ts:435](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/document/document.service.ts:435)。
+**关键代码：** [document.service.ts:435](../../../../knowledge-hub-backend/src/document/document.service.ts:435)。
 
 ```ts
 throw new BadRequestException('当前文档状态不允许发布');
@@ -194,7 +194,7 @@ throw new BadRequestException('当前文档状态不允许发布');
 
 **职责：** 将文档元数据标记为正式可检索，并刷新 `publishTime`。这一步是同步完成的发布结果，索引构建仍然是异步过程。
 
-**关键代码：** [document.service.ts:438](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/document/document.service.ts:438)：设置 `doc.status`、`doc.publishTime` 并调用 `em.save(doc)`。
+**关键代码：** [document.service.ts:438](../../../../knowledge-hub-backend/src/document/document.service.ts:438)：设置 `doc.status`、`doc.publishTime` 并调用 `em.save(doc)`。
 
 ```ts
 doc.status = DocumentStatus.Published;
@@ -215,7 +215,7 @@ const saved = await this.em.save(doc);
 
 **缺失处理：** Mongo 正文不存在时，发布接口仍返回 `content: ''` 并继续投递异步任务。消费端如果 PostgreSQL 文档也不存在/已软删除，会记录“文档不存在或已删除”并跳过；如果 PostgreSQL 文档存在但 Mongo 正文为空，则 RAG 和 KG 会因无内容跳过构建，Search 仍可能写入带元数据的空正文文档。因此，排查时要分别确认 PostgreSQL 文档、Mongo `contentId` 和三类构建状态。
 
-**关键代码：** [document.service.ts:442](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/document/document.service.ts:442)。
+**关键代码：** [document.service.ts:442](../../../../knowledge-hub-backend/src/document/document.service.ts:442)。
 
 ```ts
 const contentDoc = await this.contentModel
@@ -269,7 +269,7 @@ flowchart TD
 | Mongo `parseBlocks` | 页面、标题层级、表格、图片、公式等结构块 | 对齐 chunk 的页码、bbox、block 类型，构建 Neo4j Block/Page |
 | Mongo `parseAssets` | 图片、表格、公式等资源定位 | 构建 Neo4j Asset，并关联文档、页面、结构块 |
 
-关键实现见 [document-build.service.ts:61](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/document-build.service.ts:61) 和 [document-build.service.ts:262](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/document-build.service.ts:262)。`contentId` 在组装完成后不再继续向 ES/Neo4j 传播；下游通过 `documentId`、`chunkId` 和 `buildFingerprint` 追踪来源。
+关键实现见 [document-build.service.ts:61](../../../../knowledge-hub-backend/src/pipeline/document-build.service.ts:61) 和 [document-build.service.ts:262](../../../../knowledge-hub-backend/src/pipeline/document-build.service.ts:262)。`contentId` 在组装完成后不再继续向 ES/Neo4j 传播；下游通过 `documentId`、`chunkId` 和 `buildFingerprint` 追踪来源。
 
 ```ts
 const docs = await this.em.find(DocumentEntity, {
@@ -293,7 +293,7 @@ return ids.map((id) => {
 
 构建服务会把正文、标题、摘要、解析来源、`parseBlocks`、`parseAssets`、权限字段和标签等输入计算为 SHA-256 `buildFingerprint`。`contentVersion` 主要来自 Mongo `document_content.version`；指纹则用于补偿历史版本号未递增或重新解析但正文未变化的情况。
 
-三类构建在开始前都会查询构建状态和目标索引：如果同一 `documentId + target + buildFingerprint` 已成功且目标产物仍存在，就记录 `skipped`，避免重复计算；输入任一关键字段变化，指纹变化后才会真正重建。指纹逻辑见 [document-build.service.ts:239](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/document-build.service.ts:239)。
+三类构建在开始前都会查询构建状态和目标索引：如果同一 `documentId + target + buildFingerprint` 已成功且目标产物仍存在，就记录 `skipped`，避免重复计算；输入任一关键字段变化，指纹变化后才会真正重建。指纹逻辑见 [document-build.service.ts:239](../../../../knowledge-hub-backend/src/pipeline/document-build.service.ts:239)。
 
 #### 3. RAG：正文变成可语义检索的 chunk
 
@@ -303,13 +303,13 @@ return ids.map((id) => {
 4. 批量写入 Elasticsearch `kh_chunk`，附带 `documentId`、`contentVersion`、`buildId`、`buildFingerprint` 和权限字段。
 5. 成功后在构建状态中记录 chunk 数；内容为空、分块为空或 ES/Embedding 失败则记录 skipped/failed，交给 MQ 重试或人工排查。
 
-入口见 [pipeline.orchestrator.ts:46](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/pipeline.orchestrator.ts:46)，公共分块逻辑见 [document-build.service.ts:145](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/document-build.service.ts:145) 和 [chunking.service.ts:138](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/chunking.service.ts:138)。
+入口见 [pipeline.orchestrator.ts:46](../../../../knowledge-hub-backend/src/pipeline/pipeline.orchestrator.ts:46)，公共分块逻辑见 [document-build.service.ts:145](../../../../knowledge-hub-backend/src/pipeline/document-build.service.ts:145) 和 [chunking.service.ts:138](../../../../knowledge-hub-backend/src/pipeline/chunking.service.ts:138)。
 
 #### 4. Search：正文保留为整篇关键词索引
 
 Search 不重复分块，也不只使用发布接口返回的摘要或前 1000 个字符，而是把回源得到的完整 `content` 写入 ES `kh_document.content`，同时写入标题、摘要、标签、状态、公开性、分类、作者、发布时间、`contentVersion`、`buildId` 和 `buildFingerprint`。因此 BM25/关键词检索可以命中正文后半部分的内容。
 
-入口见 [pipeline.orchestrator.ts:103](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/pipeline.orchestrator.ts:103)，索引字段组装见 [pipeline.orchestrator.ts:362](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/pipeline.orchestrator.ts:362)，ES mapping 见 [search-index.service.ts:172](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/search-index.service.ts:172)。
+入口见 [pipeline.orchestrator.ts:103](../../../../knowledge-hub-backend/src/pipeline/pipeline.orchestrator.ts:103)，索引字段组装见 [pipeline.orchestrator.ts:362](../../../../knowledge-hub-backend/src/pipeline/pipeline.orchestrator.ts:362)，ES mapping 见 [search-index.service.ts:172](../../../../knowledge-hub-backend/src/pipeline/search-index.service.ts:172)。
 
 #### 5. KG：正文和解析结构变成文档图谱
 
@@ -320,7 +320,7 @@ KG 复用同一份 `PipelineDocument` 和 chunk 构建结果：
 - `parseAssets` 归一化为 `Asset`，与文档、页面、块建立 `HAS_ASSET` / `USES_ASSET` 关系；
 - 根据块和 chunk 文本执行确定性规则及可选 LLM 抽取，生成 `Entity`、`CanonicalEntity` 和 `Relation`，并把证据关联回 Block/Chunk。
 
-KG 先删除当前文档旧子图，再写入新版本；相同 fingerprint 且节点数量满足预期时跳过。入口见 [graph-sync.service.ts:238](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/graph/graph-sync.service.ts:238)。
+KG 先删除当前文档旧子图，再写入新版本；相同 fingerprint 且节点数量满足预期时跳过。入口见 [graph-sync.service.ts:238](../../../../knowledge-hub-backend/src/graph/graph-sync.service.ts:238)。
 
 #### 6. 回源设计带来的结果
 
@@ -336,7 +336,7 @@ KG 先删除当前文档旧子图，再写入新版本；相同 fingerprint 且�
 
 **用途：** 将发布日志、构建状态表、重试记录和三类索引结果关联起来，便于判断某次构建是否完成或排查失败。
 
-**关键代码：** [document-pipeline.publisher.ts:46](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/mq/document-pipeline.publisher.ts:46) 的 `afterPublish` 和 [document.service.ts:447](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/document/document.service.ts:447) 的调用。
+**关键代码：** [document-pipeline.publisher.ts:46](../../../../knowledge-hub-backend/src/mq/document-pipeline.publisher.ts:46) 的 `afterPublish` 和 [document.service.ts:447](../../../../knowledge-hub-backend/src/document/document.service.ts:447) 的调用。
 
 ```ts
 const pipelineRunId = randomUUID();
@@ -354,7 +354,7 @@ return pipelineRunId;
 
 **输入：** 已保存的文档对象和 `pipelineRunId`。每条消息都只包含文档 ID、任务类型、任务 ID 和流水线 ID。
 
-**关键代码：** [document-pipeline.publisher.ts:46](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/mq/document-pipeline.publisher.ts:46)。
+**关键代码：** [document-pipeline.publisher.ts:46](../../../../knowledge-hub-backend/src/mq/document-pipeline.publisher.ts:46)。
 
 ```ts
 async afterPublish(document: DocumentEntity) {
@@ -374,7 +374,7 @@ async afterPublish(document: DocumentEntity) {
 
 **消费结果：** 消费端回源 PostgreSQL + MongoDB，删除旧向量块，重新分块、Embedding，并写入 Elasticsearch `kh_chunk`。
 
-**关键代码：** 消息构造见 [document-pipeline.publisher.ts:79](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/mq/document-pipeline.publisher.ts:79)，处理入口见 [pipeline.orchestrator.ts:46](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/pipeline.orchestrator.ts:46)。
+**关键代码：** 消息构造见 [document-pipeline.publisher.ts:79](../../../../knowledge-hub-backend/src/mq/document-pipeline.publisher.ts:79)，处理入口见 [pipeline.orchestrator.ts:46](../../../../knowledge-hub-backend/src/pipeline/pipeline.orchestrator.ts:46)。
 
 ```ts
 const message: ReindexMessage = {
@@ -397,7 +397,7 @@ await this.publishOrStore(
 
 **消费结果：** 消费端回源完整解析正文，写入 Elasticsearch `kh_document`，避免只索引发布时截断的正文前缀。
 
-**关键代码：** 消息构造见 [document-pipeline.publisher.ts:127](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/mq/document-pipeline.publisher.ts:127)，处理入口见 [pipeline.orchestrator.ts:103](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/pipeline.orchestrator.ts:103)。
+**关键代码：** 消息构造见 [document-pipeline.publisher.ts:127](../../../../knowledge-hub-backend/src/mq/document-pipeline.publisher.ts:127)，处理入口见 [pipeline.orchestrator.ts:103](../../../../knowledge-hub-backend/src/pipeline/pipeline.orchestrator.ts:103)。
 
 ```ts
 const message: SearchIndexMessage = {
@@ -420,7 +420,7 @@ await this.publishOrStore(
 
 **消费结果：** 回源正文并写入 `Document / Page / Block / Section / Chunk` 等图谱节点，为后续实体关系抽取提供基础结构。
 
-**关键代码：** 消息构造见 [document-pipeline.publisher.ts:177](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/mq/document-pipeline.publisher.ts:177)，处理入口见 [graph-sync.service.ts:114](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/graph/graph-sync.service.ts:114)。
+**关键代码：** 消息构造见 [document-pipeline.publisher.ts:177](../../../../knowledge-hub-backend/src/mq/document-pipeline.publisher.ts:177)，处理入口见 [graph-sync.service.ts:114](../../../../knowledge-hub-backend/src/graph/graph-sync.service.ts:114)。
 
 ```ts
 const message: KgExtractMessage = {
@@ -441,7 +441,7 @@ await this.publishOrStore(
 
 **职责：** `RabbitMqService.publish` 返回 `true` 表示消息已经可靠进入 RabbitMQ；返回 `false` 表示当前无法确认投递成功。
 
-**关键代码：** [document-pipeline.publisher.ts:211](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/mq/document-pipeline.publisher.ts:211) 的 `publishOrStore`。
+**关键代码：** [document-pipeline.publisher.ts:211](../../../../knowledge-hub-backend/src/mq/document-pipeline.publisher.ts:211) 的 `publishOrStore`。
 
 ```ts
 const ok = await this.rabbit.publish(exchange, routingKey, message);
@@ -455,7 +455,7 @@ return ok;
 
 **职责：** RabbitMQ 根据 exchange 和 routing key 将消息路由到 RAG、Search 或 KG 队列；消费者在构造函数中注册各队列处理器。
 
-**关键代码：** [document-pipeline.consumer.ts:40](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/mq/document-pipeline.consumer.ts:40)–[46] 的三个 `registerHandler`。
+**关键代码：** [document-pipeline.consumer.ts:40](../../../../knowledge-hub-backend/src/mq/document-pipeline.consumer.ts:40)–[46] 的三个 `registerHandler`。
 
 ```ts
 this.rabbit.registerHandler(RAG_REINDEX_QUEUE, (msg) => this.handleRag(msg));
@@ -469,7 +469,7 @@ this.rabbit.registerHandler(KG_EXTRACT_QUEUE, (msg) => this.handleKg(msg));
 
 **一致性边界：** Outbox 不回滚已经保存的 `Published` 状态；它只负责把异步消息可靠地留下来。
 
-**关键代码：** [document-pipeline.publisher.ts:226](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/mq/document-pipeline.publisher.ts:226)–[230]；落库实现见 [mq-outbox.service.ts:103](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/mq/mq-outbox.service.ts:103)。
+**关键代码：** [document-pipeline.publisher.ts:226](../../../../knowledge-hub-backend/src/mq/document-pipeline.publisher.ts:226)–[230]；落库实现见 [mq-outbox.service.ts:103](../../../../knowledge-hub-backend/src/mq/mq-outbox.service.ts:103)。
 
 ```ts
 const item = this.em.create(MqOutboxEntity, {
@@ -491,7 +491,7 @@ await this.em.save(item);
 
 **结果：** 成功标记 `Sent`；失败增加 `attempts` 并线性退避；达到最大次数后标记 `Failed`，避免无限重试。
 
-**关键代码：** 扫描见 [mq-outbox.service.ts:120](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/mq/mq-outbox.service.ts:120)，单条补投见 [mq-outbox.service.ts:150](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/mq/mq-outbox.service.ts:150)。
+**关键代码：** 扫描见 [mq-outbox.service.ts:120](../../../../knowledge-hub-backend/src/mq/mq-outbox.service.ts:120)，单条补投见 [mq-outbox.service.ts:150](../../../../knowledge-hub-backend/src/mq/mq-outbox.service.ts:150)。
 
 ```ts
 const dueMessages = await this.em.find(MqOutboxEntity, {
@@ -576,13 +576,13 @@ flowchart LR
 
 需要注意，`publish()` 返回 `true` 的语义是 Broker 已确认接收发布，不代表消费者已经处理成功；消费者处理成功与否由后续的 `ack`、retry queue 和 failed queue 负责。
 
-**关键实现：** 发布确认与失败拓扑见 [rabbitmq.service.ts](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/mq/rabbitmq.service.ts:222)；发布侧落 Outbox 见 [document-pipeline.publisher.ts](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/mq/document-pipeline.publisher.ts:211) 和 [mq-outbox.service.ts](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/mq/mq-outbox.service.ts:92)；消费者注册与业务处理见 [document-pipeline.consumer.ts](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/mq/document-pipeline.consumer.ts:38)。
+**关键实现：** 发布确认与失败拓扑见 [rabbitmq.service.ts](../../../../knowledge-hub-backend/src/mq/rabbitmq.service.ts:222)；发布侧落 Outbox 见 [document-pipeline.publisher.ts](../../../../knowledge-hub-backend/src/mq/document-pipeline.publisher.ts:211) 和 [mq-outbox.service.ts](../../../../knowledge-hub-backend/src/mq/mq-outbox.service.ts:92)；消费者注册与业务处理见 [document-pipeline.consumer.ts](../../../../knowledge-hub-backend/src/mq/document-pipeline.consumer.ts:38)。
 
 ### R. 按任务类型处理 {#publish-node-r}
 
 **职责：** 消费者解析 JSON、读取重试次数，然后按队列调用对应的 RAG 编排器、Search 编排器或 KG 图谱同步服务。
 
-**关键代码：** [document-pipeline.consumer.ts:55](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/mq/document-pipeline.consumer.ts:55)–[100] 的 `handleRag`、`handleSearch` 和 `handleKg`。
+**关键代码：** [document-pipeline.consumer.ts:55](../../../../knowledge-hub-backend/src/mq/document-pipeline.consumer.ts:55)–[100] 的 `handleRag`、`handleSearch` 和 `handleKg`。
 
 ```ts
 const body = this.parseJson<ReindexMessage>(msg);
@@ -843,14 +843,14 @@ async chunk(params: ChunkParams) {
 
 **关键代码入口：**
 
-- 配置读取：[pipeline.config.ts:89](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/config/pipeline.config.ts:89)
-- 环境变量校验：[env.validation.ts:127](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/config/env.validation.ts:127)
-- splitter 初始化和 token 计数：[chunking.service.ts:109](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/chunking.service.ts:109)、[chunking.service.ts:253](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/chunking.service.ts:253)
-- 主分块入口：[chunking.service.ts:138](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/chunking.service.ts:138)
-- 保护块扫描：[chunking.service.ts:298](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/chunking.service.ts:298)
-- 表格/代码块拆分：[chunking.service.ts:515](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/chunking.service.ts:515)
-- 短块合并和超长兜底：[chunking.service.ts:757](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/chunking.service.ts:757)
-- chunk ID 定稿：[chunking.service.ts:902](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/chunking.service.ts:902)
+- 配置读取：[pipeline.config.ts:89](../../../../knowledge-hub-backend/src/config/pipeline.config.ts:89)
+- 环境变量校验：[env.validation.ts:127](../../../../knowledge-hub-backend/src/config/env.validation.ts:127)
+- splitter 初始化和 token 计数：[chunking.service.ts:109](../../../../knowledge-hub-backend/src/pipeline/chunking.service.ts:109)、[chunking.service.ts:253](../../../../knowledge-hub-backend/src/pipeline/chunking.service.ts:253)
+- 主分块入口：[chunking.service.ts:138](../../../../knowledge-hub-backend/src/pipeline/chunking.service.ts:138)
+- 保护块扫描：[chunking.service.ts:298](../../../../knowledge-hub-backend/src/pipeline/chunking.service.ts:298)
+- 表格/代码块拆分：[chunking.service.ts:515](../../../../knowledge-hub-backend/src/pipeline/chunking.service.ts:515)
+- 短块合并和超长兜底：[chunking.service.ts:757](../../../../knowledge-hub-backend/src/pipeline/chunking.service.ts:757)
+- chunk ID 定稿：[chunking.service.ts:902](../../../../knowledge-hub-backend/src/pipeline/chunking.service.ts:902)
 
 ##### S10. 批量调用 Embedding {#publish-rag-rj}
 
@@ -876,7 +876,7 @@ ES bulk 成功后记录 `success` 和 `chunkCount`。只有到这一步，RAG �
 
 记录 `failed` 和错误信息并抛出异常，由 MQ 重试。旧 chunk 已被删除时，系统依赖后续重试恢复最新索引，因此应重点监控失败状态。
 
-**关键代码：** 编排入口 [pipeline.orchestrator.ts:144](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/pipeline.orchestrator.ts:144) 的 `reindexOne`；构建状态入口 [document-build-status.service.ts:86](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/document-build-status.service.ts:86)。
+**关键代码：** 编排入口 [pipeline.orchestrator.ts:144](../../../../knowledge-hub-backend/src/pipeline/pipeline.orchestrator.ts:144) 的 `reindexOne`；构建状态入口 [document-build-status.service.ts:86](../../../../knowledge-hub-backend/src/pipeline/document-build-status.service.ts:86)。
 
 ```ts
 const buildFingerprint = this.documentBuildService.buildFingerprint(doc);
@@ -1002,7 +1002,7 @@ ES 不可用、索引 mapping 错误或写入异常时标记 `failed` 并抛出�
 
 如果 PostgreSQL 文档存在但 Mongo `contentId` 对应的正文为空，`PipelineDocument.content` 会是空字符串。当前 Search 仍可能写入带标题/权限等元数据的 `kh_document`，但正文不会产生关键词命中；应优先修复正文数据并重新发布。
 
-**关键代码：** [pipeline.orchestrator.ts:103](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/pipeline.orchestrator.ts:103)–[130] 的 `handleSearchIndex`。
+**关键代码：** [pipeline.orchestrator.ts:103](../../../../knowledge-hub-backend/src/pipeline/pipeline.orchestrator.ts:103)–[130] 的 `handleSearchIndex`。
 
 ```ts
 if (type === 'INDEX') {
@@ -1133,7 +1133,7 @@ Mongo 正文为空时无法生成 chunks，构建服务返回空产物；KG 记�
 
 事务或节点关系写入失败时记录 `failed` 并抛出异常，由 MQ 重试。重试会重新按当前 fingerprint 检查，避免在旧图谱已经部分写入时继续追加重复节点。
 
-**关键代码：** [graph-sync.service.ts:114](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/graph/graph-sync.service.ts:114)–[170] 的 `handleKgSync`。
+**关键代码：** [graph-sync.service.ts:114](../../../../knowledge-hub-backend/src/graph/graph-sync.service.ts:114)–[170] 的 `handleKgSync`。
 
 ```ts
 if (!this.neo4j.isEnabled) return;
@@ -1153,11 +1153,11 @@ KG 的调用链是“发布端只发 ID → 消费端解析消息 → GraphSyncS
 
 | 阶段 | 关键代码 | 说明 |
 | --- | --- | --- |
-| 构造消息 | [document-pipeline.publisher.ts:177](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/mq/document-pipeline.publisher.ts:177) | 生成 `taskId`、`pipelineRunId`、`type=BY_DOC_IDS` 和 `documentIds` |
-| 消费分流 | [document-pipeline.consumer.ts:89](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/mq/document-pipeline.consumer.ts:89) | 解析 `KgExtractMessage`，读取 `x-kh-retry-count` |
-| 同步入口 | [graph-sync.service.ts:114](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/graph/graph-sync.service.ts:114) | 检查 Neo4j、区分构建/删除消息，并聚合多个文档的失败结果 |
-| 回源与编排 | [graph-sync.service.ts:229](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/graph/graph-sync.service.ts:229) | 加载文档、判断幂等、构造图谱对象并执行写入 |
-| Neo4j 连接与事务 | [neo4j.service.ts:62](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/graph/neo4j.service.ts:62) | 统一封装 `executeRead` / `executeWrite`、session 生命周期和连接重试 |
+| 构造消息 | [document-pipeline.publisher.ts:177](../../../../knowledge-hub-backend/src/mq/document-pipeline.publisher.ts:177) | 生成 `taskId`、`pipelineRunId`、`type=BY_DOC_IDS` 和 `documentIds` |
+| 消费分流 | [document-pipeline.consumer.ts:89](../../../../knowledge-hub-backend/src/mq/document-pipeline.consumer.ts:89) | 解析 `KgExtractMessage`，读取 `x-kh-retry-count` |
+| 同步入口 | [graph-sync.service.ts:114](../../../../knowledge-hub-backend/src/graph/graph-sync.service.ts:114) | 检查 Neo4j、区分构建/删除消息，并聚合多个文档的失败结果 |
+| 回源与编排 | [graph-sync.service.ts:229](../../../../knowledge-hub-backend/src/graph/graph-sync.service.ts:229) | 加载文档、判断幂等、构造图谱对象并执行写入 |
+| Neo4j 连接与事务 | [neo4j.service.ts:62](../../../../knowledge-hub-backend/src/graph/neo4j.service.ts:62) | 统一封装 `executeRead` / `executeWrite`、session 生命周期和连接重试 |
 
 ```ts
 // DocumentPipelineConsumer.handleKg
@@ -1175,9 +1175,9 @@ await this.graphSync.handleKgSync(
 
 #### 2. 统一回源和 chunk 构建
 
-`DocumentBuildService` 是 RAG 和 KG 共用的输入层：[document-build.service.ts:56](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/document-build.service.ts:56) 从 PostgreSQL 读取文档元数据，再按 `contentId` 从 MongoDB 读取正文、版本、解析块和资源。查询条件包含 `deleted=false`，所以已下架或软删除文档不会重新写入图谱。
+`DocumentBuildService` 是 RAG 和 KG 共用的输入层：[document-build.service.ts:56](../../../../knowledge-hub-backend/src/pipeline/document-build.service.ts:56) 从 PostgreSQL 读取文档元数据，再按 `contentId` 从 MongoDB 读取正文、版本、解析块和资源。查询条件包含 `deleted=false`，所以已下架或软删除文档不会重新写入图谱。
 
-随后 [document-build.service.ts:121](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/document-build.service.ts:121) 调用 `ChunkingService` 生成 `DocumentChunk`，每个 chunk 带有：
+随后 [document-build.service.ts:121](../../../../knowledge-hub-backend/src/pipeline/document-build.service.ts:121) 调用 `ChunkingService` 生成 `DocumentChunk`，每个 chunk 带有：
 
 - `chunkId`、`chunkIndex`、`totalChunks`；
 - 标题和 `headingPath`；
@@ -1185,16 +1185,16 @@ await this.graphSync.handleKgSync(
 - `pageIndex`、`pageNumber`、`bbox`、`layoutType`；
 - `contentVersion`、`buildId`、`buildFingerprint`。
 
-同一进程内，`inFlightBuilds` 会复用并发构建 Promise，`completedBuilds` 会缓存约两分钟的构建产物；返回给调用方的是 clone，避免 RAG 写 embedding 时修改 KG 使用的共享结果。[document-build.service.ts:112](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/document-build.service.ts:112)
+同一进程内，`inFlightBuilds` 会复用并发构建 Promise，`completedBuilds` 会缓存约两分钟的构建产物；返回给调用方的是 clone，避免 RAG 写 embedding 时修改 KG 使用的共享结果。[document-build.service.ts:112](../../../../knowledge-hub-backend/src/pipeline/document-build.service.ts:112)
 
 #### 3. 指纹幂等与完整性校验
 
-`buildFingerprint()` 对标题、正文、解析元数据、`parseBlocks`、`parseAssets`、摘要、分类、作者、团队、状态、标签、公开性和发布时间做 SHA-256。只要这些输入发生变化，就会生成新的图谱构建版本。[document-build.service.ts:239](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/document-build.service.ts:239)
+`buildFingerprint()` 对标题、正文、解析元数据、`parseBlocks`、`parseAssets`、摘要、分类、作者、团队、状态、标签、公开性和发布时间做 SHA-256。只要这些输入发生变化，就会生成新的图谱构建版本。[document-build.service.ts:239](../../../../knowledge-hub-backend/src/pipeline/document-build.service.ts:239)
 
 KG 在真正重建前执行两层判断：
 
 1. 从 `kh_document_build_status` 找到相同 `documentId + target=kg + action=index + buildFingerprint` 的成功记录；
-2. 调用 [graph-sync.service.ts:949](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/graph/graph-sync.service.ts:949) 查询 Neo4j，确认 `Document` 存在且 fingerprint 一致，并核对 `Chunk`、`Block`、`Asset` 数量不低于上次记录的预期。
+2. 调用 [graph-sync.service.ts:949](../../../../knowledge-hub-backend/src/graph/graph-sync.service.ts:949) 查询 Neo4j，确认 `Document` 存在且 fingerprint 一致，并核对 `Chunk`、`Block`、`Asset` 数量不低于上次记录的预期。
 
 只有两层都满足才记录 `skipped`。因此，单纯有一条成功状态但图谱节点被人工删除时，系统仍会重新构建。当前完整性检查实际核对的是 Document/Chunk/Block/Asset，不单独校验 Entity/Relation 数量。
 
@@ -1214,25 +1214,25 @@ KG 在真正重建前执行两层判断：
 | `CanonicalEntity` | 由 `entityType + normalizedName` 形成唯一规范键 | 被多个文档实体共享 |
 | `Relation` | 表格关联或 LLM 关系抽取 | `Entity-[:RELATES]->Entity`、`HAS_RELATION`、`EVIDENCED_BY` |
 
-对象构造和稳定 ID 生成集中在 [graph-sync.service.ts:1000](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/graph/graph-sync.service.ts:1000)–[1310](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/graph/graph-sync.service.ts:1310)：Page/Block/Asset/Entity/Relation ID 都由文档 ID 加业务键做 SHA-256，重复构建可以复用同一逻辑 ID。
+对象构造和稳定 ID 生成集中在 [graph-sync.service.ts:1000](../../../../knowledge-hub-backend/src/graph/graph-sync.service.ts:1000)–[1310](../../../../knowledge-hub-backend/src/graph/graph-sync.service.ts:1310)：Page/Block/Asset/Entity/Relation ID 都由文档 ID 加业务键做 SHA-256，重复构建可以复用同一逻辑 ID。
 
 #### 5. 实体与关系抽取策略
 
-抽取入口是 [graph-sync.service.ts:647](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/graph/graph-sync.service.ts:647)：
+抽取入口是 [graph-sync.service.ts:647](../../../../knowledge-hub-backend/src/graph/graph-sync.service.ts:647)：
 
 - 标题：将 chunk 的 `heading` 作为 `section` 类型实体，默认置信度较高；
 - 表格：解析 HTML 行，将第一列作为源实体，其余单元格作为目标实体，生成 `table_association` 关系，并保存证据文本和 offset；
-- LLM（可选）：按配置将 chunk 文本截取前 1200 字符，按 `KG_LLM_CHUNK_BATCH_SIZE` 分批，最多处理 `KG_LLM_MAX_BATCHES` 批；结构化输出字段由 [graph-extraction.prompt.ts:20](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/prompts/graph-extraction.prompt.ts:20) 的 schema 约束为 entities / relations；
+- LLM（可选）：按配置将 chunk 文本截取前 1200 字符，按 `KG_LLM_CHUNK_BATCH_SIZE` 分批，最多处理 `KG_LLM_MAX_BATCHES` 批；结构化输出字段由 [graph-extraction.prompt.ts:20](../../../../knowledge-hub-backend/src/prompts/graph-extraction.prompt.ts:20) 的 schema 约束为 entities / relations；
 - 归一化：实体名压缩空白并限制 2–120 个字符，通过 `entityType:normalizedName` 去重，并生成 `canonicalKey`；置信度被限制在 0–1 之间；
-- 降级：LLM 未启用、缺少 API Key、返回空结果或某批调用失败时，保留已有规则抽取结果，不使整个 KG 构建失败。[graph-sync.service.ts:755](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/graph/graph-sync.service.ts:755)
+- 降级：LLM 未启用、缺少 API Key、返回空结果或某批调用失败时，保留已有规则抽取结果，不使整个 KG 构建失败。[graph-sync.service.ts:755](../../../../knowledge-hub-backend/src/graph/graph-sync.service.ts:755)
 
 #### 6. Neo4j 写入、清理与构建状态
 
 重建顺序是“删除旧子图 → 写入新子图”：
 
-1. [deleteDocumentGraphNodes](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/graph/graph-sync.service.ts:207) 按 `documentId` `DETACH DELETE` 旧 Document 及其所有子节点，并清理不再被 Entity 引用的 `CanonicalEntity`；
-2. 通过 [neo4j.service.ts:62](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/graph/neo4j.service.ts:62) 的 managed transaction 批量执行 `MERGE`，先写 Document/Page/Block/Asset/Section/Chunk，再写 Entity/CanonicalEntity/Relation 及证据关系；
-3. 所有写入成功后，调用 [document-build-status.service.ts:91](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/document-build-status.service.ts:91) 记录 `success` 和节点统计；任一写入异常则记录 `failed` 并重新抛出，让 MQ retry/failed queue 接管。
+1. [deleteDocumentGraphNodes](../../../../knowledge-hub-backend/src/graph/graph-sync.service.ts:207) 按 `documentId` `DETACH DELETE` 旧 Document 及其所有子节点，并清理不再被 Entity 引用的 `CanonicalEntity`；
+2. 通过 [neo4j.service.ts:62](../../../../knowledge-hub-backend/src/graph/neo4j.service.ts:62) 的 managed transaction 批量执行 `MERGE`，先写 Document/Page/Block/Asset/Section/Chunk，再写 Entity/CanonicalEntity/Relation 及证据关系；
+3. 所有写入成功后，调用 [document-build-status.service.ts:91](../../../../knowledge-hub-backend/src/pipeline/document-build-status.service.ts:91) 记录 `success` 和节点统计；任一写入异常则记录 `failed` 并重新抛出，让 MQ retry/failed queue 接管。
 
 核心编排可以概括为以下代码（实际实现会在事务中循环写入各类对象）：
 
@@ -1290,15 +1290,15 @@ FOREACH (_ IN CASE WHEN c IS NULL THEN [] ELSE [1] END |
 )
 ```
 
-删除操作使用 `type=DELETE_BY_DOC_IDS`，不需要回源正文，只删除指定文档子图；删除成功或失败同样记录 `action=delete` 的构建状态。[graph-sync.service.ts:173](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/graph/graph-sync.service.ts:173)
+删除操作使用 `type=DELETE_BY_DOC_IDS`，不需要回源正文，只删除指定文档子图；删除成功或失败同样记录 `action=delete` 的构建状态。[graph-sync.service.ts:173](../../../../knowledge-hub-backend/src/graph/graph-sync.service.ts:173)
 
 删除和新图写入是两个 Neo4j managed transaction，并非一个跨步骤事务。因此新图写入失败时可能暂时只剩空子图，但构建状态会变为 `failed`，MQ 重试会重新执行“删除旧图并完整写入”，不会在残缺图上增量追加。
 
 #### 7. Neo4j Schema 与运行配置
 
-Neo4j 连接成功后由 [neo4j.service.ts:120](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/graph/neo4j.service.ts:120) 初始化约束和索引：Document、Page、Block、Asset、Section、Chunk、Entity、Relation 使用唯一 ID，CanonicalEntity 使用唯一 `key`；同时为 `documentId`、实体名称、fingerprint、公开状态等字段建立索引。
+Neo4j 连接成功后由 [neo4j.service.ts:120](../../../../knowledge-hub-backend/src/graph/neo4j.service.ts:120) 初始化约束和索引：Document、Page、Block、Asset、Section、Chunk、Entity、Relation 使用唯一 ID，CanonicalEntity 使用唯一 `key`；同时为 `documentId`、实体名称、fingerprint、公开状态等字段建立索引。
 
-运行开关和连接信息见 [neo4j.config.ts:18](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/config/neo4j.config.ts:18)：`NEO4J_ENABLED` 默认关闭，关闭时消费 handler 正常返回并 ack，但不会创建图谱；开启后连接失败会抛错，交给 MQ 延迟重试。LLM 抽取参数集中在 [kg.config.ts:23](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/config/kg.config.ts:23)。
+运行开关和连接信息见 [neo4j.config.ts:18](../../../../knowledge-hub-backend/src/config/neo4j.config.ts:18)：`NEO4J_ENABLED` 默认关闭，关闭时消费 handler 正常返回并 ack，但不会创建图谱；开启后连接失败会抛错，交给 MQ 延迟重试。LLM 抽取参数集中在 [kg.config.ts:23](../../../../knowledge-hub-backend/src/config/kg.config.ts:23)。
 
 ### V. 发布接口立即返回，索引继续后台构建 {#publish-node-v}
 
@@ -1306,7 +1306,7 @@ Neo4j 连接成功后由 [neo4j.service.ts:120](/Users/yangjia/project/agent/kno
 
 **返回内容：** 返回已发布文档、正文和 `pipelineRunId`。前端据此刷新列表；用户能看到“已发布”，但检索可用时间取决于异步索引任务。
 
-**关键代码：** [document.service.ts:447](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/document/document.service.ts:447)–[450]。
+**关键代码：** [document.service.ts:447](../../../../knowledge-hub-backend/src/document/document.service.ts:447)–[450]。
 
 ```ts
 const pipelineRunId = await this.triggerPipelineAfterPublish(saved);
@@ -1328,9 +1328,9 @@ return {
 
 ### 关键代码
 
-- 前端发布按钮：[DocumentManagementPage.vue](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-frontend/src/views/DocumentManagementPage.vue:750)
-- 发布接口入口：[document.controller.ts](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/document/document.controller.ts:107)
-- 发布状态和管线触发：[document.service.ts](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/document/document.service.ts:418)
-- MQ 三路消息生产：[document-pipeline.publisher.ts](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/mq/document-pipeline.publisher.ts:39)
-- MQ 消费分流：[document-pipeline.consumer.ts](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/mq/document-pipeline.consumer.ts:42)
-- Outbox 补投：[mq-outbox.service.ts](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/mq/mq-outbox.service.ts:13)
+- 前端发布按钮：[DocumentManagementPage.vue](../../../../knowledge-hub-frontend/src/views/DocumentManagementPage.vue:750)
+- 发布接口入口：[document.controller.ts](../../../../knowledge-hub-backend/src/document/document.controller.ts:107)
+- 发布状态和管线触发：[document.service.ts](../../../../knowledge-hub-backend/src/document/document.service.ts:418)
+- MQ 三路消息生产：[document-pipeline.publisher.ts](../../../../knowledge-hub-backend/src/mq/document-pipeline.publisher.ts:39)
+- MQ 消费分流：[document-pipeline.consumer.ts](../../../../knowledge-hub-backend/src/mq/document-pipeline.consumer.ts:42)
+- Outbox 补投：[mq-outbox.service.ts](../../../../knowledge-hub-backend/src/mq/mq-outbox.service.ts:13)

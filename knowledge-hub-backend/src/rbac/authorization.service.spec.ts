@@ -88,4 +88,52 @@ describe('AuthorizationService', () => {
       ),
     ).toBe(false);
   });
+
+  it('does not allow delegated role managers to grant platform_admin', async () => {
+    const query = jest.fn().mockResolvedValueOnce([{ id: 'platform-role' }]);
+    const service = new AuthorizationService({ query } as never);
+    jest.spyOn(service, 'resolveUserContext').mockResolvedValue(
+      baseContext({
+        permissionCodes: ['system:user_role_manage'],
+        isSystemAdmin: false,
+      }),
+    );
+
+    await expect(
+      service.assignRole('operator', 'target', 'platform_admin'),
+    ).rejects.toThrow('只有平台管理员可以分配系统内置角色');
+  });
+
+  it('allows platform_admin only at global scope', async () => {
+    const query = jest.fn().mockResolvedValueOnce([{ id: 'platform-role' }]);
+    const service = new AuthorizationService({ query } as never);
+    jest
+      .spyOn(service, 'resolveUserContext')
+      .mockResolvedValue(baseContext({ isSystemAdmin: true }));
+
+    await expect(
+      service.assignRole(
+        'operator',
+        'target',
+        'platform_admin',
+        'team',
+        'team-a',
+      ),
+    ).rejects.toThrow('平台管理员角色只能使用 global 作用域');
+  });
+
+  it('does not revoke the final active platform administrator', async () => {
+    const query = jest
+      .fn()
+      .mockResolvedValueOnce([{ count: 1 }])
+      .mockResolvedValueOnce([{ exists: 1 }]);
+    const service = new AuthorizationService({ query } as never);
+    jest
+      .spyOn(service, 'resolveUserContext')
+      .mockResolvedValue(baseContext({ isSystemAdmin: true }));
+
+    await expect(
+      service.revokeRole('operator', 'target', 'platform_admin'),
+    ).rejects.toThrow('不能撤销最后一个有效的平台管理员');
+  });
 });

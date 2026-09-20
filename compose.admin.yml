@@ -1,0 +1,81 @@
+name: knowledge-hub
+
+# Optional local administration interfaces. This file is intentionally not
+# included by the default stack, so credentials are required only when an
+# operator explicitly enables these services.
+services:
+  pgadmin:
+    container_name: knowledge_hub_pgadmin
+    image: dpage/pgadmin4:latest
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:?set PGADMIN_DEFAULT_EMAIL in .env}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD:?set PGADMIN_DEFAULT_PASSWORD in .env}
+    volumes:
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/pgadmin:/var/lib/pgadmin
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:80/login"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    ports:
+      - "127.0.0.1:8088:80"
+    depends_on:
+      - postgres
+
+  mongo-express:
+    image: mongo-express:1.0.2-20-alpine3.19
+    container_name: knowledge_hub_mongo_express
+    restart: always
+    ports:
+      - "127.0.0.1:8081:8081"
+    environment:
+      ME_CONFIG_MONGODB_SERVER: mongodb
+      ME_CONFIG_MONGODB_ADMINUSERNAME: ${MONGO_USER:-mongo_user}
+      ME_CONFIG_MONGODB_ADMINPASSWORD: ${MONGO_PASSWORD:?set MONGO_PASSWORD in .env}
+      ME_CONFIG_MONGODB_ENABLE_ADMIN: "true"
+      ME_CONFIG_BASICAUTH_ENABLED: "true"
+      ME_CONFIG_BASICAUTH_USERNAME: ${MONGO_EXPRESS_USERNAME:?set MONGO_EXPRESS_USERNAME in .env}
+      ME_CONFIG_BASICAUTH_PASSWORD: ${MONGO_EXPRESS_PASSWORD:?set MONGO_EXPRESS_PASSWORD in .env}
+      ME_CONFIG_OPTIONS_EDITORTHEME: "3024-night"
+    depends_on:
+      mongodb:
+        condition: service_healthy
+
+  # Set the Kibana system-user password before starting the UI.
+  es-setup:
+    image: ${KNOWLEDGE_HUB_ELASTICSEARCH_IMAGE:-knowledge-hub-elasticsearch:8.17.0}
+    container_name: knowledge_hub_elasticsearch_setup
+    depends_on:
+      es:
+        condition: service_healthy
+    environment:
+      ELASTIC_PASSWORD: ${ELASTICSEARCH_PASSWORD:?set ELASTICSEARCH_PASSWORD in .env}
+      KIBANA_SYSTEM_PASSWORD: ${KIBANA_SYSTEM_PASSWORD:?set KIBANA_SYSTEM_PASSWORD in .env}
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -euo pipefail
+        auth="elastic:$${ELASTIC_PASSWORD}"
+        curl --fail --silent --show-error \
+          --user "$${auth}" \
+          --request POST \
+          --header 'Content-Type: application/json' \
+          --data "{\"password\":\"$${KIBANA_SYSTEM_PASSWORD}\"}" \
+          http://es:9200/_security/user/kibana_system/_password >/dev/null
+    restart: "no"
+
+  kibana:
+    image: kibana:8.17.0
+    container_name: knowledge_hub_kibana
+    ports:
+      - "127.0.0.1:5601:5601"
+    environment:
+      ELASTICSEARCH_HOSTS: http://es:9200
+      ELASTICSEARCH_USERNAME: kibana_system
+      ELASTICSEARCH_PASSWORD: ${KIBANA_SYSTEM_PASSWORD:?set KIBANA_SYSTEM_PASSWORD in .env}
+    volumes:
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/kibana:/usr/share/kibana/data
+    restart: always
+    depends_on:
+      es-setup:
+        condition: service_completed_successfully

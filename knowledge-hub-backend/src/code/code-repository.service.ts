@@ -541,7 +541,7 @@ export class CodeRepositoryService {
     }
     const allowedHosts = (
       process.env.CODE_REPOSITORY_GIT_ALLOWED_HOSTS ??
-      'github.com,gitlab.com,gitee.com,igit.58corp.com'
+      'github.com,gitlab.com,gitee.com'
     )
       .split(',')
       .map((item) => item.trim().toLowerCase())

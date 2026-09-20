@@ -2,6 +2,7 @@
   "name": "knowledge-hub",
   "version": "0.0.1",
   "private": true,
+  "license": "Apache-2.0",
   "description": "Knowledge Hub monorepo commands",
   "scripts": {
     "install:all": "bash scripts/knowledge-hub.sh install",

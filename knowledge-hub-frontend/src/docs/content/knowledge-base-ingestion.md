@@ -343,7 +343,7 @@ flowchart LR
 
 ### 子块拆分细则
 
-子块是系统真正执行向量化、关键词检索和权限过滤的最小单元。实现入口为 [`ChunkingService.chunkParentChild()`](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/chunking.service.ts:210)，其内部先调用 [`chunk()`](/Users/yangjia/project/agent/knowledge-hub/knowledge-hub-backend/src/pipeline/chunking.service.ts:151) 完成结构化切分，再为每个子块补充父块关联信息。
+子块是系统真正执行向量化、关键词检索和权限过滤的最小单元。实现入口为 [`ChunkingService.chunkParentChild()`](../../../../knowledge-hub-backend/src/pipeline/chunking.service.ts:210)，其内部先调用 [`chunk()`](../../../../knowledge-hub-backend/src/pipeline/chunking.service.ts:151) 完成结构化切分，再为每个子块补充父块关联信息。
 
 #### 1. 普通文本子块
 

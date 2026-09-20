@@ -303,7 +303,7 @@ NEO4J_ENABLED=true
 NEO4J_URI=bolt://localhost:7687
 NEO4J_CONTAINER_URI=bolt://neo4j:7687
 NEO4J_USER=neo4j
-NEO4J_PASSWORD=knowledgehub
+NEO4J_PASSWORD=<generate-a-unique-password>
 NEO4J_DATABASE=neo4j
 ```
 
@@ -344,7 +344,7 @@ KG_LLM_MAX_BATCHES=20
 docker compose up -d neo4j
 ```
 
-Neo4j Browser 默认地址为 `http://localhost:7474`，默认账号是 `neo4j / knowledgehub`。发布一篇含标题、表格或关系描述的文档后，可执行：
+Neo4j Browser 默认地址为 `http://localhost:7474`，账号和密码使用根目录 `.env` 中的 `NEO4J_USER` / `NEO4J_PASSWORD`。发布一篇含标题、表格或关系描述的文档后，可执行：
 
 ```cypher
 MATCH (d:Document)-[:HAS_SECTION]->(s:Section)-[:HAS_CHUNK]->(c:Chunk)

@@ -11,6 +11,7 @@
 
 # Local services, databases, model caches and runtime volumes
 **/volumes/
+knowledge-hub-backend/test-files/
 **/pids/
 **/*.pid
 **/*.pid.lock

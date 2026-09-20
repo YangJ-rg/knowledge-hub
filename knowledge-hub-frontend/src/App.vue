@@ -1,74 +1,109 @@
 <script setup>
-import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue';
-import LoginPage from './views/LoginPage.vue';
-import AccessDeniedPage from './views/AccessDeniedPage.vue';
-import { getAuthSession } from './lib/auth.js';
+import {
+  computed,
+  defineAsyncComponent,
+  onMounted,
+  onUnmounted,
+  ref,
+} from "vue";
+import LoginPage from "./views/LoginPage.vue";
+import AccessDeniedPage from "./views/AccessDeniedPage.vue";
+import { getAuthSession } from "./lib/auth.js";
 import {
   canAccessModule,
   fetchCurrentAccess,
   moduleRequiresPermission,
-} from './lib/moduleAccess.js';
+} from "./lib/moduleAccess.js";
 
-const AiQaPage = defineAsyncComponent(() => import('./views/AiQaPage.vue'));
-const DocumentManagementPage = defineAsyncComponent(() => import('./views/DocumentManagementPage.vue'));
-const DocumentationPage = defineAsyncComponent(() => import('./views/DocumentationPage.vue'));
-const HomeDashboardPage = defineAsyncComponent(() => import('./views/HomeDashboardPage.vue'));
-const KnowledgeGraphPage = defineAsyncComponent(() => import('./views/KnowledgeGraphPage.vue'));
-const MemoryManagementPage = defineAsyncComponent(() => import('./views/MemoryManagementPage.vue'));
-const QualityEvaluationPage = defineAsyncComponent(() => import('./views/QualityEvaluationPage.vue'));
-const SmartSearchPage = defineAsyncComponent(() => import('./views/SmartSearchPage.vue'));
-const SystemManagementPage = defineAsyncComponent(() => import('./views/SystemManagementPage.vue'));
+const AiQaPage = defineAsyncComponent(() => import("./views/AiQaPage.vue"));
+const DocumentManagementPage = defineAsyncComponent(
+  () => import("./views/DocumentManagementPage.vue"),
+);
+const DocumentationPage = defineAsyncComponent(
+  () => import("./views/DocumentationPage.vue"),
+);
+const HomeDashboardPage = defineAsyncComponent(
+  () => import("./views/HomeDashboardPage.vue"),
+);
+const KnowledgeGraphPage = defineAsyncComponent(
+  () => import("./views/KnowledgeGraphPage.vue"),
+);
+const MemoryManagementPage = defineAsyncComponent(
+  () => import("./views/MemoryManagementPage.vue"),
+);
+const QualityEvaluationPage = defineAsyncComponent(
+  () => import("./views/QualityEvaluationPage.vue"),
+);
+const SmartSearchPage = defineAsyncComponent(
+  () => import("./views/SmartSearchPage.vue"),
+);
+const SystemManagementPage = defineAsyncComponent(
+  () => import("./views/SystemManagementPage.vue"),
+);
 
 const currentPage = ref(getPageFromHash());
 const currentAccess = ref(null);
-const accessUserId = ref('');
+const accessUserId = ref("");
 const accessLoaded = ref(false);
-const accessError = ref('');
+const accessError = ref("");
 const accessChecking = ref(
   hasValidSession() && moduleRequiresPermission(currentPage.value),
 );
 const currentComponent = computed(() => {
   if (accessChecking.value || accessError.value) return null;
-  if (currentPage.value === 'login' || currentPage.value === 'register') return LoginPage;
-  if (currentPage.value === 'access-denied') return AccessDeniedPage;
-  if (!canAccessModule(currentPage.value, currentAccess.value, getAuthSession()?.user?.username)) return AccessDeniedPage;
-  if (currentPage.value === 'documents') return DocumentManagementPage;
-  if (currentPage.value === 'search') return SmartSearchPage;
-  if (currentPage.value === 'ai') return AiQaPage;
-  if (currentPage.value === 'memories') return MemoryManagementPage;
-  if (currentPage.value === 'graph') return KnowledgeGraphPage;
-  if (currentPage.value === 'evaluation') return QualityEvaluationPage;
-  if (currentPage.value === 'system') return SystemManagementPage;
-  if (currentPage.value === 'docs') return DocumentationPage;
-  if (!canAccessModule(currentPage.value, currentAccess.value, getAuthSession()?.user?.username)) return AccessDeniedPage;
+  if (currentPage.value === "login" || currentPage.value === "register")
+    return LoginPage;
+  if (currentPage.value === "access-denied") return AccessDeniedPage;
+  if (!canAccessModule(currentPage.value, currentAccess.value))
+    return AccessDeniedPage;
+  if (currentPage.value === "documents") return DocumentManagementPage;
+  if (currentPage.value === "search") return SmartSearchPage;
+  if (currentPage.value === "ai") return AiQaPage;
+  if (currentPage.value === "memories") return MemoryManagementPage;
+  if (currentPage.value === "graph") return KnowledgeGraphPage;
+  if (currentPage.value === "evaluation") return QualityEvaluationPage;
+  if (currentPage.value === "system") return SystemManagementPage;
+  if (currentPage.value === "docs") return DocumentationPage;
+  if (!canAccessModule(currentPage.value, currentAccess.value))
+    return AccessDeniedPage;
   return HomeDashboardPage;
 });
 
 function getPageFromHash() {
-  const route = window.location.hash.replace('#/', '').split('?')[0].split('/')[0];
-  if (route === 'register') return 'register';
-  if (route === 'access-denied') return 'access-denied';
-  if (route === 'login') return hasValidSession() ? 'home' : 'login';
-  if (!hasValidSession()) return 'login';
+  const route = window.location.hash
+    .replace("#/", "")
+    .split("?")[0]
+    .split("/")[0];
+  if (route === "register") return "register";
+  if (route === "access-denied") return "access-denied";
+  if (route === "login") return hasValidSession() ? "home" : "login";
+  if (!hasValidSession()) return "login";
   if (route) return route;
-  return 'home';
+  return "home";
 }
 
 function handleHashChange() {
   const nextPage = getPageFromHash();
-  const requestedRoute = window.location.hash.replace('#/', '').split('?')[0];
-  if (!hasValidSession() && requestedRoute !== 'login' && requestedRoute !== 'register') {
-    window.location.hash = '/login';
+  const requestedRoute = window.location.hash.replace("#/", "").split("?")[0];
+  if (
+    !hasValidSession() &&
+    requestedRoute !== "login" &&
+    requestedRoute !== "register"
+  ) {
+    window.location.hash = "/login";
     return;
   }
   currentPage.value = nextPage;
-  accessError.value = '';
-  if (nextPage === 'login' || nextPage === 'register') {
+  accessError.value = "";
+  if (nextPage === "login" || nextPage === "register") {
     resetAccess();
     return;
   }
   const session = getAuthSession();
-  if (!accessLoaded.value || accessUserId.value !== String(session?.user?.id || '')) {
+  if (
+    !accessLoaded.value ||
+    accessUserId.value !== String(session?.user?.id || "")
+  ) {
     accessChecking.value = moduleRequiresPermission(nextPage);
     void loadCurrentAccess();
     return;
@@ -77,25 +112,26 @@ function handleHashChange() {
 }
 
 function handleForbidden(event) {
-  if (currentPage.value === 'login' || currentPage.value === 'register') return;
-  const url = String(event?.detail?.url || '');
-  if (url.includes('/api/rbac/me') || accessChecking.value) return;
+  if (currentPage.value === "login" || currentPage.value === "register") return;
+  const url = String(event?.detail?.url || "");
+  if (url.includes("/api/rbac/me") || accessChecking.value) return;
   // 不再使用覆盖在业务页面上的权限遮罩，直接离开无权限模块。
-  currentPage.value = 'access-denied';
+  currentPage.value = "access-denied";
   accessChecking.value = false;
-  if (window.location.hash !== '#/access-denied') window.location.hash = '/access-denied';
+  if (window.location.hash !== "#/access-denied")
+    window.location.hash = "/access-denied";
 }
 
 function resetAccess() {
   currentAccess.value = null;
-  accessUserId.value = '';
+  accessUserId.value = "";
   accessLoaded.value = false;
-  accessError.value = '';
+  accessError.value = "";
   accessChecking.value = false;
 }
 
 function handleStorageChange(event) {
-  if (event.key !== 'kh_login_session') return;
+  if (event.key !== "kh_login_session") return;
   handleHashChange();
 }
 
@@ -105,29 +141,23 @@ function hasValidSession() {
 }
 
 function enforceCurrentPageAccess() {
-  const session = getAuthSession();
-  if (
-    !canAccessModule(
-      currentPage.value,
-      currentAccess.value,
-      session?.user?.username,
-    )
-  ) {
-    currentPage.value = 'access-denied';
-    if (window.location.hash !== '#/access-denied') window.location.hash = '/access-denied';
+  if (!canAccessModule(currentPage.value, currentAccess.value)) {
+    currentPage.value = "access-denied";
+    if (window.location.hash !== "#/access-denied")
+      window.location.hash = "/access-denied";
   }
   accessChecking.value = false;
 }
 
 async function loadCurrentAccess() {
   const session = getAuthSession();
-  const userId = String(session?.user?.id || '');
+  const userId = String(session?.user?.id || "");
   if (!session?.accessToken || !userId) {
     resetAccess();
     return;
   }
   accessUserId.value = userId;
-  accessError.value = '';
+  accessError.value = "";
   let loaded = false;
   for (let attempt = 0; attempt < 3 && !loaded; attempt += 1) {
     try {
@@ -135,7 +165,9 @@ async function loadCurrentAccess() {
       loaded = true;
     } catch {
       if (attempt < 2) {
-        await new Promise((resolve) => window.setTimeout(resolve, 250 * (attempt + 1)));
+        await new Promise((resolve) =>
+          window.setTimeout(resolve, 250 * (attempt + 1)),
+        );
       }
     }
   }
@@ -146,26 +178,26 @@ async function loadCurrentAccess() {
     }
     accessLoaded.value = false;
     accessChecking.value = false;
-    accessError.value = '权限信息暂时无法加载，请稍后重试';
+    accessError.value = "权限信息暂时无法加载，请稍后重试";
     return;
   }
   // 请求期间如果已经切换账号，丢弃旧账号的权限结果。
-  if (String(getAuthSession()?.user?.id || '') !== userId) return;
-    accessLoaded.value = true;
+  if (String(getAuthSession()?.user?.id || "") !== userId) return;
+  accessLoaded.value = true;
   enforceCurrentPageAccess();
 }
 
 onMounted(() => {
-  window.addEventListener('hashchange', handleHashChange);
-  window.addEventListener('storage', handleStorageChange);
-  window.addEventListener('kh:forbidden', handleForbidden);
+  window.addEventListener("hashchange", handleHashChange);
+  window.addEventListener("storage", handleStorageChange);
+  window.addEventListener("kh:forbidden", handleForbidden);
   if (hasValidSession()) void loadCurrentAccess();
 });
 
 onUnmounted(() => {
-  window.removeEventListener('hashchange', handleHashChange);
-  window.removeEventListener('storage', handleStorageChange);
-  window.removeEventListener('kh:forbidden', handleForbidden);
+  window.removeEventListener("hashchange", handleHashChange);
+  window.removeEventListener("storage", handleStorageChange);
+  window.removeEventListener("kh:forbidden", handleForbidden);
 });
 </script>
 
@@ -181,7 +213,9 @@ onUnmounted(() => {
       <div class="app-access-error-card">
         <strong>权限信息加载失败</strong>
         <p>{{ accessError }}</p>
-        <el-button type="primary" @click="loadCurrentAccess">重新加载</el-button>
+        <el-button type="primary" @click="loadCurrentAccess"
+          >重新加载</el-button
+        >
       </div>
     </div>
     <!-- AI 问答页需要在切换到说明文档等页面时保留 useChat/SSE 和消息状态。 -->

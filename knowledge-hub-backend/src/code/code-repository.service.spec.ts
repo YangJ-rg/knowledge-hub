@@ -24,9 +24,9 @@ describe('CodeRepositoryService Git 地址校验', () => {
     expect(validate('git@gitlab.com:example/order-service.git')).toEqual(
       expect.objectContaining({ host: 'gitlab.com' }),
     );
-    expect(
-      validate('https://igit.58corp.com/example/order-service.git'),
-    ).toEqual(expect.objectContaining({ host: 'igit.58corp.com' }));
+    expect(validate('https://github.com/example/order-service.git')).toEqual(
+      expect.objectContaining({ host: 'github.com' }),
+    );
   });
 
   it('拒绝 Token、文件协议和非允许主机', () => {

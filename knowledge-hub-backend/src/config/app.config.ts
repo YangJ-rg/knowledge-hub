@@ -6,6 +6,7 @@ export interface AppSnowflakeConfig {
 }
 
 export interface AppConfig {
+  host: string;
   port: number;
   snowflake: AppSnowflakeConfig;
   security: AppSecurityConfig;
@@ -54,6 +55,7 @@ function parseCorsOrigins(value: string | undefined): string[] | true {
  */
 export function resolveAppConfigFromEnv(): AppConfig {
   return {
+    host: process.env.HOST?.trim() || '127.0.0.1',
     port: Number(process.env.PORT ?? 3000),
     snowflake: {
       workerId: Number(process.env.SNOWFLAKE_WORKER_ID ?? 1),

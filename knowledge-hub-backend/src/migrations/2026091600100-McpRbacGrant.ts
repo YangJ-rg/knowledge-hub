@@ -9,7 +9,7 @@ export class McpRbacGrant2026091600100 implements MigrationInterface {
       SELECT r.id, p.id
       FROM kh_role r
       CROSS JOIN kh_permission p
-      WHERE r.code IN ('system_admin', 'yangjia_admin')
+      WHERE r.code IN ('system_admin', 'platform_admin')
         AND p.code LIKE 'mcp:%'
       ON CONFLICT DO NOTHING
     `);
@@ -21,7 +21,7 @@ export class McpRbacGrant2026091600100 implements MigrationInterface {
       USING kh_role r, kh_permission p
       WHERE rp.role_id = r.id
         AND rp.permission_id = p.id
-        AND r.code IN ('system_admin', 'yangjia_admin')
+        AND r.code IN ('system_admin', 'platform_admin')
         AND p.code LIKE 'mcp:%'
     `);
   }

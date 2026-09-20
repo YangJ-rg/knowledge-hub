@@ -135,7 +135,7 @@ start_services() {
   start_service "Backend" "$BACKEND_DIR" "$BACKEND_PID_FILE" "$BACKEND_LOG" \
     pnpm run start:dev
   start_service "Frontend" "$FRONTEND_DIR" "$FRONTEND_PID_FILE" "$FRONTEND_LOG" \
-    pnpm run dev -- --host 0.0.0.0
+    pnpm run dev -- --host 127.0.0.1
 
   echo ""
   echo "Backend:  http://127.0.0.1:3000"

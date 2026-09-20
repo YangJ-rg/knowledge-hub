@@ -22,10 +22,9 @@ export function moduleRequiresPermission(moduleKey) {
   return Boolean(MODULE_PERMISSIONS[moduleKey]?.length);
 }
 
-export function canAccessModule(moduleKey, access, username) {
+export function canAccessModule(moduleKey, access) {
   if (PUBLIC_MODULES.has(moduleKey)) return true;
   if (!moduleRequiresPermission(moduleKey)) return false;
-  if (moduleKey === 'system' && username !== 'yangjia') return false;
   if (access?.isSystemAdmin) return true;
   const permissionCodes = Array.isArray(access?.permissionCodes)
     ? access.permissionCodes
