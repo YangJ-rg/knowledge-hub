@@ -10,6 +10,8 @@
     "start": "bash scripts/knowledge-hub.sh start",
     "stop": "bash scripts/knowledge-hub.sh stop",
     "status": "bash scripts/knowledge-hub.sh status",
+    "logs:backend": "bash scripts/knowledge-hub.sh logs backend",
+    "logs:frontend": "bash scripts/knowledge-hub.sh logs frontend",
     "build": "bash scripts/knowledge-hub.sh build",
     "docker:config": "docker compose config",
     "docker:build": "bash scripts/docker-images.sh build",

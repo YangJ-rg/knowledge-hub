@@ -55,7 +55,7 @@ pnpm run start
 
 默认访问 `http://127.0.0.1:5173`，后端 API 位于 `http://127.0.0.1:3000`。前端的 `/api/*` 请求由 Vite 代理到后端；若 5173 被占用，Vite 可能使用其他端口，请以 `.knowledge-hub-runtime/logs/frontend.log` 中的地址为准。`pnpm run start` 在服务已运行时会显示地址并正常退出，不会重复启动。
 
-`pnpm run status` 查看运行状态；后端和前端日志分别在 `.knowledge-hub-runtime/logs/backend.log` 和 `.knowledge-hub-runtime/logs/frontend.log`。在启动终端按 Ctrl+C 或执行 `pnpm run stop` 仅停止本机前后端，Docker 基础设施继续运行。要停止基础设施可执行 `docker compose -p knowledge-hub -f compose.infrastructure.yml down`，不会删除根目录的持久化数据。
+`pnpm run status` 查看运行状态。服务启动后，在另一个本地终端执行 `pnpm run logs:backend` 可实时查看后端的接口请求、异常、MQ 和图谱任务日志；执行 `pnpm run logs:frontend` 可查看前端日志。后端和前端日志文件分别位于 `.knowledge-hub-runtime/logs/backend.log` 和 `.knowledge-hub-runtime/logs/frontend.log`。在启动终端按 Ctrl+C 或执行 `pnpm run stop` 仅停止本机前后端，Docker 基础设施继续运行。要停止基础设施可执行 `docker compose -p knowledge-hub -f compose.infrastructure.yml down`，不会删除根目录的持久化数据。
 
 ## 本地运行（全部容器）
 

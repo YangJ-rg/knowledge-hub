@@ -23,6 +23,8 @@ Usage:
   ./scripts/knowledge-hub.sh dev       Alias for start
   ./scripts/knowledge-hub.sh stop      Stop both development processes (keep Docker running)
   ./scripts/knowledge-hub.sh status    Show process status and log locations
+  ./scripts/knowledge-hub.sh logs <backend|frontend>
+                                      Stream local development service logs
   ./scripts/knowledge-hub.sh build     Build backend and frontend
 
 The same commands are available through pnpm at the project root:
@@ -30,6 +32,7 @@ The same commands are available through pnpm at the project root:
   pnpm run start
   pnpm run dev
   pnpm run stop
+  pnpm run logs:backend
 EOF
 }
 
@@ -53,6 +56,12 @@ read_pid() {
 is_running() {
   local pid="$1"
   [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
+}
+
+is_port_listening() {
+  local port="$1"
+  command -v lsof >/dev/null 2>&1 &&
+    lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1
 }
 
 stop_pid_file() {
@@ -171,10 +180,40 @@ show_status() {
   backend_pid="$(read_pid "$BACKEND_PID_FILE")"
   frontend_pid="$(read_pid "$FRONTEND_PID_FILE")"
   printf 'Backend:  '
-  if is_running "$backend_pid"; then echo "running (pid $backend_pid)"; else echo "stopped"; fi
+  if is_running "$backend_pid"; then
+    echo "running (pid $backend_pid)"
+  elif is_port_listening 3000; then
+    echo "running (listening on 127.0.0.1:3000)"
+  else
+    echo "stopped"
+  fi
   printf 'Frontend: '
-  if is_running "$frontend_pid"; then echo "running (pid $frontend_pid)"; else echo "stopped"; fi
+  if is_running "$frontend_pid"; then
+    echo "running (pid $frontend_pid)"
+  elif is_port_listening 5173; then
+    echo "running (listening on 127.0.0.1:5173)"
+  else
+    echo "stopped"
+  fi
   echo "Logs: $LOG_DIR"
+}
+
+stream_logs() {
+  local target="${1:-}"
+  local log_file
+  case "$target" in
+    backend) log_file="$BACKEND_LOG" ;;
+    frontend) log_file="$FRONTEND_LOG" ;;
+    *)
+      echo "Usage: $0 logs <backend|frontend>" >&2
+      exit 2
+      ;;
+  esac
+
+  mkdir -p "$LOG_DIR"
+  touch "$log_file"
+  echo "Streaming $target logs: $log_file"
+  tail -n 100 -F "$log_file"
 }
 
 build_projects() {
@@ -193,6 +232,7 @@ case "$command_name" in
   start|dev) start_services ;;
   stop) stop_services ;;
   status) show_status ;;
+  logs) stream_logs "${2:-}" ;;
   build) build_projects ;;
   help|-h|--help) usage ;;
   *) echo "Unknown command: $command_name" >&2; usage >&2; exit 2 ;;
