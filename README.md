@@ -105,12 +105,13 @@ pnpm run docker:down
 
 更多功能说明可从页面顶部的“说明文档”进入。文档、图谱检索、聊天、记忆、评测实验、代码仓库、MCP 配置及 AI 工具调用均按登录用户隔离；公开资源或显式 ACL 授权是跨用户读取的唯一普通用户入口。MCP 凭据、聊天、记忆和评测实验默认私有。全局角色、模型凭据、审核工作台及系统运维能力仅授予全局 `platform_admin`；首次部署可在后端运行 `pnpm rbac:grant-admin -- <用户名>` 显式指定平台管理员。
 
-## 一键发布镜像到 Docker Hub
+## 维护者发布镜像
 
-在本机启动 Docker 并登录私有仓库所属的 Docker Hub 账号（使用 Personal Access Token）：
+默认配置不依赖任何预构建镜像。普通使用者可按前文在本地构建和运行。维护者如需发布镜像，应先登录目标镜像仓库，并显式指定镜像仓库地址：
 
 ```bash
-docker login --username yangjia8620
+docker login <registry>
+export KNOWLEDGE_HUB_DOCKER_REPOSITORY=docker.io/<namespace>/knowledge-hub
 ```
 
 修改前后端、MinerU 或 Elasticsearch 源码后，在项目根目录运行一条命令：
@@ -119,7 +120,7 @@ docker login --username yangjia8620
 pnpm run docker:release
 ```
 
-该命令根据未提交的源码变更选择镜像，默认构建 Linux AMD64，自动生成新版本标签并推送到私有仓库 `yangjia8620/knowledge-hub-backend`。推送前检查账号、私有性和远端标签；全部成功后更新根目录 `.env`、`.env.example` 及本节的当前镜像示例。`pnpm run docker:push` 是同一命令的别名。`.env`、依赖、构建产物和根目录 `volumes` 不会进入应用镜像；PostgreSQL、Redis 等基础设施镜像由服务器上的 Compose 另外拉取。
+该命令根据未提交的源码变更选择镜像，默认构建 Linux AMD64，自动生成新版本标签并推送到 `KNOWLEDGE_HUB_DOCKER_REPOSITORY`。推送成功后更新本机 `.env` 和 `.env.example` 中所选组件的镜像标签；发布前应确认这些文件不包含不应公开的地址或凭据。`pnpm run docker:push` 是同一命令的别名。`.env`、依赖、构建产物和根目录 `volumes` 不会进入应用镜像；PostgreSQL、Redis 等基础设施镜像由服务器上的 Compose 另外拉取。
 
 可先只读查看本次发布范围：
 
@@ -134,26 +135,21 @@ pnpm run docker:release -- --components backend,frontend
 pnpm run docker:release -- --components all
 ```
 
-当前已发布的 Linux AMD64 镜像为：
-
-```text
-yangjia8620/knowledge-hub-backend:backend-2026.09.19
-yangjia8620/knowledge-hub-backend:frontend-2026.09.19
-yangjia8620/knowledge-hub-backend:elasticsearch-8.17.0-ik
-yangjia8620/knowledge-hub-backend:mineru-2026.09.19
-```
-
 ## 服务器部署
 
-该仓库为私有仓库，因此服务器需要先登录 Docker Hub：
+服务器可直接从公开源码构建：
 
 ```bash
-docker login --username yangjia8620
+cp .env.example .env
+# 填写 .env 中必填密钥和密码
+pnpm run docker:build
+pnpm run docker:up
 ```
 
-建议输入只具备读取权限的 Docker Hub Personal Access Token，而不是账号密码。然后在服务器根目录 `.env` 中配置上述四个镜像名称，再执行：
+如使用维护者发布的镜像，在服务器 `.env` 中设置四个 `KNOWLEDGE_HUB_*_IMAGE` 变量，并先登录对应镜像仓库后执行：
 
 ```bash
+docker login <registry>
 pnpm run docker:pull
 docker compose up -d --no-build
 ```
@@ -186,7 +182,7 @@ DOCKER_VOLUME_DIRECTORY=/path/to/knowledge-hub-data
 - `pnpm run start` 提示已经运行：无需再次启动，使用 `pnpm run status` 查看状态；需要重新加载环境变量时执行 `pnpm run stop`，再执行 `pnpm run start`。如果只启动了部分服务，也先检查对应日志。
 - 前端打不开或显示 5174 等其他端口：查看 `.knowledge-hub-runtime/logs/frontend.log` 中 Vite 实际输出的地址，并检查 5173、3000、8080 等端口是否被其他进程占用。不要同时运行本机后端和容器版后端。
 - 注册、知识管理提示数据库表不存在：确认基础设施已就绪，在项目根目录执行 `pnpm --dir knowledge-hub-backend run migration:run`，然后重启本机后端；容器版则检查 `docker compose logs backend` 中的自动迁移日志。
-- 容器未就绪或镜像拉取失败：先运行 `docker compose ps` 和 `docker compose logs --tail=100 <服务名>` 查看具体原因。示例中的应用、Elasticsearch 和 MinerU 镜像标签位于私有仓库；本地可按上文自行构建，拉取私有镜像则需要先 `docker login`。若提示容器名称冲突，先用 `docker ps -a` 确认旧容器归属，不要直接删除 `volumes` 或不明容器。
+- 容器未就绪或镜像拉取失败：先运行 `docker compose ps` 和 `docker compose logs --tail=100 <服务名>` 查看具体原因。默认配置会从当前源码构建；只有显式配置 `KNOWLEDGE_HUB_*_IMAGE` 时才会拉取外部镜像。若提示容器名称冲突，先用 `docker ps -a` 确认旧容器归属，不要直接删除 `volumes` 或不明容器。
 - 问答结果不符合预期：检查 `.env` 中模型开关、API Key、模型地址、文档是否已发布并完成索引，以及当前用户是否为文档所有者或具备相应 ACL。状态正常的注册用户会自动获得问答和检索功能权限，但检索结果仍受资源级权限过滤；修改 `.env` 后应重启对应应用进程或容器。
 
 ## 安全与开源

@@ -2,13 +2,11 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const repository = 'yangjia8620/knowledge-hub-backend';
-const account = 'yangjia8620';
+const repository = process.env.KNOWLEDGE_HUB_DOCKER_REPOSITORY?.trim();
 const components = {
   backend: { key: 'KNOWLEDGE_HUB_BACKEND_IMAGE', target: 'backend', context: root },
   frontend: { key: 'KNOWLEDGE_HUB_FRONTEND_IMAGE', target: 'frontend', context: root },
@@ -94,6 +92,9 @@ function timestampVersion() {
 }
 
 function tag(name, version) {
+  if (!repository) {
+    throw new Error('Set KNOWLEDGE_HUB_DOCKER_REPOSITORY to the target registry repository before publishing.');
+  }
   const prefix = name === 'elasticsearch' ? 'elasticsearch-8.17.0-ik' : name;
   return `${repository}:${prefix}-${version}`;
 }
@@ -110,7 +111,7 @@ export function replaceImageValues(source, updates) {
 }
 
 function imageValue(source, key) {
-  const match = source.match(new RegExp(`^${key}=(.+)$`, 'm'));
+  const match = source.match(new RegExp(`^${key}=(.*)$`, 'm'));
   if (!match) throw new Error(`Missing ${key} in .env.example.`);
   return match[1];
 }
@@ -125,22 +126,6 @@ function checkBuildContext() {
   }
 }
 
-function dockerUsername() {
-  const config = JSON.parse(readFileSync(join(process.env.DOCKER_CONFIG || join(homedir(), '.docker'), 'config.json'), 'utf8'));
-  for (const server of ['https://index.docker.io/v1/', 'https://index.docker.io/v1', 'registry-1.docker.io']) {
-    const helper = config.credHelpers?.[server] || config.credsStore;
-    if (helper) {
-      const result = command(`docker-credential-${helper}`, ['get'], {
-        input: `${server}\n`, capture: true, allowFailure: true,
-      });
-      if (result.status === 0) return JSON.parse(result.stdout).Username;
-    }
-    const auth = config.auths?.[server]?.auth;
-    if (auth) return Buffer.from(auth, 'base64').toString('utf8').split(':', 1)[0];
-  }
-  throw new Error(`Docker Hub is not logged in. Run docker login --username ${account}.`);
-}
-
 function inspect(image) {
   return command('docker', ['buildx', 'imagetools', 'inspect', image], { capture: true, allowFailure: true });
 }
@@ -151,16 +136,6 @@ function digest(image) {
   const match = result.stdout.match(/^Digest:\s+(sha256:[a-f0-9]{64})/m);
   if (!match) throw new Error(`Cannot read remote digest for ${image}.`);
   return match[1];
-}
-
-async function verifyPrivate(knownImage) {
-  const response = await fetch(`https://hub.docker.com/v2/repositories/${repository}/`, {
-    signal: AbortSignal.timeout(15000),
-  });
-  if (response.status !== 404) {
-    throw new Error(`Cannot confirm ${repository} is private (anonymous HTTP ${response.status}).`);
-  }
-  digest(knownImage);
 }
 
 function tagAvailable(image) {
@@ -212,7 +187,7 @@ function saveConfiguration(selected, version, previous) {
   let readme = readFileSync(readmePath, 'utf8');
   for (const name of selected) {
     const oldImage = imageValue(previous.example, components[name].key);
-    readme = readme.replaceAll(oldImage, tag(name, version));
+    if (oldImage) readme = readme.replaceAll(oldImage, tag(name, version));
   }
   writeFileSync(join(root, '.env'), local);
   writeFileSync(join(root, '.env.example'), example);
@@ -221,6 +196,9 @@ function saveConfiguration(selected, version, previous) {
 
 async function main() {
   checkBuildContext();
+  if (!repository) {
+    throw new Error('Set KNOWLEDGE_HUB_DOCKER_REPOSITORY, for example docker.io/<namespace>/knowledge-hub, before publishing.');
+  }
   const options = optionsFromArgs(process.argv.slice(2));
   console.log(`Components: ${options.selected.join(', ') || '(none)'}`);
   if (options.plan) return;
@@ -229,16 +207,12 @@ async function main() {
   }
 
   const previous = preflightConfig(options.selected);
-  const knownImage = imageValue(previous.example, components.backend.key);
-  if (!knownImage.startsWith(`${repository}:`)) throw new Error('The known private backend image is not configured in .env.example.');
   const platforms = (process.env.DOCKER_PLATFORMS || 'linux/amd64').split(',');
   if (platforms.some((platform) => !/^linux\/[a-z0-9]+(?:\/[a-z0-9]+)?$/.test(platform))) {
     throw new Error('Invalid DOCKER_PLATFORMS value.');
   }
   command('docker', ['info'], { capture: true });
   command('docker', ['buildx', 'version'], { capture: true });
-  if (dockerUsername() !== account) throw new Error(`Docker Hub must be logged in as ${account}.`);
-  await verifyPrivate(knownImage);
 
   let version = options.version || timestampVersion();
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -265,7 +239,6 @@ async function main() {
       published.push({ image, digest: 'not yet verified' });
       published[published.length - 1].digest = digest(image);
     }
-    await verifyPrivate(knownImage);
     saveConfiguration(options.selected, version, previous);
     command('docker', ['compose', 'config', '--quiet']);
     command('git', ['diff', '--check']);
@@ -281,7 +254,7 @@ async function main() {
   }
   console.log('Release complete:');
   for (const { image, digest: value } of published) console.log(`  ${image} ${value}`);
-  console.log('Server: docker login --username yangjia8620 && docker compose pull && docker compose up -d --no-build');
+  console.log('Server: docker login <registry> && docker compose pull && docker compose up -d --no-build');
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
