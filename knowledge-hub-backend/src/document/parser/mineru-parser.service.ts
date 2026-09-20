@@ -1,4 +1,5 @@
 import * as path from 'node:path';
+import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
@@ -53,77 +54,364 @@ export class MineruParserService {
     const timeout = setTimeout(() => controller.abort(), this.config.timeoutMs);
 
     try {
-      const formData = new FormData();
-      formData.append(
-        'files',
-        new Blob([new Uint8Array(file.buffer)], {
-          type: this.contentTypeForExtension(extension),
-        }),
-        file.originalname,
+      if (await this.supportsV4(controller.signal)) {
+        return await this.parseV4(file, extension, start, controller.signal);
+      }
+
+      return await this.parseLegacy(
+        file,
+        extension,
+        start,
+        controller.signal,
+        uploadImage,
       );
-      formData.append('lang_list', this.config.lang ?? 'ch');
-      formData.append('backend', this.config.backend ?? 'pipeline');
-      formData.append('parse_method', this.config.method ?? 'auto');
-      formData.append('formula_enable', 'true');
-      formData.append('table_enable', 'true');
-      formData.append('return_md', 'true');
-      formData.append('return_middle_json', 'true');
-      formData.append('return_model_output', 'false');
-      formData.append('return_content_list', 'true');
-      formData.append('return_images', uploadImage ? 'true' : 'false');
-      formData.append('response_format_zip', 'false');
-
-      const response = await fetch(this.buildApiUrl('/file_parse'), {
-        method: 'POST',
-        body: formData,
-        signal: controller.signal,
-      });
-
-      if (!response.ok) {
-        const body = await response.text();
-        throw new Error(
-          `MinerU API 返回 ${response.status}: ${body.slice(0, 500)}`,
-        );
-      }
-
-      const payload = await response.json();
-      const result = this.pickApiResult(payload, file.originalname);
-      const middleJson = this.pickMiddleJson(result);
-      let markdown = this.pickMarkdown(result);
-
-      if (!markdown?.trim()) {
-        throw new Error('MinerU API 响应中未找到 md_content');
-      }
-
-      const blocks = this.normalizeApiContentList(result);
-      const assets = uploadImage
-        ? await this.uploadApiImages(result, uploadImage)
-        : [];
-      markdown = this.rewriteApiImageReferences(markdown, assets);
-
-      return {
-        markdown,
-        provider: 'mineru',
-        blocks,
-        assets,
-        meta: {
-          elapsedMs: Date.now() - start,
-          mode: 'api',
-          apiUrl: this.config.apiUrl,
-          backend: this.config.backend ?? 'pipeline',
-          method: this.config.method ?? 'auto',
-          lang: this.config.lang ?? 'ch',
-          blockStats: this.countBlockTypes(blocks),
-          task: this.pickTaskMeta(payload),
-          resultKeys: Object.keys(result).slice(0, 20),
-          middleJsonKeys: Object.keys(middleJson).slice(0, 20),
-          pageCount: this.countPages(blocks, middleJson),
-          responseKeys: Object.keys(result).slice(0, 20),
-        },
-      };
     } finally {
       clearTimeout(timeout);
     }
+  }
+
+  private async parseLegacy(
+    file: ParseInput,
+    extension: string,
+    start: number,
+    signal: AbortSignal,
+    uploadImage?: ImageUploader,
+  ): Promise<ParseResult> {
+    const formData = new FormData();
+    formData.append(
+      'files',
+      new Blob([new Uint8Array(file.buffer)], {
+        type: this.contentTypeForExtension(extension),
+      }),
+      file.originalname,
+    );
+    formData.append('lang_list', this.config.lang ?? 'ch');
+    formData.append('backend', this.config.backend ?? 'pipeline');
+    formData.append('parse_method', this.config.method ?? 'auto');
+    formData.append('formula_enable', 'true');
+    formData.append('table_enable', 'true');
+    formData.append('return_md', 'true');
+    formData.append('return_middle_json', 'true');
+    formData.append('return_model_output', 'false');
+    formData.append('return_content_list', 'true');
+    formData.append('return_images', uploadImage ? 'true' : 'false');
+    formData.append('response_format_zip', 'false');
+
+    const response = await fetch(this.buildApiUrl('/file_parse'), {
+      method: 'POST',
+      body: formData,
+      signal,
+    });
+
+    if (!response.ok) {
+      const body = await response.text();
+      throw new Error(
+        `MinerU API 返回 ${response.status}: ${body.slice(0, 500)}`,
+      );
+    }
+
+    const payload = await response.json();
+    const result = this.pickApiResult(payload, file.originalname);
+    const middleJson = this.pickMiddleJson(result);
+    let markdown = this.pickMarkdown(result);
+
+    if (!markdown?.trim()) {
+      throw new Error('MinerU API 响应中未找到 md_content');
+    }
+
+    const blocks = this.normalizeApiContentList(result);
+    const assets = uploadImage
+      ? await this.uploadApiImages(result, uploadImage)
+      : [];
+    markdown = this.rewriteApiImageReferences(markdown, assets);
+
+    return {
+      markdown,
+      provider: 'mineru',
+      blocks,
+      assets,
+      meta: {
+        elapsedMs: Date.now() - start,
+        mode: 'api',
+        apiUrl: this.config.apiUrl,
+        backend: this.config.backend ?? 'pipeline',
+        method: this.config.method ?? 'auto',
+        lang: this.config.lang ?? 'ch',
+        blockStats: this.countBlockTypes(blocks),
+        task: this.pickTaskMeta(payload),
+        resultKeys: Object.keys(result).slice(0, 20),
+        middleJsonKeys: Object.keys(middleJson).slice(0, 20),
+        pageCount: this.countPages(blocks, middleJson),
+        responseKeys: Object.keys(result).slice(0, 20),
+      },
+    };
+  }
+
+  /** MinerU 4.x 使用上传资源和异步任务，不再提供旧版 /file_parse。 */
+  private async parseV4(
+    file: ParseInput,
+    extension: string,
+    start: number,
+    signal: AbortSignal,
+  ): Promise<ParseResult> {
+    const contentType = this.contentTypeForExtension(extension);
+    const sha256sum = createHash('sha256').update(file.buffer).digest('hex');
+    const upload = await this.fetchJson(
+      '/v1/uploads',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filename: file.originalname,
+          bytes: file.buffer.length,
+          mime_type: contentType,
+          purpose: 'parse',
+          sha256sum,
+        }),
+        signal,
+      },
+      '创建上传任务',
+    );
+    const uploadId = this.toOptionalString(upload.id);
+    if (!uploadId) throw new Error('MinerU 4 API 响应中缺少 upload id');
+
+    const completedUpload =
+      upload.status === 'completed'
+        ? upload
+        : await this.uploadAndCompleteV4(
+            upload,
+            uploadId,
+            file.buffer,
+            contentType,
+            sha256sum,
+            signal,
+          );
+    const fileId = this.toOptionalString(completedUpload.file?.id);
+    if (!fileId) {
+      throw new Error('MinerU 4 完成上传响应中缺少 file id');
+    }
+
+    const job = await this.fetchJson(
+      '/v1/parse/jobs',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          files: [{ source: { type: 'file_id', file_id: fileId } }],
+          ocr_mode: this.config.method === 'ocr' ? 'ocr' : 'auto',
+          output_formats: ['markdown', 'middle_json', 'structured_content'],
+        }),
+        signal,
+      },
+      '创建解析任务',
+    );
+    const completedJob = await this.waitForV4Job(job, signal);
+    const fileResult = Array.isArray(completedJob.files)
+      ? completedJob.files[0]
+      : undefined;
+    if (!fileResult || fileResult.status !== 'completed') {
+      const reason = this.toOptionalString(fileResult?.error?.message);
+      throw new Error(`MinerU 解析任务失败${reason ? `: ${reason}` : ''}`);
+    }
+
+    const outputFiles = fileResult.output_files ?? {};
+    const markdown = await this.downloadTextOutput(
+      outputFiles.markdown,
+      signal,
+    );
+    if (!markdown.trim())
+      throw new Error('MinerU 4 API 响应中未找到 Markdown 输出');
+    const middleJson = await this.downloadJsonOutput(
+      outputFiles.middle_json,
+      signal,
+    );
+    const structuredContent = await this.downloadJsonOutput(
+      outputFiles.structured_content,
+      signal,
+    );
+    const result = {
+      md_content: markdown,
+      middle_json: middleJson,
+      content_list: this.pickStructuredContentList(structuredContent),
+    };
+    const blocks = this.normalizeApiContentList(result);
+
+    return {
+      markdown,
+      provider: 'mineru',
+      blocks,
+      assets: [],
+      meta: {
+        elapsedMs: Date.now() - start,
+        mode: 'api-v4',
+        apiUrl: this.config.apiUrl,
+        backend: this.config.backend ?? 'pipeline',
+        method: this.config.method ?? 'auto',
+        lang: this.config.lang ?? 'ch',
+        blockStats: this.countBlockTypes(blocks),
+        task: {
+          taskId: completedJob.job_id ?? null,
+          status: completedJob.status ?? null,
+          tier: completedJob.tier ?? null,
+          parserVersion: fileResult.parse?.parser_version ?? null,
+          modelUsed: fileResult.parse?.model_used ?? null,
+          durationMs: fileResult.parse?.duration_ms ?? null,
+        },
+        resultKeys: Object.keys(result),
+        middleJsonKeys: Object.keys(middleJson),
+        pageCount: this.countPages(blocks, middleJson),
+        responseKeys: Object.keys(completedJob).slice(0, 20),
+      },
+    };
+  }
+
+  private async supportsV4(signal: AbortSignal) {
+    try {
+      const response = await fetch(this.buildApiUrl('/v1/health'), { signal });
+      return response.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  private async uploadAndCompleteV4(
+    upload: Record<string, any>,
+    uploadId: string,
+    buffer: Buffer,
+    contentType: string,
+    sha256sum: string,
+    signal: AbortSignal,
+  ) {
+    const uploadUrl = this.resolveApiUrl(
+      this.toOptionalString(upload.upload_url) ??
+        `/v1/uploads/${encodeURIComponent(uploadId)}/content`,
+    );
+    const uploadResponse = await fetch(uploadUrl, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': contentType,
+        ...this.stringHeaders(upload.upload_headers),
+      },
+      body: new Uint8Array(buffer),
+      signal,
+    });
+    await this.throwOnFailedResponse(uploadResponse, '上传文件');
+
+    return this.fetchJson(
+      `/v1/uploads/${encodeURIComponent(uploadId)}/complete`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sha256sum }),
+        signal,
+      },
+      '完成上传',
+    );
+  }
+
+  private async waitForV4Job(
+    initialJob: Record<string, any>,
+    signal: AbortSignal,
+  ): Promise<Record<string, any>> {
+    const jobId = this.toOptionalString(initialJob.job_id);
+    if (!jobId) throw new Error('MinerU 4 API 响应中缺少 job id');
+
+    let job = initialJob;
+    while (job.status === 'queued' || job.status === 'running') {
+      await this.wait(500, signal);
+      job = await this.fetchJson(
+        `/v1/parse/jobs/${encodeURIComponent(jobId)}`,
+        { signal },
+        '查询解析任务',
+      );
+    }
+    if (job.status !== 'completed' && job.status !== 'partial') {
+      const reasons = Array.isArray(job.files)
+        ? job.files
+            .map((file) => this.toOptionalString(file?.error?.message))
+            .filter((reason): reason is string => Boolean(reason))
+            .join('; ')
+        : '';
+      throw new Error(
+        `MinerU 解析任务状态异常: ${String(job.status ?? 'unknown')}${
+          reasons ? `: ${reasons}` : ''
+        }`,
+      );
+    }
+    return job;
+  }
+
+  private async downloadTextOutput(output: any, signal: AbortSignal) {
+    const fileId = this.toOptionalString(output?.file_id);
+    if (!fileId) return '';
+    const response = await fetch(
+      this.buildApiUrl(`/v1/files/${encodeURIComponent(fileId)}/content`),
+      { signal },
+    );
+    await this.throwOnFailedResponse(response, '下载解析结果');
+    return response.text();
+  }
+
+  private async downloadJsonOutput(output: any, signal: AbortSignal) {
+    const text = await this.downloadTextOutput(output, signal);
+    if (!text.trim()) return {};
+    const parsed = this.safeJsonParse(text);
+    if (!parsed || typeof parsed !== 'object') {
+      throw new Error('MinerU 4 API 返回的 JSON 输出格式无效');
+    }
+    return parsed as Record<string, any>;
+  }
+
+  private async fetchJson(
+    pathname: string,
+    init: RequestInit,
+    action: string,
+  ): Promise<Record<string, any>> {
+    const response = await fetch(this.buildApiUrl(pathname), init);
+    await this.throwOnFailedResponse(response, action);
+    const payload = await response.json();
+    if (!payload || typeof payload !== 'object') {
+      throw new Error(`MinerU ${action}响应格式无效`);
+    }
+    return payload as Record<string, any>;
+  }
+
+  private async throwOnFailedResponse(response: Response, action: string) {
+    if (response.ok) return;
+    const body = await response.text();
+    throw new Error(
+      `MinerU ${action}失败，HTTP ${response.status}: ${body.slice(0, 500)}`,
+    );
+  }
+
+  private resolveApiUrl(value: string) {
+    return new URL(
+      value,
+      `${this.config.apiUrl.replace(/\/+$/, '')}/`,
+    ).toString();
+  }
+
+  private stringHeaders(value: unknown): Record<string, string> {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+    return Object.fromEntries(
+      Object.entries(value).filter(
+        (entry): entry is [string, string] => typeof entry[1] === 'string',
+      ),
+    );
+  }
+
+  private wait(ms: number, signal: AbortSignal) {
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(resolve, ms);
+      signal.addEventListener(
+        'abort',
+        () => {
+          clearTimeout(timer);
+          reject(new Error('MinerU 解析请求超时'));
+        },
+        { once: true },
+      );
+    });
   }
 
   private buildApiUrl(pathname: string): string {
@@ -195,6 +483,22 @@ export class MineruParserService {
     return items
       .map((item) => this.toParsedBlock(item))
       .filter((block): block is ParsedBlock => Boolean(block));
+  }
+
+  /** MinerU 4.x structured_content uses pages[].blocks[] instead of content_list. */
+  private pickStructuredContentList(value: Record<string, any>): any[] {
+    if (Array.isArray(value?.content_list)) return value.content_list;
+    if (Array.isArray(value?.contentList)) return value.contentList;
+    if (!Array.isArray(value?.pages)) return [];
+
+    return value.pages.flatMap((page: any) => {
+      if (!page || !Array.isArray(page.blocks)) return [];
+      return page.blocks.map((block: any) => ({
+        ...block,
+        page_idx:
+          typeof block?.page_idx === 'number' ? block.page_idx : page.page_idx,
+      }));
+    });
   }
 
   private async uploadApiImages(

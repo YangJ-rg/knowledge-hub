@@ -75,10 +75,13 @@ describe('MineruParserService', () => {
       },
     };
 
-    jest.spyOn(global, 'fetch').mockResolvedValue({
-      ok: true,
-      json: async () => payload,
-    } as Response);
+    jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce({ ok: false } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => payload,
+      } as Response);
 
     const service = new MineruParserService(configService);
     const result = await service.parse(
@@ -141,5 +144,155 @@ describe('MineruParserService', () => {
       resultKeys: ['md_content', 'middle_json', 'content_list'],
       middleJsonKeys: ['pdf_info', '_backend', '_version_name'],
     });
+  });
+
+  it('uses the MinerU 4 upload and async job APIs', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch');
+    fetchMock
+      .mockResolvedValueOnce({ ok: true } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          id: 'upload-1',
+          upload_url: '/v1/uploads/upload-1/content',
+        }),
+      } as Response)
+      .mockResolvedValueOnce({ ok: true } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          id: 'upload-1',
+          status: 'completed',
+          file: { id: 'file-input' },
+        }),
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ job_id: 'job-1', status: 'queued' }),
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          job_id: 'job-1',
+          status: 'completed',
+          tier: 'basic',
+          files: [
+            {
+              status: 'completed',
+              parse: { parser_version: '4.0.3', model_used: 'pipeline' },
+              output_files: {
+                markdown: { file_id: 'file-md' },
+                middle_json: { file_id: 'file-middle' },
+                structured_content: { file_id: 'file-structured' },
+              },
+            },
+          ],
+        }),
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        text: async () => '# Demo',
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        text: async () => JSON.stringify({ pdf_info: [{ page: 0 }] }),
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        text: async () =>
+          JSON.stringify({
+            pages: [
+              {
+                page_idx: 0,
+                blocks: [
+                  { type: 'text', content: '正文' },
+                  {
+                    type: 'table',
+                    content: '<table><tr><td>A</td></tr></table>',
+                  },
+                ],
+              },
+            ],
+          }),
+      } as Response);
+
+    const service = new MineruParserService(configService);
+    const result = await service.parse(
+      { originalname: 'demo.pdf', buffer: Buffer.from('fake-pdf') },
+      'pdf',
+    );
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://mineru.test/v1/uploads',
+      expect.objectContaining({ method: 'POST' }),
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://mineru.test/v1/parse/jobs',
+      expect.objectContaining({
+        method: 'POST',
+        body: expect.stringContaining('"file_id":"file-input"'),
+      }),
+    );
+    expect(result.markdown).toBe('# Demo');
+    expect(result.blocks).toEqual([
+      expect.objectContaining({ type: 'text', content: '正文', pageNumber: 1 }),
+      expect.objectContaining({ type: 'table', pageNumber: 1 }),
+    ]);
+    expect(result.meta).toMatchObject({
+      mode: 'api-v4',
+      task: { taskId: 'job-1' },
+    });
+  });
+
+  it('reuses a completed MinerU 4 upload returned for the same checksum', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch');
+    fetchMock
+      .mockResolvedValueOnce({ ok: true } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          id: 'upload-existing',
+          status: 'completed',
+          file: { id: 'file-input-existing' },
+        }),
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          job_id: 'job-existing',
+          status: 'completed',
+          files: [
+            {
+              status: 'completed',
+              output_files: {
+                markdown: { file_id: 'file-md' },
+                middle_json: { file_id: 'file-middle' },
+                structured_content: { file_id: 'file-structured' },
+              },
+            },
+          ],
+        }),
+      } as Response)
+      .mockResolvedValueOnce({ ok: true, text: async () => '# Existing' } as Response)
+      .mockResolvedValueOnce({ ok: true, text: async () => '{}' } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        text: async () => JSON.stringify({ content_list: [] }),
+      } as Response);
+
+    const service = new MineruParserService(configService);
+    const result = await service.parse(
+      { originalname: 'existing.pdf', buffer: Buffer.from('same-file') },
+      'pdf',
+    );
+
+    expect(result.markdown).toBe('# Existing');
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://mineru.test/v1/parse/jobs',
+      expect.objectContaining({
+        body: expect.stringContaining('"file_id":"file-input-existing"'),
+      }),
+    );
   });
 });
