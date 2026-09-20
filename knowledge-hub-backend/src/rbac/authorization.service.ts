@@ -34,8 +34,9 @@ interface RbacRow {
 /**
  * 统一 RBAC 授权服务。
  *
- * 所有资源访问都以 RBAC 为准。RBAC 数据源不可用或用户没有有效角色时，
- * 请求直接拒绝，避免通过历史公开/作者规则绕过最小权限控制。
+ * 所有资源访问都以 RBAC 为准。当前产品策略为：数据库中状态正常的注册用户
+ * 自动获得全部已启用权限和全局资源访问能力；匿名、停用、不存在的用户以及
+ * RBAC 数据源不可用的请求仍然 Fail-Closed。
  */
 @Injectable()
 export class AuthorizationService {
@@ -76,6 +77,19 @@ export class AuthorizationService {
 
     if (normalizedUserId) {
       try {
+        const activeUsers = await this.em.query(
+          `SELECT id FROM kh_user WHERE id = $1 AND status = 'active' LIMIT 1`,
+          [normalizedUserId],
+        );
+        if (!activeUsers[0]) {
+          const result = { ...context, teamIds: normalizedTeams };
+          this.cache.set(cacheKey, {
+            expiresAt: Date.now() + this.cacheTtlMs,
+            context: result,
+          });
+          return result;
+        }
+
         const rows = await this.em.query(
           `
           SELECT r.id AS role_id,
@@ -90,21 +104,11 @@ export class AuthorizationService {
           LEFT JOIN kh_permission p ON p.id = rp.permission_id AND p.enabled = true
           WHERE ur.user_id = $1
             AND (ur.expires_at IS NULL OR ur.expires_at > NOW())
-            -- default_user 仅作为新用户默认角色；存在其他有效全局角色时不再叠加其权限。
-            AND NOT (
-              r.code = 'default_user'
-              AND EXISTS (
-                SELECT 1
-                FROM kh_user_role ur2
-                JOIN kh_role r2 ON r2.id = ur2.role_id AND r2.enabled = true
-                WHERE ur2.user_id = ur.user_id
-                  AND ur2.scope_type = 'global'
-                  AND (ur2.expires_at IS NULL OR ur2.expires_at > NOW())
-                  AND r2.code <> 'default_user'
-              )
-            )
           `,
           [normalizedUserId],
+        );
+        const permissions = await this.em.query(
+          `SELECT code FROM kh_permission WHERE enabled = true ORDER BY code`,
         );
         context.roleCodes = [
           ...new Set(rows.map((row) => row.role_code).filter(Boolean)),
@@ -112,9 +116,10 @@ export class AuthorizationService {
         context.roleIds = [
           ...new Set(rows.map((row) => row.role_id).filter(Boolean)),
         ] as string[];
-        context.permissionCodes = [
-          ...new Set(rows.map((row) => row.permission_code).filter(Boolean)),
-        ] as string[];
+        // 权限从启用的权限字典动态生成，后续新增权限无需再逐角色补授权。
+        context.permissionCodes = permissions
+          .map((permission) => permission.code)
+          .filter(Boolean) as string[];
         context.roleGrants = rows
           .filter((row) => row.role_id && row.role_code)
           .map((row) => ({
@@ -126,9 +131,10 @@ export class AuthorizationService {
             expiresAt: row.expires_at?.toISOString?.() ?? null,
             permissionCode: row.permission_code ?? null,
           }));
-        context.isSystemAdmin =
-          context.roleCodes.includes('platform_admin') ||
-          context.permissionCodes.includes('system:admin');
+        // 注册用户拥有全部功能权限；isSystemAdmin 仅供功能鉴权与管理动作使用。
+        // 检索/只读数据链路必须通过 resolveRetrievalContext 或资源可见性规则，
+        // 不能因此标记绕过“本人或公共”数据范围。
+        context.isSystemAdmin = true;
       } catch (error) {
         // RBAC 数据源不可用时保持空权限，由调用方统一 Fail-Closed。
         this.logger.warn(
@@ -150,41 +156,48 @@ export class AuthorizationService {
     teamIds: string[] = [],
   ): Promise<RetrievalPermissionContext> {
     const context = await this.resolveUserContext(userId, teamIds);
-    const effectiveRoleCodes = context.roleGrants.length
-      ? [
-          ...new Set(
-            context.roleGrants
-              .filter(
-                (grant) =>
-                  grant.scopeType === 'global' ||
-                  (grant.scopeType === 'team' &&
-                    grant.scopeId &&
-                    context.teamIds.includes(grant.scopeId)),
-              )
-              .map((grant) => grant.roleCode),
-          ),
-        ]
-      : context.roleCodes;
-    const effectivePermissionCodes = context.roleGrants.length
-      ? [
-          ...new Set(
-            context.roleGrants
-              .filter(
-                (grant) =>
-                  grant.scopeType === 'global' ||
-                  (grant.scopeType === 'team' &&
-                    grant.scopeId &&
-                    context.teamIds.includes(grant.scopeId)),
-              )
-              .map((grant) => grant.permissionCode)
-              .filter((code): code is string => Boolean(code)),
-          ),
-        ]
-      : context.permissionCodes;
+    const effectiveRoleCodes = context.isSystemAdmin
+      ? context.roleCodes
+      : context.roleGrants.length
+        ? [
+            ...new Set(
+              context.roleGrants
+                .filter(
+                  (grant) =>
+                    grant.scopeType === 'global' ||
+                    (grant.scopeType === 'team' &&
+                      grant.scopeId &&
+                      context.teamIds.includes(grant.scopeId)),
+                )
+                .map((grant) => grant.roleCode),
+            ),
+          ]
+        : context.roleCodes;
+    const effectivePermissionCodes = context.isSystemAdmin
+      ? context.permissionCodes
+      : context.roleGrants.length
+        ? [
+            ...new Set(
+              context.roleGrants
+                .filter(
+                  (grant) =>
+                    grant.scopeType === 'global' ||
+                    (grant.scopeType === 'team' &&
+                      grant.scopeId &&
+                      context.teamIds.includes(grant.scopeId)),
+                )
+                .map((grant) => grant.permissionCode)
+                .filter((code): code is string => Boolean(code)),
+            ),
+          ]
+        : context.permissionCodes;
     return {
       ...context,
       roleCodes: effectiveRoleCodes,
       permissionCodes: effectivePermissionCodes,
+      // 功能权限与数据范围分离：即使有系统管理功能，
+      // ES / Neo4j / RAG 检索也只能读取本人上传和公共资源。
+      isSystemAdmin: false,
       allowedRoleCodes: effectiveRoleCodes,
       allowedTeamIds: context.teamIds,
     };
@@ -274,7 +287,6 @@ export class AuthorizationService {
     action: RbacAction,
     context: RbacUserContext,
   ) {
-    if (context.isSystemAdmin) return true;
     const required = this.permissionForAction(action);
     const isPublished = doc.status === DocumentStatus.Published;
 
@@ -293,40 +305,12 @@ export class AuthorizationService {
       ) {
         return true;
       }
-      if (
-        context.userId &&
-        (doc.allowedUserIds ?? []).includes(context.userId)
-      ) {
-        return true;
-      }
-      const hasAllowedRole = (doc.allowedRoleCodes ?? []).some((code) =>
-        context.roleGrants.length
-          ? context.roleGrants.some(
-              (grant) =>
-                grant.roleCode === code &&
-                this.grantAppliesToDocument(grant, doc),
-            )
-          : context.roleCodes.includes(code),
-      );
-      if (hasAllowedRole) {
-        return true;
-      }
-      if (
-        (doc.allowedTeamIds ?? []).some((id) =>
-          context.teamIds.includes(String(id)),
-        )
-      ) {
-        return true;
-      }
-      if (
-        doc.teamId &&
-        context.teamIds.includes(String(doc.teamId)) &&
-        this.hasPermission(context, required)
-      ) {
-        return true;
-      }
-      return this.hasPermission(context, RBAC_PERMISSIONS.DOCUMENT_READ_ALL);
+      // 指定用户、角色、团队及 read_all 只代表功能授权，
+      // 不能扩大搜索/只读数据范围。
+      return false;
     }
+
+    if (context.isSystemAdmin) return true;
 
     // 作者身份只决定资源范围，仍必须拥有对应动作权限。
     return this.hasPermission(context, required);
@@ -528,7 +512,7 @@ export class AuthorizationService {
     );
     const role = roleRows[0];
     if (!role) throw new BadRequestException('角色不存在');
-    if (role.isSystem && role.code !== 'default_user') {
+    if (role.isSystem) {
       throw new BadRequestException('系统内置角色不支持修改权限');
     }
 
@@ -669,15 +653,6 @@ export class AuthorizationService {
     }
     const normalizedScopeId = scopeId?.trim() ?? null;
     await this.em.transaction(async (manager) => {
-      // default_user 是注册用户的默认基础角色；分配其他全局业务角色时移除它。
-      if (roleCode !== 'default_user' && normalizedScope === 'global') {
-        await manager.query(
-          `DELETE FROM kh_user_role
-           WHERE user_id = $1 AND scope_type = 'global'
-             AND role_id IN (SELECT id FROM kh_role WHERE code = 'default_user')`,
-          [userId],
-        );
-      }
       const existing = await manager.query(
         `SELECT id FROM kh_user_role
          WHERE user_id = $1 AND role_id = $2 AND scope_type = $3
@@ -730,6 +705,9 @@ export class AuthorizationService {
       operatorId,
       'system:user_role_manage',
     );
+    if (roleCode === 'default_user') {
+      throw new BadRequestException('注册用户的默认全权限角色不能撤销');
+    }
     if (roleCode === 'platform_admin' && !operator.isSystemAdmin) {
       throw new ForbiddenException('只有平台管理员可以撤销平台管理员角色');
     }

@@ -30,6 +30,61 @@ describe('AuthorizationService', () => {
     allowedTeamIds: [],
   } as const;
 
+  it('grants every enabled permission and global access to an active registered user', async () => {
+    const query = jest
+      .fn()
+      .mockResolvedValueOnce([{ id: 'u1' }])
+      .mockResolvedValueOnce([
+        {
+          role_id: 'default-role',
+          role_code: 'default_user',
+          permission_code: 'dashboard:view',
+          scope_type: 'global',
+          scope_id: null,
+          expires_at: null,
+        },
+      ])
+      .mockResolvedValueOnce([
+        { code: 'dashboard:view' },
+        { code: 'mcp:service_manage' },
+        { code: 'system:permission_manage' },
+      ]);
+    const service = new AuthorizationService({ query } as never);
+
+    await expect(service.resolveUserContext('u1')).resolves.toMatchObject({
+      userId: 'u1',
+      roleCodes: ['default_user'],
+      permissionCodes: [
+        'dashboard:view',
+        'mcp:service_manage',
+        'system:permission_manage',
+      ],
+      isSystemAdmin: true,
+    });
+    await expect(service.resolveRetrievalContext('u1')).resolves.toMatchObject({
+      permissionCodes: [
+        'dashboard:view',
+        'mcp:service_manage',
+        'system:permission_manage',
+      ],
+      isSystemAdmin: true,
+    });
+    expect(query).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not grant permissions to an unknown or inactive user', async () => {
+    const query = jest.fn().mockResolvedValueOnce([]);
+    const service = new AuthorizationService({ query } as never);
+
+    await expect(
+      service.resolveUserContext('disabled-user'),
+    ).resolves.toMatchObject({
+      permissionCodes: [],
+      isSystemAdmin: false,
+    });
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
   it('allows public documents to a user with search permission', () => {
     const service = new AuthorizationService({ query: jest.fn() } as never);
     expect(

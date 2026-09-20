@@ -23,7 +23,7 @@ export class PipelineSearchService {
     const vector = await this.embeddingService.embed(trimmed);
 
     const context = this.authorization
-      ? await this.authorization.resolveUserContext(userId, teamIds)
+      ? await this.authorization.resolveRetrievalContext(userId, teamIds)
       : undefined;
     return this.vectorIndexService.searchChunksByVector(vector, {
       k,

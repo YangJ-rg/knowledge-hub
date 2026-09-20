@@ -63,38 +63,34 @@ export class CodeRepositoryService {
   async list(
     userId?: string | null,
     scope: 'mine' | 'public' | 'visible' = 'visible',
-    isSystemAdmin = false,
+    _isSystemAdmin = false,
   ) {
     const normalizedUserId = String(userId ?? '').trim() || null;
     const where = this.em
       .createQueryBuilder(CodeRepositoryEntity, 'repository')
       .orderBy('repository.updated_at', 'DESC');
-    if (!isSystemAdmin) {
-      if (scope === 'mine') {
-        if (!normalizedUserId) where.where('1 = 0');
-        else {
-          where.where('repository.created_by = :userId', {
-            userId: normalizedUserId,
-          });
-        }
-      } else if (scope === 'public') {
+    if (scope === 'mine') {
+      if (!normalizedUserId) where.where('1 = 0');
+      else {
+        where.where('repository.created_by = :userId', {
+          userId: normalizedUserId,
+        });
+      }
+    } else if (scope === 'public') {
+      where.where(
+        "repository.is_public = TRUE AND repository.review_status = 'approved'",
+      );
+    } else {
+      if (!normalizedUserId) {
         where.where(
           "repository.is_public = TRUE AND repository.review_status = 'approved'",
         );
       } else {
-        if (!normalizedUserId) {
-          where.where(
-            "repository.is_public = TRUE AND repository.review_status = 'approved'",
-          );
-        } else {
-          where.where(
-            "((repository.is_public = TRUE AND repository.review_status = 'approved') OR repository.created_by = :userId)",
-            { userId: normalizedUserId },
-          );
-        }
+        where.where(
+          "((repository.is_public = TRUE AND repository.review_status = 'approved') OR repository.created_by = :userId)",
+          { userId: normalizedUserId },
+        );
       }
-    } else if (scope === 'public') {
-      where.where('repository.is_public = TRUE');
     }
     const repositories = await where.getMany();
     const now = Date.now();
@@ -158,7 +154,9 @@ export class CodeRepositoryService {
     repository.reviewComment = comment?.trim() || null;
     repository.reviewedBy = reviewerId;
     repository.reviewedAt = new Date();
-    return this.em.save(repository);
+    const saved = await this.em.save(repository);
+    await this.syncGraphAccess(saved);
+    return saved;
   }
 
   /** 提交人修改代码库配置或同步内容后重新提交审核。 */
@@ -175,20 +173,22 @@ export class CodeRepositoryService {
     repository.reviewComment = null;
     repository.reviewedBy = null;
     repository.reviewedAt = null;
-    return this.em.save(repository);
+    const saved = await this.em.save(repository);
+    await this.syncGraphAccess(saved);
+    return saved;
   }
 
-  async getReadable(id: string, userId?: string | null, isSystemAdmin = false) {
+  async getReadable(
+    id: string,
+    userId?: string | null,
+    _isSystemAdmin = false,
+  ) {
     const repository = await this.get(id);
-    if (!isSystemAdmin && repository.reviewStatus !== 'approved') {
-      throw new NotFoundException('代码库尚未通过审核');
-    }
     const normalizedUserId = String(userId ?? '').trim() || null;
-    if (
-      isSystemAdmin ||
-      repository.isPublic ||
-      (Boolean(normalizedUserId) && repository.createdBy === normalizedUserId)
-    ) {
+    if (Boolean(normalizedUserId) && repository.createdBy === normalizedUserId) {
+      return repository;
+    }
+    if (repository.isPublic && repository.reviewStatus === 'approved') {
       return repository;
     }
     throw new NotFoundException('代码库不存在');
@@ -228,6 +228,7 @@ export class CodeRepositoryService {
         saved.id,
         saved.isPublic,
         saved.createdBy,
+        saved.reviewStatus,
       );
     } catch (error) {
       this.logger.warn(
@@ -235,6 +236,21 @@ export class CodeRepositoryService {
       );
     }
     return saved;
+  }
+
+  private async syncGraphAccess(repository: CodeRepositoryEntity) {
+    try {
+      await this.codeGraphSync.updateRepositoryVisibility(
+        repository.id,
+        repository.isPublic,
+        repository.createdBy,
+        repository.reviewStatus,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `代码库访问范围已写入 PostgreSQL，但 Neo4j 更新失败：id=${repository.id}, error=${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   /** 删除代码库记录及其静态索引；仅删除本服务管理的 Git 克隆目录。 */

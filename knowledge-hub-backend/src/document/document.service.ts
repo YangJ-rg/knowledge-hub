@@ -107,7 +107,8 @@ export class DocumentService {
         summary: dto.summary,
         categoryId: dto.categoryId,
         teamId: dto.teamId,
-        authorId: dto.authorId,
+        // 上传人是数据隔离的稳定所有者；兼容历史/内部调用未单独传 authorId。
+        authorId: dto.authorId ?? dto.createBy,
         coverImage: dto.coverImage,
         tags: dto.tags,
         status,
@@ -1084,8 +1085,6 @@ export class DocumentService {
     qb: SelectQueryBuilder<DocumentEntity>,
     context: RbacUserContext,
   ) {
-    if (context.isSystemAdmin) return;
-
     if (
       !this.authorizationService ||
       (!this.authorizationService.hasPermission(context, 'document:read') &&
@@ -1105,51 +1104,11 @@ export class DocumentService {
       "doc.visibility = 'public'",
     ];
     const params: Record<string, unknown> = { isPublic: true };
-    if (context.userId) {
-      predicates.push(
-        'doc.create_by = :rbacUserId',
-        'doc.author_id = :rbacUserId',
-      );
-      predicates.push('doc.allowed_user_ids @> CAST(:rbacUserJson AS jsonb)');
-      params.rbacUserId = context.userId;
-      params.rbacUserJson = JSON.stringify([context.userId]);
-    }
-    if (context.teamIds.length) {
-      predicates.push(
-        `EXISTS (
-          SELECT 1
-          FROM jsonb_array_elements_text(COALESCE(doc.allowed_team_ids, '[]'::jsonb)) AS allowed_team_id
-          WHERE allowed_team_id IN (:...rbacTeamIds)
-        )`,
-      );
-      predicates.push('doc.team_id IN (:...rbacTeamIds)');
-      params.rbacTeamIds = context.teamIds;
-    }
-    const effectiveRoleCodes = context.roleGrants?.length
-      ? [
-          ...new Set(
-            context.roleGrants
-              .filter(
-                (grant) =>
-                  grant.scopeType === 'global' ||
-                  (grant.scopeType === 'team' &&
-                    grant.scopeId &&
-                    context.teamIds.includes(grant.scopeId)),
-              )
-              .map((grant) => grant.roleCode),
-          ),
-        ]
-      : context.roleCodes;
-    if (effectiveRoleCodes.length) {
-      predicates.push(
-        `EXISTS (
-          SELECT 1
-          FROM jsonb_array_elements_text(COALESCE(doc.allowed_role_codes, '[]'::jsonb)) AS allowed_role_code
-          WHERE allowed_role_code IN (:...rbacRoleCodes)
-        )`,
-      );
-      params.rbacRoleCodes = effectiveRoleCodes;
-    }
+    predicates.push(
+      'doc.create_by = :rbacUserId',
+      'doc.author_id = :rbacUserId',
+    );
+    params.rbacUserId = context.userId;
 
     qb.andWhere(`(${predicates.join(' OR ')})`, params);
   }

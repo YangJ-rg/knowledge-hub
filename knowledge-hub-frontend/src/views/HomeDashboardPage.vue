@@ -381,7 +381,7 @@ onUnmounted(() => {
           <div class="panel-heading">
             <div class="panel-title">
               <strong>近期操作记录</strong>
-              <span>上传、发布、权限调整与问答动态</span>
+              <span>仅展示当前账户的上传、发布、更新与问答动态</span>
             </div>
           </div>
 

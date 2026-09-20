@@ -158,7 +158,7 @@ export class DocumentBuildService {
       documentId: doc.id,
       documentTitle: doc.title,
       categoryId: doc.categoryId,
-      authorId: doc.authorId,
+      authorId: doc.authorId ?? doc.createBy,
       teamId: doc.teamId,
       docStatus: doc.status,
       isPublic: doc.isPublic,

@@ -41,9 +41,6 @@ export interface KnowledgeGraphLink {
 
 interface GraphAccessContext {
   userId: string | null;
-  roleCodes: string[];
-  teamIds: string[];
-  isSystemAdmin: boolean;
   permissionCodes: string[];
 }
 
@@ -65,7 +62,6 @@ export class GraphViewService {
       const access = await this.graphAccess(user);
       if (
         query.source === 'code' &&
-        !access.isSystemAdmin &&
         !access.permissionCodes?.includes('code:read')
       ) {
         throw new ForbiddenException('当前用户没有查看代码知识图谱的权限');
@@ -100,7 +96,6 @@ export class GraphViewService {
       const access = await this.graphAccess(user);
       if (
         query.source === 'code' &&
-        !access.isSystemAdmin &&
         !access.permissionCodes?.includes('code:read')
       ) {
         throw new ForbiddenException('当前用户没有查看代码知识图谱的权限');
@@ -135,7 +130,7 @@ export class GraphViewService {
                      relationCount AS relationCount
               UNION ALL
               MATCH (e:Entity)
-              WHERE $isSystemAdmin = true OR EXISTS {
+              WHERE EXISTS {
                 MATCH (e)-[:MENTIONED_IN]->(evidence)
                 MATCH (d:Document {id: evidence.documentId})
                 WHERE ${this.documentVisibilityClause()}
@@ -155,7 +150,7 @@ export class GraphViewService {
                      relationCount AS relationCount
               UNION ALL
               MATCH (ce:CanonicalEntity)
-              WHERE $isSystemAdmin = true OR EXISTS {
+              WHERE EXISTS {
                 MATCH (e:Entity)-[:CANONICAL]->(ce)
                 MATCH (e)-[:MENTIONED_IN]->(evidence)
                 MATCH (d:Document {id: evidence.documentId})
@@ -346,7 +341,7 @@ export class GraphViewService {
           }
           CALL {
             MATCH (e:Entity)
-            WHERE $isSystemAdmin = true OR EXISTS {
+            WHERE EXISTS {
               MATCH (e)-[:MENTIONED_IN]->(evidence)
               MATCH (d:Document {id: evidence.documentId})
               WHERE ${this.documentVisibilityClause()}
@@ -355,7 +350,7 @@ export class GraphViewService {
           }
           CALL {
             MATCH (ce:CanonicalEntity)
-            WHERE $isSystemAdmin = true OR EXISTS {
+            WHERE EXISTS {
               MATCH (e:Entity)-[:CANONICAL]->(ce)
               MATCH (e)-[:MENTIONED_IN]->(evidence)
               MATCH (d:Document {id: evidence.documentId})
@@ -634,26 +629,23 @@ export class GraphViewService {
   private async graphAccess(
     user?: AuthenticatedUser,
   ): Promise<GraphAccessContext> {
-    const context = await this.authorization.resolveUserContext(
+    const context = await this.authorization.resolveRetrievalContext(
       user?.id,
       user?.teamIds ?? [],
     );
     return {
       userId: context.userId,
-      roleCodes: context.roleCodes,
-      teamIds: context.teamIds,
-      isSystemAdmin: context.isSystemAdmin,
       permissionCodes: context.permissionCodes,
     };
   }
 
   private documentVisibilityClause(alias = 'd') {
-    return `(coalesce(${alias}.isPublic, false) = true OR coalesce(${alias}.visibility, 'private') = 'public' OR ($isSystemAdmin = true) OR ($userId IS NOT NULL AND (${alias}.authorId = $userId OR $userId IN coalesce(${alias}.allowedUserIds, []))) OR any(roleCode IN $roleCodes WHERE roleCode IN coalesce(${alias}.allowedRoleCodes, [])) OR any(teamId IN $teamIds WHERE teamId IN coalesce(${alias}.allowedTeamIds, [])))`;
+    return `(coalesce(${alias}.isPublic, false) = true OR coalesce(${alias}.visibility, 'private') = 'public' OR ($userId IS NOT NULL AND ${alias}.authorId = $userId))`;
   }
 
   private codeVisibilityClause(alias = 'r') {
     // 节点缺少新属性时按私有处理，避免旧图谱节点在权限属性补齐前发生越权展示。
-    return `($isSystemAdmin = true OR (coalesce(${alias}.reviewStatus, 'approved') = 'approved' AND (coalesce(${alias}.isPublic, false) = true OR ($userId IS NOT NULL AND ${alias}.createdBy = $userId))))`;
+    return `((coalesce(${alias}.isPublic, false) = true AND coalesce(${alias}.reviewStatus, 'pending') = 'approved') OR ($userId IS NOT NULL AND ${alias}.createdBy = $userId))`;
   }
 
   private async loadCodeGraph(
@@ -827,7 +819,7 @@ export class GraphViewService {
         const result = await tx.run(
           `
           MATCH (e:Entity)
-          WHERE $isSystemAdmin = true OR EXISTS {
+          WHERE EXISTS {
             MATCH (e)-[:MENTIONED_IN]->(evidence)
             MATCH (d:Document {id: evidence.documentId})
             WHERE ${this.documentVisibilityClause()}

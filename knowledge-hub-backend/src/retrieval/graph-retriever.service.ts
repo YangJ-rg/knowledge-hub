@@ -95,17 +95,13 @@ export class GraphRetrieverService {
         MATCH (d:Document {id: chunk.documentId})
         WHERE d.status = 1
           AND (
-            ($isSystemAdmin = true)
-            OR ($canSearch = true)
+            ($canSearch = true)
             OR ($legacyPermissionContext = true)
           )
           AND (
             coalesce(d.isPublic, false) = true
             OR coalesce(d.visibility, 'private') = 'public'
             OR ($userId IS NOT NULL AND d.authorId = $userId)
-            OR ($userId IS NOT NULL AND $userId IN coalesce(d.allowedUserIds, []))
-            OR any(roleCode IN $roleCodes WHERE roleCode IN coalesce(d.allowedRoleCodes, []))
-            OR any(teamId IN $teamIds WHERE teamId IN coalesce(d.allowedTeamIds, []))
           )
         WITH e,
              target,
@@ -141,9 +137,6 @@ export class GraphRetrieverService {
            */
           limit: neo4j.int(this.normalizeLimit(options.topK)),
           userId: options.user?.userId ?? null,
-          roleCodes: options.user?.roleCodes ?? [],
-          teamIds: options.user?.teamIds ?? [],
-          isSystemAdmin: options.user?.isSystemAdmin ?? false,
           canSearch:
             options.user?.permissionCodes?.includes('document:module_view') ||
             options.user?.permissionCodes?.includes('document:search') ||

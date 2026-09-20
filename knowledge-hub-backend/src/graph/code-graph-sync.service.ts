@@ -57,6 +57,7 @@ export class CodeGraphSyncService {
         SET r.name = $name,
             r.createdBy = $createdBy,
             r.isPublic = $isPublic,
+            r.reviewStatus = $reviewStatus,
             r.remoteUrl = $remoteUrl,
             r.branchName = $branchName,
             r.commitSha = $commitSha,
@@ -70,6 +71,7 @@ export class CodeGraphSyncService {
           name: repository.name,
           createdBy: repository.createdBy ?? null,
           isPublic: repository.isPublic ?? false,
+          reviewStatus: repository.reviewStatus ?? 'pending',
           remoteUrl: repository.remoteUrl ?? null,
           branchName: repository.branchName ?? null,
           commitSha: repository.commitSha ?? null,
@@ -200,6 +202,7 @@ export class CodeGraphSyncService {
     repositoryId: string,
     isPublic: boolean,
     createdBy?: string | null,
+    reviewStatus?: string | null,
   ) {
     if (!this.neo4j.isEnabled || !(await this.neo4j.ensureConnected())) return;
     await this.neo4j.executeWrite(async (tx) => {
@@ -208,12 +211,14 @@ export class CodeGraphSyncService {
         MATCH (r:CodeRepository {id: $repositoryId})
         SET r.isPublic = $isPublic,
             r.createdBy = $createdBy,
+            r.reviewStatus = $reviewStatus,
             r.updatedAt = datetime()
         `,
         {
           repositoryId,
           isPublic,
           createdBy: createdBy ?? null,
+          reviewStatus: reviewStatus ?? 'pending',
         },
       );
     });

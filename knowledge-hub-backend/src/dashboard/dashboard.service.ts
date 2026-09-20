@@ -40,11 +40,9 @@ export class DashboardService {
       user?.id,
       user?.teamIds ?? [],
     );
-    // 平台管理员查看全量操作；普通用户和匿名请求均只能看到自己的记录。
-    // 匿名请求没有可匹配的 userId，因此不会泄露任何用户操作。
-    const recentOperationUserId = access.isSystemAdmin
-      ? null
-      : access.userId || '__anonymous__';
+    // 近期操作属于用户私有视图：即使用户拥有全局管理员权限，也只能查看
+    // 自己产生的记录。无身份请求使用不可命中的占位值，避免泄露他人操作。
+    const recentOperationUserId = access.userId || '__anonymous__';
     const [summary] = await this.em.query(
       `
       WITH doc_stats AS (
@@ -124,11 +122,19 @@ export class DashboardService {
 
     const recentOperations = await this.em.query(
       `
-      SELECT *
+      SELECT
+        operations.operation_time,
+        COALESCE(account.username, operations.operator_id, '系统用户') AS operator_name,
+        operations.operation_type,
+        operations.operation_content,
+        operations.related_title,
+        operations.related_id,
+        operations.related_content_id,
+        operations.related_citations
       FROM (
         SELECT
           created_at AS operation_time,
-          COALESCE(CAST(create_by AS TEXT), CAST(author_id AS TEXT), '系统用户') AS operator_name,
+          COALESCE(CAST(create_by AS TEXT), CAST(author_id AS TEXT)) AS operator_id,
           '上传文档' AS operation_type,
           CONCAT('上传了文档《', title, '》') AS operation_content,
           title AS related_title,
@@ -137,11 +143,11 @@ export class DashboardService {
           NULL::jsonb AS related_citations
         FROM kh_document
         WHERE deleted = false
-          AND ($1::text IS NULL OR COALESCE(CAST(create_by AS TEXT), CAST(author_id AS TEXT)) = $1)
+          AND COALESCE(CAST(create_by AS TEXT), CAST(author_id AS TEXT)) = $1
         UNION ALL
         SELECT
           updated_at AS operation_time,
-          COALESCE(CAST(update_by AS TEXT), CAST(author_id AS TEXT), '系统用户') AS operator_name,
+          COALESCE(CAST(update_by AS TEXT), CAST(author_id AS TEXT)) AS operator_id,
           CASE
             WHEN is_public = true THEN '设为公共'
             WHEN status = 1 THEN '发布文档'
@@ -159,11 +165,11 @@ export class DashboardService {
         FROM kh_document
         WHERE deleted = false
           AND updated_at > created_at + INTERVAL '1 second'
-          AND ($1::text IS NULL OR COALESCE(CAST(update_by AS TEXT), CAST(author_id AS TEXT)) = $1)
+          AND COALESCE(CAST(update_by AS TEXT), CAST(author_id AS TEXT)) = $1
         UNION ALL
         SELECT
           record.created_at AS operation_time,
-          COALESCE(session.user_id, '系统用户') AS operator_name,
+          CAST(session.user_id AS TEXT) AS operator_id,
           'AI问答' AS operation_type,
           CONCAT('通过AI问答获得了答案：', LEFT(record.question, 80)) AS operation_content,
           NULL AS related_title,
@@ -172,8 +178,9 @@ export class DashboardService {
           record.citations AS related_citations
         FROM kh_qa_record record
         LEFT JOIN kh_chat_session session ON session.id = record.session_id
-        WHERE ($1::text IS NULL OR CAST(session.user_id AS TEXT) = $1)
+        WHERE CAST(session.user_id AS TEXT) = $1
       ) operations
+      LEFT JOIN kh_user account ON CAST(account.id AS TEXT) = operations.operator_id
       ORDER BY operation_time DESC
       LIMIT 8
       `,

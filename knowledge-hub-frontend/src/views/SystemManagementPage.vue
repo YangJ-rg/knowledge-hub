@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue';
+import { computed, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   CirclePlus,
@@ -7,23 +7,18 @@ import {
   DataAnalysis,
   Key,
   Search,
-  UserFilled,
 } from '@element-plus/icons-vue';
 import AppHeader from '../components/AppHeader.vue';
 import McpConfigurationPanel from '../components/McpConfigurationPanel.vue';
-import { getCurrentUserContext } from '../lib/userContext';
 
 defineOptions({ name: 'SystemManagementPage' });
 
 const systemSections = [
-  { key: 'user-roles', label: '用户角色', icon: UserFilled },
-  { key: 'roles', label: '角色权限', icon: Key },
   { key: 'mcp', label: 'MCP 配置', icon: Connection },
   { key: 'agent-audit', label: 'Agent 审计', icon: DataAnalysis },
 ];
 
-const currentUser = getCurrentUserContext();
-const activeTab = ref('user-roles');
+const activeTab = ref('mcp');
 const users = ref([]);
 const roles = ref([]);
 const permissions = ref([]);
@@ -37,7 +32,7 @@ const selectedUserId = ref('');
 const selectedRoleCode = ref('');
 const assignmentRoleCode = ref('');
 const selectedPermissionCodes = ref([]);
-const loading = ref(true);
+const loading = ref(false);
 const rolePermissionsLoading = ref(false);
 const savingPermissions = ref(false);
 const assigningRole = ref(false);
@@ -128,8 +123,8 @@ function displayRoleName(roleCode) {
 }
 
 function canEditRolePermissions(role) {
-  // 默认用户是平台唯一内置基础角色，但其模块权限需要允许平台管理员按项目实际情况调整。
-  return Boolean(role && (!role.isSystem || role.code === 'default_user'));
+  // 默认全权限角色和其他系统角色均由后端策略维护，界面只允许配置自定义角色。
+  return Boolean(role && !role.isSystem);
 }
 
 function queryUserFilters() {
@@ -370,11 +365,8 @@ async function confirmUserRoleAssignment() {
 
 async function revokeRole(role) {
   if (!selectedUser.value) return;
-  if (
-    String(selectedUser.value.id) === String(currentUser.id) &&
-    role.code === 'default_user'
-  ) {
-    ElMessage.warning('为避免失去默认角色，不支持移除系统内置角色');
+  if (role.code === 'default_user') {
+    ElMessage.warning('注册用户的默认全权限角色不能移除');
     return;
   }
   try {
@@ -559,9 +551,6 @@ function clearPermissions() {
   selectedPermissionCodes.value = [];
 }
 
-onMounted(() => {
-  void loadData();
-});
 </script>
 
 <template>
@@ -753,7 +742,7 @@ onMounted(() => {
         </div>
         <div class="dialog-section-title"><strong>已分配角色</strong><span>全局角色将作用于该用户可访问的项目功能</span></div>
         <div v-if="selectedUser.roles?.length" class="system-role-tags dialog-role-tags">
-          <el-tag v-for="role in selectedUser.roles" :key="`${role.code}-${role.scopeType}`" closable :disable-transitions="true" effect="light" @close="revokeRole(role)">
+          <el-tag v-for="role in selectedUser.roles" :key="`${role.code}-${role.scopeType}`" :closable="role.code !== 'default_user'" :disable-transitions="true" effect="light" @close="revokeRole(role)">
             {{ role.name || displayRoleName(role.code) }}<small v-if="role.scopeType !== 'global'"> · {{ role.scopeType }}</small>
           </el-tag>
         </div>

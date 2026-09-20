@@ -62,7 +62,8 @@ export class AuthService {
         });
         await users.save(user);
 
-        // 新用户默认授予只读角色，角色写入失败时整个注册事务回滚，避免产生“能登录但无权限”的半成品账号。
+        // 所有注册用户都保留默认全权限角色；角色写入失败时整个注册事务回滚，
+        // 避免产生“能登录但权限上下文不完整”的半成品账号。
         await this.ensureDefaultUserRole(user.id, manager);
         return this.issueToken(user);
       });
@@ -101,6 +102,17 @@ export class AuthService {
       );
     }
     await manager.query(
+      `UPDATE kh_user_role ur
+       SET expires_at = NULL
+       FROM kh_role r
+       WHERE ur.role_id = r.id
+         AND ur.user_id = $1::varchar
+         AND ur.scope_type = 'global'
+         AND ur.scope_id IS NULL
+         AND r.code = 'default_user'`,
+      [userId],
+    );
+    await manager.query(
       `INSERT INTO kh_user_role(id, user_id, role_id, scope_type)
        SELECT $1::uuid, $2::varchar, $3::uuid, 'global'
        WHERE NOT EXISTS (
@@ -110,9 +122,9 @@ export class AuthService {
          WHERE ur.user_id = $2::varchar
            AND ur.scope_type = 'global'
            AND ur.scope_id IS NULL
-           AND (ur.expires_at IS NULL OR ur.expires_at > NOW())
-           AND r.enabled = true
-       )`,
+           AND r.code = 'default_user'
+       )
+       ON CONFLICT DO NOTHING`,
       [randomUUID(), userId, defaultRole[0].id],
     );
   }

@@ -498,9 +498,8 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
      *
      * 注意：历史 chunk 如果没有 is_public 字段，会被这条规则过滤掉；
      * 重新发布/重建索引后会写入 is_public。
-     */
+    */
     const filters: Record<string, unknown>[] = [{ term: { doc_status: 1 } }];
-    if (options.isSystemAdmin) return filters;
     if (
       options.permissionCodes !== undefined &&
       !options.permissionCodes?.includes('document:module_view') &&
@@ -515,19 +514,7 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
       { term: { visibility: 'public' } },
     ];
     if (options.userId) {
-      should.push(
-        { term: { author_id: options.userId } },
-        { term: { allowed_user_ids: options.userId } },
-      );
-    }
-    if (options.teamIds?.length) {
-      should.push(
-        { terms: { team_id: options.teamIds } },
-        { terms: { allowed_team_ids: options.teamIds } },
-      );
-    }
-    if (options.roleCodes?.length) {
-      should.push({ terms: { allowed_role_codes: options.roleCodes } });
+      should.push({ term: { author_id: options.userId } });
     }
     filters.push({
       bool: {

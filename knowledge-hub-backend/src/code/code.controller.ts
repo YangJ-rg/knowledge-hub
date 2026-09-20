@@ -50,7 +50,7 @@ export class CodeController {
     return this.repositories.list(
       resolveRequestUserId(user, undefined),
       normalizedScope,
-      this.isSystemAdmin(user),
+      false,
     );
   }
 
@@ -186,7 +186,7 @@ export class CodeController {
     const repository = await this.repositories.getReadable(
       id,
       resolveRequestUserId(user, undefined),
-      this.isSystemAdmin(user),
+      false,
     );
     return this.analysisWorker.enqueue(
       repository.id,
@@ -205,7 +205,7 @@ export class CodeController {
     const repository = await this.repositories.getReadable(
       id,
       resolveRequestUserId(user, undefined),
-      this.isSystemAdmin(user),
+      false,
     );
     return this.analysisWorker.latest(repository.id);
   }
@@ -285,7 +285,7 @@ export class CodeController {
       query,
       Number(limit ?? 50),
       resolveRequestUserId(user, undefined),
-      this.isSystemAdmin(user),
+      false,
     );
   }
 
@@ -295,7 +295,7 @@ export class CodeController {
     return this.repositories.glossary(
       id,
       resolveRequestUserId(user, undefined),
-      this.isSystemAdmin(user),
+      false,
     );
   }
 
