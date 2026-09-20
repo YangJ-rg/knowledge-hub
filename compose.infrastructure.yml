@@ -164,6 +164,7 @@ services:
   mineru:
     image: ${KNOWLEDGE_HUB_MINERU_IMAGE:-knowledge-hub-mineru:latest}
     build: ./knowledge-hub-backend/mineru
+    platform: linux/arm64
     container_name: knowledge_hub_mineru
     restart: unless-stopped
     ports:

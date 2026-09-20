@@ -32,13 +32,13 @@ export class RbacController {
   ) {}
 
   @Get('model-config')
-  @RequirePermission(RBAC_PERMISSIONS.CHAT_MODULE_VIEW)
+  @RequirePermission(RBAC_PERMISSIONS.SYSTEM_PERMISSION_MANAGE)
   listModelConfigs() {
     return this.modelConfig.list();
   }
 
   @Put('model-config/:purpose')
-  @RequirePermission(RBAC_PERMISSIONS.CHAT_MODULE_USE)
+  @RequirePermission(RBAC_PERMISSIONS.SYSTEM_PERMISSION_MANAGE)
   saveModelConfig(
     @Param('purpose') purpose: string,
     @Body() body: ModelConfigDto,

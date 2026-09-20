@@ -8,11 +8,11 @@ import { GraphRetrieverService } from '../retrieval/graph-retriever.service';
 import { MemoryService } from '../memory/memory.service';
 import { AuthorizationService } from '../rbac/authorization.service';
 import { McpConfig } from '../config/mcp.config';
-import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { McpAuditLogEntity } from './entities/mcp-audit-log.entity';
 import { createHash, randomUUID } from 'node:crypto';
+import { AuthService } from '../auth/auth.service';
 
 @Injectable()
 export class McpServerService {
@@ -23,16 +23,10 @@ export class McpServerService {
     private readonly graph: GraphRetrieverService,
     private readonly memory: MemoryService,
     private readonly authorization: AuthorizationService,
-    configService: ConfigService,
+    private readonly auth: AuthService,
     @InjectRepository(McpAuditLogEntity)
     private readonly audit: Repository<McpAuditLogEntity>,
-  ) {
-    this.trustedUserHeaderEnabled = Boolean(
-      configService.get<boolean>('mcp.trustedUserHeaderEnabled'),
-    );
-  }
-
-  private readonly trustedUserHeaderEnabled: boolean;
+  ) {}
 
   async handle(
     request: Request,
@@ -41,7 +35,7 @@ export class McpServerService {
     config: McpConfig,
   ) {
     this.assertOrigin(request);
-    const userId = this.resolveUserId(request);
+    const userId = await this.resolveUserId(request, config);
     const user = userId
       ? await this.authorization.resolveRetrievalContext(userId)
       : undefined;
@@ -162,10 +156,14 @@ export class McpServerService {
     await transport.handleRequest(request, response, body);
   }
 
-  private resolveUserId(request: Request) {
-    return this.trustedUserHeaderEnabled
-      ? request.header('x-user-id')?.trim() || undefined
-      : undefined;
+  private async resolveUserId(request: Request, config: McpConfig) {
+    const bearer = request
+      .header('authorization')
+      ?.replace(/^Bearer\s+/i, '')
+      .trim();
+    if (!bearer || bearer === config.serverApiKey) return undefined;
+    const user = await this.auth.authenticateAccessToken(bearer);
+    return user.id;
   }
 
   private async writeAudit(input: {

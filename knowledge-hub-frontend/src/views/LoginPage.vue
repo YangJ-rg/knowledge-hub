@@ -10,7 +10,7 @@ const displayName = ref('');
 const email = ref('');
 const password = ref('');
 const confirmPassword = ref('');
-const remember = ref(false);
+const remember = ref(true);
 const agreed = ref(false);
 const passwordVisible = ref(false);
 const confirmPasswordVisible = ref(false);
@@ -44,6 +44,7 @@ async function handleLogin() {
     const result = await requestAuth('/api/auth/login', {
       username: account.value.trim(),
       password: password.value,
+      remember: remember.value,
     });
     saveAuthSession({ ...result, loggedInAt: new Date().toISOString() }, remember.value);
     ElMessage.success('登录成功');
@@ -213,7 +214,7 @@ onUnmounted(() => window.removeEventListener('hashchange', syncMode));
             <div v-if="!isRegister" class="login-options">
               <label class="remember-option">
                 <input v-model="remember" type="checkbox" />
-                <span>记住账号</span>
+                <span>30 天内自动登录</span>
               </label>
               <button type="button" class="login-link" @click="showComingSoon('密码找回功能即将开放')">忘记密码?</button>
             </div>

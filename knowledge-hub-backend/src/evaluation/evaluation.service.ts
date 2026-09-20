@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -25,6 +26,7 @@ type ImportPreview = {
   errors: ImportIssue[];
   warnings: ImportIssue[];
 };
+type EvaluationAccess = { userId: string; isSystemAdmin: boolean };
 
 @Injectable()
 export class EvaluationService {
@@ -33,7 +35,10 @@ export class EvaluationService {
     private readonly jobs: EvaluationJobService,
   ) {}
 
-  async listExperiments(query: QueryEvaluationExperimentDto) {
+  async listExperiments(
+    query: QueryEvaluationExperimentDto,
+    access: EvaluationAccess,
+  ) {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
     const qb = this.em
@@ -42,6 +47,11 @@ export class EvaluationService {
       .orderBy('experiment.updatedAt', 'DESC')
       .skip((page - 1) * pageSize)
       .take(pageSize);
+    if (!access.isSystemAdmin) {
+      qb.andWhere('experiment.createdBy = :userId', {
+        userId: access.userId,
+      });
+    }
     if (query.status) qb.andWhere('experiment.status = :status', query);
     if (query.keyword?.trim()) {
       qb.andWhere(
@@ -82,7 +92,10 @@ export class EvaluationService {
     };
   }
 
-  async createExperiment(dto: CreateEvaluationExperimentDto) {
+  async createExperiment(
+    dto: CreateEvaluationExperimentDto,
+    access: EvaluationAccess,
+  ) {
     const id = randomUUID();
     const name = dto.name.trim();
     if (!name) throw new BadRequestException('实验名称不能为空');
@@ -96,13 +109,13 @@ export class EvaluationService {
       syncStatus: 'not_synced',
       defaultMode: dto.defaultMode ?? 'auto',
       defaultTopK: dto.defaultTopK ?? 5,
-      createdBy: dto.createdBy?.trim() || null,
+      createdBy: access.userId,
     });
     return this.em.save(experiment);
   }
 
-  async getExperiment(id: string) {
-    const experiment = await this.findExperiment(id);
+  async getExperiment(id: string, access: EvaluationAccess) {
+    const experiment = await this.findExperiment(id, access);
     const [caseCount, enabledCaseCount, latestRun, latestSync] =
       await Promise.all([
         this.em.count(EvaluationCaseEntity, { where: { experimentId: id } }),
@@ -121,8 +134,12 @@ export class EvaluationService {
     return { experiment, caseCount, enabledCaseCount, latestRun, latestSync };
   }
 
-  async updateExperiment(id: string, dto: UpdateEvaluationExperimentDto) {
-    const experiment = await this.findExperiment(id);
+  async updateExperiment(
+    id: string,
+    dto: UpdateEvaluationExperimentDto,
+    access: EvaluationAccess,
+  ) {
+    const experiment = await this.findExperiment(id, access);
     if (dto.name !== undefined) {
       const name = dto.name.trim();
       if (!name) throw new BadRequestException('实验名称不能为空');
@@ -136,8 +153,8 @@ export class EvaluationService {
     return this.em.save(experiment);
   }
 
-  async archiveExperiment(id: string) {
-    const experiment = await this.findExperiment(id);
+  async archiveExperiment(id: string, access: EvaluationAccess) {
+    const experiment = await this.findExperiment(id, access);
     experiment.status = 'archived';
     return this.em.save(experiment);
   }
@@ -146,8 +163,8 @@ export class EvaluationService {
    * 永久删除评估实验及其本地关联数据。
    * 运行或同步中的实验必须等待任务结束，避免后台任务继续写入已删除的数据。
    */
-  async deleteExperiment(id: string) {
-    const experiment = await this.findExperiment(id);
+  async deleteExperiment(id: string, access: EvaluationAccess) {
+    const experiment = await this.findExperiment(id, access);
     const [activeRunCount, activeSyncCount] = await Promise.all([
       this.em.count(EvaluationRunEntity, {
         where: [
@@ -184,18 +201,20 @@ export class EvaluationService {
     return { id, name: experiment.name, deleted: true };
   }
 
-  async cloneExperiment(id: string, createdBy?: string) {
-    const source = await this.findExperiment(id);
+  async cloneExperiment(id: string, access: EvaluationAccess) {
+    const source = await this.findExperiment(id, access);
     const sourceCases = await this.em.find(EvaluationCaseEntity, {
       where: { experimentId: id },
     });
-    const clone = await this.createExperiment({
-      name: `${source.name}（副本）`,
-      description: source.description ?? undefined,
-      defaultMode: source.defaultMode as any,
-      defaultTopK: source.defaultTopK,
-      createdBy,
-    });
+    const clone = await this.createExperiment(
+      {
+        name: `${source.name}（副本）`,
+        description: source.description ?? undefined,
+        defaultMode: source.defaultMode as any,
+        defaultTopK: source.defaultTopK,
+      },
+      access,
+    );
     for (const sourceCase of sourceCases) {
       const item = this.em.create(EvaluationCaseEntity, {
         id: randomUUID(),
@@ -209,19 +228,23 @@ export class EvaluationService {
       });
       await this.em.save(item);
     }
-    return this.getExperiment(clone.id);
+    return this.getExperiment(clone.id, access);
   }
 
-  async listCases(experimentId: string) {
-    await this.findExperiment(experimentId);
+  async listCases(experimentId: string, access: EvaluationAccess) {
+    await this.findExperiment(experimentId, access);
     return this.em.find(EvaluationCaseEntity, {
       where: { experimentId },
       order: { updatedAt: 'DESC' },
     });
   }
 
-  async createCase(experimentId: string, dto: UpsertEvaluationCaseDto) {
-    const experiment = await this.ensureMutableExperiment(experimentId);
+  async createCase(
+    experimentId: string,
+    dto: UpsertEvaluationCaseDto,
+    access: EvaluationAccess,
+  ) {
+    const experiment = await this.ensureMutableExperiment(experimentId, access);
     const existing = await this.em.findOne(EvaluationCaseEntity, {
       where: { experimentId, caseKey: dto.caseKey.trim() },
       withDeleted: true,
@@ -242,8 +265,9 @@ export class EvaluationService {
     experimentId: string,
     caseId: string,
     dto: UpsertEvaluationCaseDto,
+    access: EvaluationAccess,
   ) {
-    const experiment = await this.ensureMutableExperiment(experimentId);
+    const experiment = await this.ensureMutableExperiment(experimentId, access);
     const item = await this.findCase(experimentId, caseId);
     const duplicate = await this.em.findOne(EvaluationCaseEntity, {
       where: { experimentId, caseKey: dto.caseKey.trim() },
@@ -257,16 +281,25 @@ export class EvaluationService {
     return item;
   }
 
-  async removeCase(experimentId: string, caseId: string) {
-    const experiment = await this.ensureMutableExperiment(experimentId);
+  async removeCase(
+    experimentId: string,
+    caseId: string,
+    access: EvaluationAccess,
+  ) {
+    const experiment = await this.ensureMutableExperiment(experimentId, access);
     const item = await this.findCase(experimentId, caseId);
     await this.em.softRemove(item);
     await this.markCasesChanged(experiment);
     return { id: item.id, removed: true };
   }
 
-  async importExcel(experimentId: string, buffer: Buffer, dryRun: boolean) {
-    const experiment = await this.ensureMutableExperiment(experimentId);
+  async importExcel(
+    experimentId: string,
+    buffer: Buffer,
+    dryRun: boolean,
+    access: EvaluationAccess,
+  ) {
+    const experiment = await this.ensureMutableExperiment(experimentId, access);
     const preview = await this.parseExcel(buffer, experiment);
     if (dryRun || preview.errors.length) {
       return {
@@ -361,8 +394,8 @@ export class EvaluationService {
     return Buffer.from(await workbook.xlsx.writeBuffer());
   }
 
-  async requestDatasetSync(experimentId: string) {
-    const experiment = await this.ensureMutableExperiment(experimentId);
+  async requestDatasetSync(experimentId: string, access: EvaluationAccess) {
+    const experiment = await this.ensureMutableExperiment(experimentId, access);
     const enabledCount = await this.em.count(EvaluationCaseEntity, {
       where: { experimentId, enabled: true },
     });
@@ -385,8 +418,8 @@ export class EvaluationService {
     return sync;
   }
 
-  async listSyncs(experimentId: string) {
-    await this.findExperiment(experimentId);
+  async listSyncs(experimentId: string, access: EvaluationAccess) {
+    await this.findExperiment(experimentId, access);
     return this.em.find(EvaluationDatasetSyncEntity, {
       where: { experimentId },
       order: { createdAt: 'DESC' },
@@ -394,8 +427,12 @@ export class EvaluationService {
     });
   }
 
-  async requestRun(experimentId: string, dto: CreateEvaluationRunDto) {
-    const experiment = await this.ensureMutableExperiment(experimentId);
+  async requestRun(
+    experimentId: string,
+    dto: CreateEvaluationRunDto,
+    access: EvaluationAccess,
+  ) {
+    const experiment = await this.ensureMutableExperiment(experimentId, access);
     if (
       experiment.syncStatus !== 'synced' ||
       experiment.syncedRevision !== experiment.revision
@@ -437,8 +474,8 @@ export class EvaluationService {
     return run;
   }
 
-  async listRuns(experimentId: string) {
-    await this.findExperiment(experimentId);
+  async listRuns(experimentId: string, access: EvaluationAccess) {
+    await this.findExperiment(experimentId, access);
     return this.em.find(EvaluationRunEntity, {
       where: { experimentId },
       order: { createdAt: 'DESC' },
@@ -446,9 +483,10 @@ export class EvaluationService {
     });
   }
 
-  async getRun(runId: string) {
+  async getRun(runId: string, access: EvaluationAccess) {
     const run = await this.em.findOneBy(EvaluationRunEntity, { id: runId });
     if (!run) throw new NotFoundException('评估运行不存在');
+    await this.findExperiment(run.experimentId, access);
     const items = await this.em.find(EvaluationRunItemEntity, {
       where: { runId },
       order: { createdAt: 'ASC' },
@@ -456,16 +494,19 @@ export class EvaluationService {
     return { run, items };
   }
 
-  private async findExperiment(id: string) {
+  private async findExperiment(id: string, access: EvaluationAccess) {
     const experiment = await this.em.findOneBy(EvaluationExperimentEntity, {
       id,
     });
     if (!experiment) throw new NotFoundException('评估实验不存在');
+    if (!access.isSystemAdmin && experiment.createdBy !== access.userId) {
+      throw new ForbiddenException('无权访问该评估实验');
+    }
     return experiment;
   }
 
-  private async ensureMutableExperiment(id: string) {
-    const experiment = await this.findExperiment(id);
+  private async ensureMutableExperiment(id: string, access: EvaluationAccess) {
+    const experiment = await this.findExperiment(id, access);
     if (experiment.status === 'archived')
       throw new BadRequestException('已归档的实验不可编辑或执行');
     return experiment;

@@ -187,11 +187,7 @@ export class ChatService {
     userId?: string;
   }) {
     if (options.sessionId) {
-      const session = await this.getSession(options.sessionId);
-      if (session.userId && session.userId !== options.userId) {
-        throw new ForbiddenException('Chat session does not belong to user');
-      }
-      return session;
+      return this.getSession(options.sessionId, options.userId);
     }
 
     return this.createSession({ title: options.title, userId: options.userId });
@@ -201,8 +197,12 @@ export class ChatService {
    * 在问答流开始前保存用户问题。回答生成可能持续较长时间，不能把用户
    * 消息和助手消息绑在同一个“回答完成”时机，否则刷新/断网时整轮对话都会丢失。
    */
-  async getPendingQuestion(sessionId: string, messageId: string) {
-    await this.getSession(sessionId);
+  async getPendingQuestion(
+    sessionId: string,
+    messageId: string,
+    userId?: string,
+  ) {
+    await this.getSession(sessionId, userId);
     const message = await this.em.findOne(ChatMessageEntity, {
       where: {
         id: messageId,
@@ -631,7 +631,7 @@ export class ChatService {
 
   private async assertSessionOwnership(id: string, userId?: string) {
     const session = await this.getSession(id);
-    if (session.userId && session.userId !== userId) {
+    if (!userId || session.userId !== userId) {
       throw new ForbiddenException('Chat session does not belong to user');
     }
     return session;

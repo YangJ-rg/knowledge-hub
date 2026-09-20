@@ -13,6 +13,7 @@ describe('McpClientService', () => {
       maxConcurrency: 1,
       allowedTools: ['lookup'],
       blockedTools: [],
+      createdBy: 'u1',
     };
     const configs = { findEntity: jest.fn().mockResolvedValue(row) };
     const config = {
@@ -51,7 +52,7 @@ describe('McpClientService', () => {
       content: [{ type: 'text', text: '业务查询失败' }],
     });
     await expect(
-      service.callTool('service-1', 'lookup', { userId: 'u1' }),
+      service.callTool('service-1', 'lookup', {}, { userId: 'u1' }),
     ).rejects.toThrow('业务查询失败');
     expect(audit.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -67,7 +68,7 @@ describe('McpClientService', () => {
       content: [{ type: 'text', text: '' }],
     });
     await expect(
-      service.callTool('service-1', 'lookup', { userId: 'u1' }),
+      service.callTool('service-1', 'lookup', {}, { userId: 'u1' }),
     ).rejects.toThrow('外部 MCP 工具执行失败，未返回错误详情');
   });
 

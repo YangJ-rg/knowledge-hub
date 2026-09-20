@@ -29,7 +29,10 @@ export class McpAgentService {
     query = '',
   ): Promise<McpAgentToolDefinition[]> {
     if (!this.config.agentEnabled || !this.canUse(user)) return [];
-    const services = await this.configs.listAgentEligible();
+    const services = await this.configs.listAgentEligible(
+      user?.userId ?? undefined,
+      Boolean(user?.isSystemAdmin),
+    );
     const all = await Promise.all(
       services.map(async (service) => {
         try {
@@ -115,6 +118,7 @@ export class McpAgentService {
     this.assertArguments(args, tool.inputSchema);
     const result = await this.client.callTool(tool.serviceId, tool.name, args, {
       userId: user?.userId,
+      isSystemAdmin: Boolean(user?.isSystemAdmin),
       timeoutMs: tool.timeoutMs,
     });
     const safe = this.security.sanitizeUntrustedToolOutput(result, {

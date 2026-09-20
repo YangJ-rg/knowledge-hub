@@ -10,7 +10,8 @@ import { randomUUID } from 'crypto';
 import { InjectEntityManager } from '@nestjs/typeorm';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
-import { EntityManager, SelectQueryBuilder } from 'typeorm';
+import { EntityManager, In, SelectQueryBuilder } from 'typeorm';
+import { AuthUserEntity } from '../auth/entities/auth-user.entity';
 import { nextSnowflakeId } from '../common/snowflake-id';
 import { CreateDocumentDto } from './dto/create-document.dto';
 import { CreateUploadTaskDto } from './dto/create-upload-task.dto';
@@ -569,11 +570,34 @@ export class DocumentService {
 
   /** 审核工作台：返回未删除文档及审核留痕。 */
   async listReviewDocuments() {
-    return this.em.find(DocumentEntity, {
+    const documents = await this.em.find(DocumentEntity, {
       where: { deleted: false },
       order: { updatedAt: 'DESC' },
       take: 200,
     });
+    const submitterIds = [
+      ...new Set(
+        documents
+          .map((document) => document.createBy ?? document.authorId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ];
+    if (!submitterIds.length) {
+      return documents.map((document) => ({
+        ...document,
+        submitterUsername: null,
+      }));
+    }
+    const users = await this.em.find(AuthUserEntity, {
+      select: { id: true, username: true },
+      where: { id: In(submitterIds) },
+    });
+    const usernameById = new Map(users.map((user) => [user.id, user.username]));
+    return documents.map((document) => ({
+      ...document,
+      submitterUsername:
+        usernameById.get(document.createBy ?? document.authorId ?? '') ?? null,
+    }));
   }
 
   /** 审核文档；通过只更新审核状态，正式发布仍由提交人手动触发。 */
@@ -1109,6 +1133,20 @@ export class DocumentService {
       'doc.author_id = :rbacUserId',
     );
     params.rbacUserId = context.userId;
+
+    if (context.isSystemAdmin) return;
+    predicates.push(`doc.allowed_user_ids ? :rbacUserId`);
+    if (context.teamIds.length) {
+      predicates.push(
+        'doc.team_id IN (:...rbacTeamIds)',
+        `doc.allowed_team_ids ?| ARRAY[:...rbacTeamIds]`,
+      );
+      params.rbacTeamIds = context.teamIds;
+    }
+    if (context.roleCodes.length) {
+      predicates.push(`doc.allowed_role_codes ?| ARRAY[:...rbacRoleCodes]`);
+      params.rbacRoleCodes = context.roleCodes;
+    }
 
     qb.andWhere(`(${predicates.join(' OR ')})`, params);
   }

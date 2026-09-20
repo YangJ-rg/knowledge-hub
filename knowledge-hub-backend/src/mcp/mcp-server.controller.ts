@@ -33,11 +33,17 @@ export class McpServerController {
       return;
     }
     if (this.config.serverApiKey) {
-      const key =
-        request.header('x-api-key') ||
-        request.header('authorization')?.replace(/^Bearer\s+/i, '');
-      if (!key || key !== this.config.serverApiKey)
+      const apiKey = request.header('x-api-key');
+      const bearer = request
+        .header('authorization')
+        ?.replace(/^Bearer\s+/i, '');
+      if (
+        apiKey !== this.config.serverApiKey &&
+        bearer !== this.config.serverApiKey &&
+        !bearer
+      ) {
         throw new UnauthorizedException('MCP API Key 无效');
+      }
     }
     try {
       await this.server.handle(request, response, request.body, this.config);

@@ -1,12 +1,13 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { IsNull, Repository } from 'typeorm';
 import { CreateMcpServiceDto } from './dto/create-mcp-service.dto';
 import { UpdateMcpServiceDto } from './dto/update-mcp-service.dto';
 import { McpServiceEntity } from './entities/mcp-service.entity';
@@ -28,14 +29,16 @@ export class McpServiceConfigService {
     this.allowStdio = Boolean(config.get<boolean>('mcp.allowStdio'));
   }
 
-  async list() {
-    const rows = await this.repository.find({ order: { updatedAt: 'DESC' } });
+  async list(userId?: string, isSystemAdmin = false) {
+    const rows = await this.repository.find({
+      where: isSystemAdmin ? {} : { createdBy: userId || '__missing_user__' },
+      order: { updatedAt: 'DESC' },
+    });
     return rows.map((row) => this.redact(row));
   }
 
-  async get(id: string) {
-    const row = await this.repository.findOne({ where: { id } });
-    if (!row) throw new NotFoundException('MCP 服务不存在');
+  async get(id: string, userId?: string, isSystemAdmin = false) {
+    const row = await this.assertAccessible(id, userId, isSystemAdmin);
     return this.redact(row);
   }
 
@@ -45,11 +48,16 @@ export class McpServiceConfigService {
     return row;
   }
 
-  async listAgentEligible() {
+  async listAgentEligible(userId?: string, isSystemAdmin = false) {
     return this.repository.find({
       // AI 问答工具池必须由服务级开关显式授权；仅“已连接/可信”不足以
       // 暴露外部能力给模型，保持与既有 MCP 风险治理相同的 fail-closed 语义。
-      where: { enabled: true, trusted: true, agentEnabled: true },
+      where: {
+        enabled: true,
+        trusted: true,
+        agentEnabled: true,
+        ...(isSystemAdmin ? {} : { createdBy: userId || '__missing_user__' }),
+      },
       order: { updatedAt: 'DESC' },
     });
   }
@@ -58,7 +66,10 @@ export class McpServiceConfigService {
     await this.validateTransport(dto);
     this.validateAgentPolicy(dto);
     const existing = await this.repository.findOne({
-      where: { slug: dto.slug },
+      where: {
+        slug: dto.slug,
+        createdBy: createdBy ? createdBy : IsNull(),
+      },
     });
     if (existing) throw new BadRequestException('MCP 服务 slug 已存在');
     const row = this.repository.create({
@@ -98,6 +109,14 @@ export class McpServiceConfigService {
       createdBy: createdBy ?? null,
     });
     return this.redact(await this.repository.save(row));
+  }
+
+  async assertAccessible(id: string, userId?: string, isSystemAdmin = false) {
+    const row = await this.findEntity(id);
+    if (!isSystemAdmin && (!userId || row.createdBy !== userId)) {
+      throw new ForbiddenException('无权访问该 MCP 服务');
+    }
+    return row;
   }
 
   async update(id: string, dto: UpdateMcpServiceDto) {

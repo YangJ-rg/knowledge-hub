@@ -14,6 +14,7 @@
     "start:prod": "node dist/src/main.js",
     "mq:replay-failed": "node --env-file-if-exists=../.env scripts/replay-failed-queue.js",
     "mq:retry-outbox-failed": "node --env-file-if-exists=../.env scripts/retry-outbox-failed.js",
+    "kg:rebuild": "node --env-file-if-exists=../.env scripts/rebuild-knowledge-graph.js",
     "ingestion:probe": "node --env-file-if-exists=../.env scripts/probe-ingestion-pipeline.js",
     "retrieval:probe": "node --env-file-if-exists=../.env scripts/probe-retrieval.js",
     "short-memory:probe": "node --env-file-if-exists=../.env -r ts-node/register scripts/short-term-memory-probe.ts",

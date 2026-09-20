@@ -249,8 +249,9 @@ export class GraphSyncService {
       return;
     }
 
-    const buildFingerprint =
-      this.documentBuildService.buildFingerprint(sourceDoc);
+    const buildFingerprint = this.kgBuildFingerprint(
+      this.documentBuildService.buildFingerprint(sourceDoc),
+    );
     const successfulKgBuild =
       await this.buildStatusService.findSuccessfulFingerprint(
         documentId,
@@ -325,7 +326,7 @@ export class GraphSyncService {
       pipelineRunId,
       buildId,
       contentVersion,
-      buildFingerprint: artifact.buildFingerprint,
+      buildFingerprint,
     });
 
     try {
@@ -370,7 +371,7 @@ export class GraphSyncService {
             publishTime: this.toIsoDate(doc.publishTime),
             contentVersion,
             buildId,
-            buildFingerprint: artifact.buildFingerprint,
+            buildFingerprint,
             parserProvider: doc.parseProvider ?? 'builtin',
           },
         );
@@ -538,7 +539,7 @@ export class GraphSyncService {
               allowedTeamIds: chunk.allowedTeamIds ?? [],
               permissionVersion: chunk.permissionVersion ?? null,
               buildId: chunk.buildId ?? null,
-              buildFingerprint: chunk.buildFingerprint ?? null,
+              buildFingerprint,
               sourceStartOffset: chunk.sourceStartOffset,
               sourceEndOffset: chunk.sourceEndOffset,
               parserProvider: chunk.parserProvider ?? 'builtin',
@@ -1023,6 +1024,23 @@ export class GraphSyncService {
 
   private canonicalEntityKey(entityType: string, name: string) {
     return `${entityType}:${name.toLowerCase()}`;
+  }
+
+  /**
+   * KG 的缓存必须同时依赖文档内容和抽取策略。否则从规则抽取切换到
+   * LLM 抽取时，会被旧的成功构建错误跳过，留下只有文档节点的图谱。
+   */
+  private kgBuildFingerprint(documentFingerprint: string) {
+    return this.hash(
+      JSON.stringify({
+        documentFingerprint,
+        extractionVersion: 2,
+        llmExtractionEnabled: this.kgConfig.llm.extractionEnabled,
+        llmModel: this.kgConfig.llm.extractionEnabled
+          ? this.kgConfig.llm.model
+          : null,
+      }),
+    );
   }
 
   private normalizeParseBlocks(parseBlocks?: unknown[] | null): ParsedBlock[] {

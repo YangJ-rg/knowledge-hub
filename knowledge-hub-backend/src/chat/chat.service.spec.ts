@@ -42,10 +42,17 @@ describe('ChatService evaluation feedback', () => {
 
   it('persists negative feedback, queues review and scores its trace', async () => {
     const { service, em, langfuse, record } = createService();
-    const result = await service.submitQaFeedback('qa-1', {
-      rating: -1,
-      comment: '第二段没有证据支持',
-    });
+    em.findOne
+      .mockResolvedValueOnce(record)
+      .mockResolvedValueOnce({ id: 'session-1', userId: 'user-1' });
+    const result = await service.submitQaFeedback(
+      'qa-1',
+      {
+        rating: -1,
+        comment: '第二段没有证据支持',
+      },
+      'user-1',
+    );
 
     expect(record).toEqual(
       expect.objectContaining({
@@ -67,8 +74,15 @@ describe('ChatService evaluation feedback', () => {
       feedbackComment: '回答有帮助',
       feedbackCreatedAt: new Date(),
     });
+    em.findOne
+      .mockResolvedValueOnce(record)
+      .mockResolvedValueOnce({ id: 'session-1', userId: 'user-1' });
 
-    const result = await service.submitQaFeedback('qa-1', { rating: 0 });
+    const result = await service.submitQaFeedback(
+      'qa-1',
+      { rating: 0 },
+      'user-1',
+    );
 
     expect(record).toEqual(
       expect.objectContaining({
@@ -181,7 +195,7 @@ describe('ChatService evaluation feedback', () => {
 
     await expect(
       service.ensureSession({ sessionId: 'session-1', userId: 'user-b' }),
-    ).rejects.toBeInstanceOf(ForbiddenException);
+    ).rejects.toThrow('Chat session session-1 not found');
   });
 
   it('assigns stable message sequences and schedules context compaction', async () => {

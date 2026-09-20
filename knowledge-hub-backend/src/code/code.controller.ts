@@ -55,7 +55,7 @@ export class CodeController {
   }
 
   @Post('default')
-  @RequirePermission(RBAC_PERMISSIONS.CODE_MANAGE)
+  @RequirePermission(RBAC_PERMISSIONS.SYSTEM_PERMISSION_MANAGE)
   ensureDefault() {
     return this.repositories.ensureDefaultRepository();
   }
@@ -162,14 +162,14 @@ export class CodeController {
 
   /** 审核工作台：查询代码库审核队列。 */
   @Get('review-workbench')
-  @RequirePermission(RBAC_PERMISSIONS.CODE_MANAGE)
+  @RequirePermission(RBAC_PERMISSIONS.SYSTEM_PERMISSION_MANAGE)
   reviewWorkbench() {
     return this.repositories.listReviewRepositories();
   }
 
   /** 返回 Worker 运行参数和队列概况，便于部署健康检查和排障。 */
   @Get('analysis/worker-status')
-  @RequirePermission(RBAC_PERMISSIONS.CODE_MANAGE)
+  @RequirePermission(RBAC_PERMISSIONS.SYSTEM_PERMISSION_MANAGE)
   workerStatus() {
     return this.analysisWorker.getStatus();
   }
@@ -212,7 +212,7 @@ export class CodeController {
 
   /** 审核代码库并记录审核人及意见。 */
   @Patch(':id/review')
-  @RequirePermission(RBAC_PERMISSIONS.CODE_MANAGE)
+  @RequirePermission(RBAC_PERMISSIONS.SYSTEM_PERMISSION_MANAGE)
   review(
     @Param('id') id: string,
     @Body() body: { status?: 'approved' | 'rejected'; comment?: string },
@@ -300,9 +300,6 @@ export class CodeController {
   }
 
   private isSystemAdmin(user?: AuthenticatedUser) {
-    return Boolean(
-      user?.isSystemAdmin ||
-      user?.roleCodes?.some((code) => code === 'system_admin'),
-    );
+    return Boolean(user?.isSystemAdmin);
   }
 }

@@ -54,7 +54,10 @@ export class GraphController {
     RBAC_PERMISSIONS.GRAPH_NODE_MANAGE,
     RBAC_PERMISSIONS.GRAPH_MANAGE,
   )
-  deleteNode(@Body() dto: DeleteGraphNodeDto) {
-    return this.graphViewService.deleteNode(dto);
+  deleteNode(
+    @Body() dto: DeleteGraphNodeDto,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return this.graphViewService.deleteNode(dto, user);
   }
 }

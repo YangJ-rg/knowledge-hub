@@ -16,6 +16,7 @@ import { MemoryModule } from '../memory/memory.module';
 import { McpEndpointPolicyService } from './mcp-endpoint-policy.service';
 import { McpPendingCallEntity } from './entities/mcp-pending-call.entity';
 import { McpPendingCallService } from './mcp-pending-call.service';
+import { AuthModule } from '../auth/auth.module';
 
 @Global()
 @Module({
@@ -28,6 +29,7 @@ import { McpPendingCallService } from './mcp-pending-call.service';
     ]),
     RetrievalModule,
     MemoryModule,
+    AuthModule,
   ],
   controllers: [McpController, McpServerController],
   providers: [

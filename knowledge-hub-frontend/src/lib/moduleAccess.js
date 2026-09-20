@@ -24,12 +24,9 @@ export function moduleRequiresPermission(moduleKey) {
 
 export function canAccessModule(moduleKey, access) {
   if (PUBLIC_MODULES.has(moduleKey)) return true;
-  if (!moduleRequiresPermission(moduleKey)) return false;
-  if (access?.isSystemAdmin) return true;
-  const permissionCodes = Array.isArray(access?.permissionCodes)
-    ? access.permissionCodes
-    : [];
-  return MODULE_PERMISSIONS[moduleKey].some((code) => permissionCodes.includes(code));
+  // 一级菜单是产品导航，不是资源授权边界。所有已登录用户均可看到并进入
+  // 已配置功能；具体数据仍由后端按所有者、公开状态和 ACL 过滤。
+  return moduleRequiresPermission(moduleKey) && Boolean(access);
 }
 
 export async function fetchCurrentAccess() {

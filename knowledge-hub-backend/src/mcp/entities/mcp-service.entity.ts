@@ -9,7 +9,7 @@ import {
 import type { McpTransport } from '../../config/mcp.config';
 
 @Entity('kh_mcp_service')
-@Index('uq_kh_mcp_service_slug', ['slug'], { unique: true })
+@Index('uq_kh_mcp_service_owner_slug', ['createdBy', 'slug'], { unique: true })
 export class McpServiceEntity {
   @PrimaryGeneratedColumn('uuid')
   id: string;

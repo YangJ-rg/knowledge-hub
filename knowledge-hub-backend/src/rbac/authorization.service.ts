@@ -107,19 +107,15 @@ export class AuthorizationService {
           `,
           [normalizedUserId],
         );
-        const permissions = await this.em.query(
-          `SELECT code FROM kh_permission WHERE enabled = true ORDER BY code`,
-        );
         context.roleCodes = [
           ...new Set(rows.map((row) => row.role_code).filter(Boolean)),
         ] as string[];
         context.roleIds = [
           ...new Set(rows.map((row) => row.role_id).filter(Boolean)),
         ] as string[];
-        // 权限从启用的权限字典动态生成，后续新增权限无需再逐角色补授权。
-        context.permissionCodes = permissions
-          .map((permission) => permission.code)
-          .filter(Boolean) as string[];
+        context.permissionCodes = [
+          ...new Set(rows.map((row) => row.permission_code).filter(Boolean)),
+        ] as string[];
         context.roleGrants = rows
           .filter((row) => row.role_id && row.role_code)
           .map((row) => ({
@@ -131,10 +127,11 @@ export class AuthorizationService {
             expiresAt: row.expires_at?.toISOString?.() ?? null,
             permissionCode: row.permission_code ?? null,
           }));
-        // 注册用户拥有全部功能权限；isSystemAdmin 仅供功能鉴权与管理动作使用。
-        // 检索/只读数据链路必须通过 resolveRetrievalContext 或资源可见性规则，
-        // 不能因此标记绕过“本人或公共”数据范围。
-        context.isSystemAdmin = true;
+        context.isSystemAdmin = rows.some(
+          (row) =>
+            row.role_code === 'platform_admin' &&
+            (row.scope_type ?? 'global') === 'global',
+        );
       } catch (error) {
         // RBAC 数据源不可用时保持空权限，由调用方统一 Fail-Closed。
         this.logger.warn(
@@ -195,9 +192,7 @@ export class AuthorizationService {
       ...context,
       roleCodes: effectiveRoleCodes,
       permissionCodes: effectivePermissionCodes,
-      // 功能权限与数据范围分离：即使有系统管理功能，
-      // ES / Neo4j / RAG 检索也只能读取本人上传和公共资源。
-      isSystemAdmin: false,
+      isSystemAdmin: context.isSystemAdmin,
       allowedRoleCodes: effectiveRoleCodes,
       allowedTeamIds: context.teamIds,
     };
@@ -220,18 +215,8 @@ export class AuthorizationService {
     // 权限字典已切换为模块级权限；旧控制器权限码统一映射到所属模块，保证接口平滑过渡。
     const modulePermission: Record<string, string> = {
       'document:read': 'document:module_view',
-      'document:search': 'document:module_view',
-      'document:create': 'document:module_view',
-      'document:update': 'document:module_view',
-      'document:delete': 'document:module_view',
-      'document:publish': 'document:module_view',
-      'document:unpublish': 'document:module_view',
-      'document:manage_acl': 'document:module_view',
-      'document:read_all': 'document:module_view',
-      'index:rebuild': 'document:module_view',
-      'pipeline:retry': 'document:module_view',
-      'graph:read': 'graph:global_view',
-      'graph:manage': 'graph:node_manage',
+      'document:search': 'search:module_view',
+      'graph:read': 'graph:node_view',
       'chat:read': 'chat:module_view',
       'chat:write': 'chat:module_use',
       'memory:read': 'memory:module_view',
@@ -243,8 +228,6 @@ export class AuthorizationService {
       'evaluation:review': 'evaluation:module_view',
       'code:read': 'document:module_view',
       'code:manage': 'document:module_view',
-      'system:role_manage': 'system:permission_manage',
-      'system:user_role_manage': 'system:permission_manage',
     };
     const mapped = modulePermission[permission];
     return Boolean(mapped && context.permissionCodes.includes(mapped));
@@ -298,6 +281,7 @@ export class AuthorizationService {
       ) {
         return false;
       }
+      if (context.isSystemAdmin) return true;
       if (doc.isPublic || doc.visibility === 'public') return true;
       if (
         context.userId &&
@@ -305,15 +289,33 @@ export class AuthorizationService {
       ) {
         return true;
       }
-      // 指定用户、角色、团队及 read_all 只代表功能授权，
-      // 不能扩大搜索/只读数据范围。
-      return false;
+      if (context.userId && doc.allowedUserIds?.includes(context.userId)) {
+        return true;
+      }
+      if (doc.teamId && context.teamIds.includes(doc.teamId)) {
+        return true;
+      }
+      if (doc.allowedTeamIds?.some((id) => context.teamIds.includes(id))) {
+        return true;
+      }
+      return Boolean(
+        doc.allowedRoleCodes?.some((code) => context.roleCodes.includes(code)),
+      );
     }
 
     if (context.isSystemAdmin) return true;
-
-    // 作者身份只决定资源范围，仍必须拥有对应动作权限。
-    return this.hasPermission(context, required);
+    if (!this.hasPermission(context, required) || !context.userId) return false;
+    if (doc.createBy === context.userId || doc.authorId === context.userId) {
+      return true;
+    }
+    return context.roleGrants.some(
+      (grant) =>
+        grant.permissionCode === required &&
+        ((grant.scopeType === 'document' && grant.scopeId === doc.id) ||
+          (grant.scopeType === 'team' &&
+            Boolean(doc.teamId) &&
+            grant.scopeId === doc.teamId)),
+    );
   }
 
   async listRoles(operatorId?: string | null) {
@@ -763,12 +765,7 @@ export class AuthorizationService {
 
   async listDocumentAcl(operatorId: string, documentId: string) {
     const context = await this.resolveUserContext(operatorId);
-    if (
-      !context.isSystemAdmin &&
-      !this.hasPermission(context, RBAC_PERMISSIONS.DOCUMENT_ACL)
-    ) {
-      throw new ForbiddenException('当前用户没有管理文档授权的权限');
-    }
+    await this.assertDocumentAclManager(documentId, context);
     return this.em.query(
       `SELECT id, document_id AS "documentId", principal_type AS "principalType",
               principal_id AS "principalId", role_id AS "roleId",
@@ -792,12 +789,7 @@ export class AuthorizationService {
     },
   ) {
     const context = await this.resolveUserContext(operatorId);
-    if (
-      !context.isSystemAdmin &&
-      !this.hasPermission(context, RBAC_PERMISSIONS.DOCUMENT_ACL)
-    ) {
-      throw new ForbiddenException('当前用户没有管理文档授权的权限');
-    }
+    await this.assertDocumentAclManager(documentId, context);
     if (
       !['user', 'role', 'team'].includes(input.principalType) ||
       !input.principalId?.trim()
@@ -806,6 +798,11 @@ export class AuthorizationService {
     }
     const permissionCode = input.permissionCode?.trim() || 'read';
     const effect = input.effect ?? 'allow';
+    if (input.expiresAt) {
+      throw new BadRequestException(
+        '当前索引授权不支持自动过期，请创建无到期时间的授权并在不需要时主动撤销',
+      );
+    }
     if (effect !== 'allow') {
       throw new BadRequestException(
         '当前索引权限模型仅支持 allow ACL，deny 规则需在统一策略引擎中启用后使用',
@@ -865,7 +862,7 @@ export class AuthorizationService {
         principalId: input.principalId.trim(),
         permissionCode,
         effect,
-        expiresAt: input.expiresAt?.toISOString() ?? null,
+        expiresAt: null,
       },
     );
     await this.triggerPermissionIndexSync(documentId);
@@ -874,12 +871,12 @@ export class AuthorizationService {
 
   async removeDocumentAcl(operatorId: string, aclId: string) {
     const context = await this.resolveUserContext(operatorId);
-    if (
-      !context.isSystemAdmin &&
-      !this.hasPermission(context, RBAC_PERMISSIONS.DOCUMENT_ACL)
-    ) {
-      throw new ForbiddenException('当前用户没有管理文档授权的权限');
-    }
+    const existing = await this.em.query(
+      `SELECT document_id AS "documentId" FROM kh_document_acl WHERE id = $1 AND enabled = true`,
+      [aclId],
+    );
+    if (!existing[0]) throw new BadRequestException('ACL 记录不存在');
+    await this.assertDocumentAclManager(existing[0].documentId, context);
     const rows = await this.em.query(
       `UPDATE kh_document_acl SET enabled = false WHERE id = $1 RETURNING id, document_id AS "documentId", principal_type AS "principalType", principal_id AS "principalId", permission_code AS "permissionCode"`,
       [aclId],
@@ -917,6 +914,18 @@ export class AuthorizationService {
       this.logger.warn(
         `文档权限变更后的索引同步投递失败：documentId=${documentId}, error=${error instanceof Error ? error.message : String(error)}`,
       );
+    }
+  }
+
+  private async assertDocumentAclManager(
+    documentId: string,
+    context: RbacUserContext,
+  ) {
+    const doc = await this.em.findOne(DocumentEntity, {
+      where: { id: documentId, deleted: false },
+    });
+    if (!doc || !this.canAccessDocument(doc, 'manage_acl', context)) {
+      throw new ForbiddenException('当前用户没有管理该文档授权的权限');
     }
   }
 

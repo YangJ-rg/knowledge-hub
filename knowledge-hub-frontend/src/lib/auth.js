@@ -1,5 +1,6 @@
 const SESSION_KEY = 'kh_login_session';
 const ACCESS_CACHE_KEY = 'kh_current_access_cache';
+let refreshRequest = null;
 
 export function getAuthSession() {
   try {
@@ -39,6 +40,7 @@ export async function requestAuth(path, payload) {
   const response = await fetch(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
     body: JSON.stringify(payload),
   });
   const data = await response.json().catch(() => ({}));
@@ -57,6 +59,25 @@ export async function requestAuth(path, payload) {
   return data;
 }
 
+export async function restoreAuthSession() {
+  const existing = getAuthSession();
+  if (existing?.accessToken && !isTokenExpiring(existing.accessToken)) {
+    return existing;
+  }
+  return refreshAuthSession();
+}
+
+export async function logoutAuthSession() {
+  try {
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+    });
+  } finally {
+    clearAuthSession();
+  }
+}
+
 function rawMessage(data) {
   return typeof data === 'string' ? data : '';
 }
@@ -64,7 +85,7 @@ function rawMessage(data) {
 export function installAuthFetchInterceptor() {
   if (globalThis.__khAuthFetchInstalled) return;
   const originalFetch = globalThis.fetch.bind(globalThis);
-  globalThis.fetch = (input, init = {}) => {
+  globalThis.fetch = async (input, init = {}) => {
     const session = getAuthSession();
     const url = typeof input === 'string' ? input : input?.url || '';
     if (!session?.accessToken || url.startsWith('/api/auth/')) {
@@ -76,33 +97,81 @@ export function installAuthFetchInterceptor() {
     if (!headers.has('Authorization')) {
       headers.set('Authorization', `Bearer ${session.accessToken}`);
     }
-    return originalFetch(input, { ...init, headers }).then((response) => {
-      if (response.status === 401 && !url.startsWith('/api/auth/')) {
+    let response = await originalFetch(input, { ...init, headers });
+    if (response.status === 401 && !url.startsWith('/api/auth/')) {
+      const refreshed = await refreshAuthSession(originalFetch);
+      if (refreshed?.accessToken) {
+        const retryHeaders = new Headers(headers);
+        retryHeaders.set('Authorization', `Bearer ${refreshed.accessToken}`);
+        response = await originalFetch(input, { ...init, headers: retryHeaders });
+      }
+      if (response.status === 401) {
         clearAuthSession();
-        if (!window.location.hash.includes('/login')) {
-          window.location.hash = '/login';
-        }
+        if (!window.location.hash.includes('/login')) window.location.hash = '/login';
       }
-      // /rbac/me 是权限初始化接口，刷新期间的瞬时 403/网络异常不能直接把
-      // 当前页面导航到 access-denied；由 App 的权限加载器负责重试和决策。
-      if (
-        response.status === 403 &&
-        !url.startsWith('/api/auth/') &&
-        !url.includes('/api/rbac/me')
-      ) {
-        window.dispatchEvent(
-          new CustomEvent('kh:forbidden', {
-            detail: {
-              message: '当前账号没有访问该功能的权限',
-              url,
-            },
-          }),
-        );
-      }
-      return response;
-    });
+    }
+    // /rbac/me 是权限初始化接口，刷新期间的瞬时 403/网络异常不能直接把
+    // 当前页面导航到 access-denied；由 App 的权限加载器负责重试和决策。
+    if (
+      response.status === 403 &&
+      !url.startsWith('/api/auth/') &&
+      !url.includes('/api/rbac/me')
+    ) {
+      window.dispatchEvent(
+        new CustomEvent('kh:forbidden', {
+          detail: {
+            message: '当前账号没有访问该功能的权限',
+            url,
+          },
+        }),
+      );
+    }
+    return response;
   };
   globalThis.__khAuthFetchInstalled = true;
+}
+
+async function refreshAuthSession(fetchImpl = globalThis.fetch.bind(globalThis)) {
+  if (refreshRequest) return refreshRequest;
+  refreshRequest = (async () => {
+    try {
+      const response = await fetchImpl('/api/auth/refresh', {
+        method: 'POST',
+        credentials: 'include',
+      });
+      if (!response.ok) {
+        clearAuthSession();
+        return null;
+      }
+      const session = await response.json();
+      saveAuthSession(
+        { ...session, loggedInAt: new Date().toISOString() },
+        session.remember !== false,
+      );
+      return getAuthSession();
+    } catch {
+      return null;
+    } finally {
+      refreshRequest = null;
+    }
+  })();
+  return refreshRequest;
+}
+
+function isTokenExpiring(token) {
+  try {
+    const payload = JSON.parse(
+      decodeURIComponent(
+        atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))
+          .split('')
+          .map((char) => `%${char.charCodeAt(0).toString(16).padStart(2, '0')}`)
+          .join(''),
+      ),
+    );
+    return !payload.exp || payload.exp * 1000 <= Date.now() + 60_000;
+  } catch {
+    return true;
+  }
 }
 
 export { SESSION_KEY };

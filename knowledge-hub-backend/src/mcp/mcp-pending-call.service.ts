@@ -167,7 +167,11 @@ export class McpPendingCallService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException(`MCP 补参请求当前状态为 ${row.status}`);
     }
 
-    const service = await this.configs.findEntity(row.serviceId);
+    const service = await this.configs.assertAccessible(
+      row.serviceId,
+      userId,
+      false,
+    );
     if (
       !service.enabled ||
       !service.trusted ||
@@ -349,7 +353,8 @@ export class McpPendingCallService implements OnModuleInit, OnModuleDestroy {
         : value.sourceMessageId;
     return this.fingerprint({
       sessionId: value.sessionId ?? '',
-      sourceMessageId: typeof sourceMessageId === 'string' ? sourceMessageId : '',
+      sourceMessageId:
+        typeof sourceMessageId === 'string' ? sourceMessageId : '',
       serviceId: value.serviceId,
       toolName: value.toolName,
       originalQuery: value.originalQuery,

@@ -45,6 +45,7 @@ export const RBAC_PERMISSIONS = {
   MCP_SERVICE_USE: 'mcp:service_use',
   MCP_TOOL_MANAGE: 'mcp:tool_manage',
   MCP_AUDIT_READ: 'mcp:audit_read',
+  AGENT_AUDIT_READ: 'agent:audit_read',
 } as const;
 
 export type RbacAction =

@@ -304,6 +304,7 @@ export class DocumentBuildService {
       buildFingerprint: undefined,
       summary: doc.summary,
       categoryId: doc.categoryId,
+      createBy: doc.createBy,
       authorId: doc.authorId,
       teamId: doc.teamId,
       status: doc.status,

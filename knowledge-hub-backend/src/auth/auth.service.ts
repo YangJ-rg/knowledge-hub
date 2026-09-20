@@ -26,6 +26,7 @@ export class AuthService {
   private readonly logger = new Logger(AuthService.name);
   private readonly jwtSecret: string;
   private readonly tokenTtlSeconds = 8 * 60 * 60;
+  private readonly refreshTokenTtlSeconds = 30 * 24 * 60 * 60;
 
   constructor(
     @InjectRepository(AuthUserEntity)
@@ -89,7 +90,39 @@ export class AuthService {
     if (!valid) throw new UnauthorizedException('用户名或密码错误');
     // 兼容此前创建但尚未完成默认角色分配的账号。
     await this.ensureDefaultUserRole(user.id, this.em);
-    return this.issueToken(user);
+    return this.issueToken(user, input.remember !== false);
+  }
+
+  async refresh(refreshToken: string) {
+    const payload = this.verifyToken(refreshToken, 'refresh');
+    const userId = typeof payload.sub === 'string' ? payload.sub : '';
+    const user = await this.users.findOne({ where: { id: userId } });
+    if (
+      !user ||
+      user.status !== 'active' ||
+      payload.tokenVersion !== user.tokenVersion
+    ) {
+      throw new UnauthorizedException('登录会话已失效，请重新登录');
+    }
+    return this.issueToken(user, payload.remember !== false);
+  }
+
+  async authenticateAccessToken(accessToken: string) {
+    const payload = this.verifyToken(accessToken, 'access');
+    const userId = typeof payload.sub === 'string' ? payload.sub : '';
+    const user = await this.users.findOne({ where: { id: userId } });
+    if (
+      !user ||
+      user.status !== 'active' ||
+      payload.tokenVersion !== user.tokenVersion
+    ) {
+      throw new UnauthorizedException('用户认证已失效');
+    }
+    return {
+      id: user.id,
+      username: user.username,
+      name: user.displayName,
+    };
   }
 
   private async ensureDefaultUserRole(userId: string, manager: EntityManager) {
@@ -129,21 +162,74 @@ export class AuthService {
     );
   }
 
-  private async issueToken(user: AuthUserEntity) {
+  private issueToken(user: AuthUserEntity, remember = true) {
     const now = Math.floor(Date.now() / 1000);
-    const payload = {
+    const common = {
       sub: user.id,
       username: user.username,
       name: user.displayName,
       iat: now,
-      exp: now + this.tokenTtlSeconds,
       tokenVersion: user.tokenVersion,
     };
     return {
-      accessToken: this.signJwt(payload),
+      accessToken: this.signJwt({
+        ...common,
+        jti: randomUUID(),
+        type: 'access',
+        exp: now + this.tokenTtlSeconds,
+      }),
+      refreshToken: this.signJwt({
+        ...common,
+        jti: randomUUID(),
+        type: 'refresh',
+        remember,
+        exp: now + this.refreshTokenTtlSeconds,
+      }),
       expiresIn: this.tokenTtlSeconds,
+      refreshExpiresIn: this.refreshTokenTtlSeconds,
+      remember,
       user: { id: user.id, username: user.username, name: user.displayName },
     };
+  }
+
+  private verifyToken(token: string, expectedType: 'access' | 'refresh') {
+    if (!this.jwtSecret) {
+      throw new UnauthorizedException('JWT 认证未配置签名密钥');
+    }
+    const parts = token.split('.');
+    if (parts.length !== 3) throw new UnauthorizedException('登录会话无效');
+    const [headerValue, payloadValue, signatureValue] = parts;
+    let header: Record<string, unknown>;
+    let payload: Record<string, unknown>;
+    try {
+      header = JSON.parse(Buffer.from(headerValue, 'base64url').toString());
+      payload = JSON.parse(Buffer.from(payloadValue, 'base64url').toString());
+    } catch {
+      throw new UnauthorizedException('登录会话无效');
+    }
+    if (header.alg !== 'HS256' || payload.type !== expectedType) {
+      throw new UnauthorizedException('登录会话无效');
+    }
+    const expected = createHmac('sha256', this.jwtSecret)
+      .update(`${headerValue}.${payloadValue}`)
+      .digest();
+    let actual: Buffer;
+    try {
+      actual = Buffer.from(signatureValue, 'base64url');
+    } catch {
+      throw new UnauthorizedException('登录会话无效');
+    }
+    if (
+      actual.length !== expected.length ||
+      !timingSafeEqual(actual, expected)
+    ) {
+      throw new UnauthorizedException('登录会话无效');
+    }
+    const now = Math.floor(Date.now() / 1000);
+    if (typeof payload.exp !== 'number' || payload.exp <= now) {
+      throw new UnauthorizedException('登录会话已过期，请重新登录');
+    }
+    return payload;
   }
 
   private signJwt(payload: Record<string, unknown>) {

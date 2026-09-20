@@ -99,9 +99,13 @@ export class GraphRetrieverService {
             OR ($legacyPermissionContext = true)
           )
           AND (
-            coalesce(d.isPublic, false) = true
+            $isSystemAdmin = true
+            OR coalesce(d.isPublic, false) = true
             OR coalesce(d.visibility, 'private') = 'public'
-            OR ($userId IS NOT NULL AND d.authorId = $userId)
+            OR ($userId IS NOT NULL AND (d.authorId = $userId OR $userId IN coalesce(d.allowedUserIds, [])))
+            OR d.teamId IN $teamIds
+            OR any(teamId IN coalesce(d.allowedTeamIds, []) WHERE teamId IN $teamIds)
+            OR any(roleCode IN coalesce(d.allowedRoleCodes, []) WHERE roleCode IN $roleCodes)
           )
         WITH e,
              target,
@@ -137,6 +141,9 @@ export class GraphRetrieverService {
            */
           limit: neo4j.int(this.normalizeLimit(options.topK)),
           userId: options.user?.userId ?? null,
+          teamIds: options.user?.teamIds ?? [],
+          roleCodes: options.user?.roleCodes ?? [],
+          isSystemAdmin: options.user?.isSystemAdmin ?? false,
           canSearch:
             options.user?.permissionCodes?.includes('document:module_view') ||
             options.user?.permissionCodes?.includes('document:search') ||

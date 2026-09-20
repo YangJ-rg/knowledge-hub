@@ -114,6 +114,9 @@ export class AuthGuard implements CanActivate {
     if (typeof payload.exp === 'number' && payload.exp <= now) {
       throw new UnauthorizedException('JWT 已过期');
     }
+    if (payload.type && payload.type !== 'access') {
+      throw new UnauthorizedException('JWT 类型无效');
+    }
     const id = typeof payload.sub === 'string' ? payload.sub.trim() : '';
     if (!id) throw new UnauthorizedException('JWT 缺少 sub 用户标识');
 

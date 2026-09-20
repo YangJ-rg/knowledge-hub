@@ -23,6 +23,9 @@ import { EvaluationService } from './evaluation.service';
 import type { UploadedFile as MultipartFile } from '../document/types/uploaded-file';
 import { RequirePermission } from '../common/security/auth.decorator';
 import { RBAC_PERMISSIONS } from '../rbac/rbac.types';
+import { CurrentUser } from '../common/security/current-user.decorator';
+import type { AuthenticatedUser } from '../common/security/auth.types';
+import { resolveRequestUserId } from '../common/security/request-user';
 
 @Controller('evaluations')
 export class EvaluationController {
@@ -30,20 +33,29 @@ export class EvaluationController {
 
   @Get('experiments')
   @RequirePermission(RBAC_PERMISSIONS.EVALUATION_READ)
-  listExperiments(@Query() query: QueryEvaluationExperimentDto) {
-    return this.service.listExperiments(query);
+  listExperiments(
+    @Query() query: QueryEvaluationExperimentDto,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return this.service.listExperiments(query, this.access(user));
   }
 
   @Post('experiments')
   @RequirePermission(RBAC_PERMISSIONS.EVALUATION_WRITE)
-  createExperiment(@Body() dto: CreateEvaluationExperimentDto) {
-    return this.service.createExperiment(dto);
+  createExperiment(
+    @Body() dto: CreateEvaluationExperimentDto,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return this.service.createExperiment(dto, this.access(user));
   }
 
   @Get('experiments/:experimentId')
   @RequirePermission(RBAC_PERMISSIONS.EVALUATION_READ)
-  getExperiment(@Param('experimentId') experimentId: string) {
-    return this.service.getExperiment(experimentId);
+  getExperiment(
+    @Param('experimentId') experimentId: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return this.service.getExperiment(experimentId, this.access(user));
   }
 
   @Patch('experiments/:experimentId')
@@ -51,35 +63,45 @@ export class EvaluationController {
   updateExperiment(
     @Param('experimentId') experimentId: string,
     @Body() dto: UpdateEvaluationExperimentDto,
+    @CurrentUser() user?: AuthenticatedUser,
   ) {
-    return this.service.updateExperiment(experimentId, dto);
+    return this.service.updateExperiment(experimentId, dto, this.access(user));
   }
 
   @Delete('experiments/:experimentId')
   @RequirePermission(RBAC_PERMISSIONS.EVALUATION_WRITE)
-  archiveExperiment(@Param('experimentId') experimentId: string) {
-    return this.service.archiveExperiment(experimentId);
+  archiveExperiment(
+    @Param('experimentId') experimentId: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return this.service.archiveExperiment(experimentId, this.access(user));
   }
 
   @Delete('experiments/:experimentId/permanent')
   @RequirePermission(RBAC_PERMISSIONS.EVALUATION_WRITE)
-  deleteExperiment(@Param('experimentId') experimentId: string) {
-    return this.service.deleteExperiment(experimentId);
+  deleteExperiment(
+    @Param('experimentId') experimentId: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return this.service.deleteExperiment(experimentId, this.access(user));
   }
 
   @Post('experiments/:experimentId/clone')
   @RequirePermission(RBAC_PERMISSIONS.EVALUATION_WRITE)
   cloneExperiment(
     @Param('experimentId') experimentId: string,
-    @Body('createdBy') createdBy?: string,
+    @CurrentUser() user?: AuthenticatedUser,
   ) {
-    return this.service.cloneExperiment(experimentId, createdBy);
+    return this.service.cloneExperiment(experimentId, this.access(user));
   }
 
   @Get('experiments/:experimentId/cases')
   @RequirePermission(RBAC_PERMISSIONS.EVALUATION_READ)
-  listCases(@Param('experimentId') experimentId: string) {
-    return this.service.listCases(experimentId);
+  listCases(
+    @Param('experimentId') experimentId: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return this.service.listCases(experimentId, this.access(user));
   }
 
   @Post('experiments/:experimentId/cases')
@@ -87,8 +109,9 @@ export class EvaluationController {
   createCase(
     @Param('experimentId') experimentId: string,
     @Body() dto: UpsertEvaluationCaseDto,
+    @CurrentUser() user?: AuthenticatedUser,
   ) {
-    return this.service.createCase(experimentId, dto);
+    return this.service.createCase(experimentId, dto, this.access(user));
   }
 
   @Patch('experiments/:experimentId/cases/:caseId')
@@ -97,8 +120,14 @@ export class EvaluationController {
     @Param('experimentId') experimentId: string,
     @Param('caseId') caseId: string,
     @Body() dto: UpsertEvaluationCaseDto,
+    @CurrentUser() user?: AuthenticatedUser,
   ) {
-    return this.service.updateCase(experimentId, caseId, dto);
+    return this.service.updateCase(
+      experimentId,
+      caseId,
+      dto,
+      this.access(user),
+    );
   }
 
   @Delete('experiments/:experimentId/cases/:caseId')
@@ -106,8 +135,9 @@ export class EvaluationController {
   removeCase(
     @Param('experimentId') experimentId: string,
     @Param('caseId') caseId: string,
+    @CurrentUser() user?: AuthenticatedUser,
   ) {
-    return this.service.removeCase(experimentId, caseId);
+    return this.service.removeCase(experimentId, caseId, this.access(user));
   }
 
   @Get('cases/import-template')
@@ -134,6 +164,7 @@ export class EvaluationController {
     @Param('experimentId') experimentId: string,
     @UploadedFile() file: MultipartFile,
     @Query('dryRun') dryRun?: string,
+    @CurrentUser() user?: AuthenticatedUser,
   ) {
     if (!file)
       throw new BadRequestException('请上传 Excel 文件（字段名 file）');
@@ -144,19 +175,26 @@ export class EvaluationController {
       experimentId,
       file.buffer,
       dryRun !== 'false',
+      this.access(user),
     );
   }
 
   @Post('experiments/:experimentId/dataset-syncs')
   @RequirePermission(RBAC_PERMISSIONS.EVALUATION_RUN)
-  requestDatasetSync(@Param('experimentId') experimentId: string) {
-    return this.service.requestDatasetSync(experimentId);
+  requestDatasetSync(
+    @Param('experimentId') experimentId: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return this.service.requestDatasetSync(experimentId, this.access(user));
   }
 
   @Get('experiments/:experimentId/dataset-syncs')
   @RequirePermission(RBAC_PERMISSIONS.EVALUATION_READ)
-  listDatasetSyncs(@Param('experimentId') experimentId: string) {
-    return this.service.listSyncs(experimentId);
+  listDatasetSyncs(
+    @Param('experimentId') experimentId: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return this.service.listSyncs(experimentId, this.access(user));
   }
 
   @Post('experiments/:experimentId/runs')
@@ -164,19 +202,33 @@ export class EvaluationController {
   requestRun(
     @Param('experimentId') experimentId: string,
     @Body() dto: CreateEvaluationRunDto,
+    @CurrentUser() user?: AuthenticatedUser,
   ) {
-    return this.service.requestRun(experimentId, dto);
+    return this.service.requestRun(experimentId, dto, this.access(user));
   }
 
   @Get('experiments/:experimentId/runs')
   @RequirePermission(RBAC_PERMISSIONS.EVALUATION_READ)
-  listRuns(@Param('experimentId') experimentId: string) {
-    return this.service.listRuns(experimentId);
+  listRuns(
+    @Param('experimentId') experimentId: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return this.service.listRuns(experimentId, this.access(user));
   }
 
   @Get('runs/:runId')
   @RequirePermission(RBAC_PERMISSIONS.EVALUATION_READ)
-  getRun(@Param('runId') runId: string) {
-    return this.service.getRun(runId);
+  getRun(
+    @Param('runId') runId: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return this.service.getRun(runId, this.access(user));
+  }
+
+  private access(user?: AuthenticatedUser) {
+    return {
+      userId: resolveRequestUserId(user, undefined, { required: true })!,
+      isSystemAdmin: Boolean(user?.isSystemAdmin),
+    };
   }
 }

@@ -1,4 +1,12 @@
-import { Body, Delete, Get, Param, Patch, Post } from '@nestjs/common';
+import {
+  Body,
+  Delete,
+  Get,
+  Param,
+  Patch,
+  Post,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { Controller } from '@nestjs/common';
 import { CurrentUser } from '../common/security/current-user.decorator';
 import type { AuthenticatedUser } from '../common/security/auth.types';
@@ -20,8 +28,8 @@ export class McpController {
 
   @Get()
   @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_READ)
-  list() {
-    return this.services.list();
+  list(@CurrentUser() user?: AuthenticatedUser) {
+    return this.services.list(user?.id, Boolean(user?.isSystemAdmin));
   }
 
   /** 保存前按表单中的连接参数临时发现工具，不写入数据库。 */
@@ -33,8 +41,8 @@ export class McpController {
 
   @Get(':id')
   @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_READ)
-  get(@Param('id') id: string) {
-    return this.services.get(id);
+  get(@Param('id') id: string, @CurrentUser() user?: AuthenticatedUser) {
+    return this.services.get(id, user?.id, Boolean(user?.isSystemAdmin));
   }
 
   @Post()
@@ -43,12 +51,17 @@ export class McpController {
     @Body() dto: CreateMcpServiceDto,
     @CurrentUser() user?: AuthenticatedUser,
   ) {
-    return this.services.create(dto, user?.id);
+    return this.services.create(dto, this.requireUserId(user));
   }
 
   @Patch(':id')
   @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_MANAGE)
-  async update(@Param('id') id: string, @Body() dto: UpdateMcpServiceDto) {
+  async update(
+    @Param('id') id: string,
+    @Body() dto: UpdateMcpServiceDto,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    await this.assertAccessible(id, user);
     const result = await this.services.update(id, dto);
     await this.client.close(id);
     return result;
@@ -56,14 +69,19 @@ export class McpController {
 
   @Delete(':id')
   @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_MANAGE)
-  async remove(@Param('id') id: string) {
+  async remove(
+    @Param('id') id: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    await this.assertAccessible(id, user);
     await this.client.close(id);
     return this.services.remove(id);
   }
 
   @Post(':id/test')
   @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_TEST)
-  async test(@Param('id') id: string) {
+  async test(@Param('id') id: string, @CurrentUser() user?: AuthenticatedUser) {
+    await this.assertAccessible(id, user);
     const started = Date.now();
     const tools = await this.client.listTools(id);
     return {
@@ -76,13 +94,21 @@ export class McpController {
 
   @Post(':id/connect')
   @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_TEST)
-  connect(@Param('id') id: string) {
+  async connect(
+    @Param('id') id: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    await this.assertAccessible(id, user);
     return this.client.connect(id);
   }
 
   @Get(':id/tools')
   @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_READ)
-  async tools(@Param('id') id: string) {
+  async tools(
+    @Param('id') id: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    await this.assertAccessible(id, user);
     const [service, tools] = await Promise.all([
       this.services.findEntity(id),
       this.client.listTools(id),
@@ -95,14 +121,22 @@ export class McpController {
 
   @Get(':id/tool-catalog')
   @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_READ)
-  async toolCatalog(@Param('id') id: string) {
+  async toolCatalog(
+    @Param('id') id: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    await this.assertAccessible(id, user);
     const service = await this.services.findEntity(id);
     return this.registry.list(service.id);
   }
 
   @Post(':id/sync-tools')
   @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_TEST)
-  async syncTools(@Param('id') id: string) {
+  async syncTools(
+    @Param('id') id: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    await this.assertAccessible(id, user);
     const service = await this.services.findEntity(id);
     const tools = await this.client.listTools(id);
     const catalog = await this.registry.sync(service.id, service.slug, tools);
@@ -119,12 +153,30 @@ export class McpController {
   ) {
     return this.client.callToolValidated(id, toolName, args ?? {}, {
       userId: user?.id,
+      isSystemAdmin: Boolean(user?.isSystemAdmin),
     });
   }
 
   @Post(':id/close')
   @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_TEST)
-  close(@Param('id') id: string) {
+  async close(
+    @Param('id') id: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    await this.assertAccessible(id, user);
     return this.client.close(id);
+  }
+
+  private assertAccessible(id: string, user?: AuthenticatedUser) {
+    return this.services.assertAccessible(
+      id,
+      user?.id,
+      Boolean(user?.isSystemAdmin),
+    );
+  }
+
+  private requireUserId(user?: AuthenticatedUser) {
+    if (!user?.id) throw new UnauthorizedException('缺少当前用户身份');
+    return user.id;
   }
 }

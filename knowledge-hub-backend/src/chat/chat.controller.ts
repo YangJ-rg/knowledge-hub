@@ -224,6 +224,7 @@ export class ChatController {
       ? await this.chatService.getPendingQuestion(
           session.id,
           dto.pendingQuestionId,
+          dto.userId,
         )
       : {
           ...(await this.chatService.persistPendingQuestion({

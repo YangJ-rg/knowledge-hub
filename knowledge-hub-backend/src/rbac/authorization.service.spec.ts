@@ -30,7 +30,7 @@ describe('AuthorizationService', () => {
     allowedTeamIds: [],
   } as const;
 
-  it('grants every enabled permission and global access to an active registered user', async () => {
+  it('grants only assigned role permissions to an active registered user', async () => {
     const query = jest
       .fn()
       .mockResolvedValueOnce([{ id: 'u1' }])
@@ -43,33 +43,20 @@ describe('AuthorizationService', () => {
           scope_id: null,
           expires_at: null,
         },
-      ])
-      .mockResolvedValueOnce([
-        { code: 'dashboard:view' },
-        { code: 'mcp:service_manage' },
-        { code: 'system:permission_manage' },
       ]);
     const service = new AuthorizationService({ query } as never);
 
     await expect(service.resolveUserContext('u1')).resolves.toMatchObject({
       userId: 'u1',
       roleCodes: ['default_user'],
-      permissionCodes: [
-        'dashboard:view',
-        'mcp:service_manage',
-        'system:permission_manage',
-      ],
-      isSystemAdmin: true,
+      permissionCodes: ['dashboard:view'],
+      isSystemAdmin: false,
     });
     await expect(service.resolveRetrievalContext('u1')).resolves.toMatchObject({
-      permissionCodes: [
-        'dashboard:view',
-        'mcp:service_manage',
-        'system:permission_manage',
-      ],
-      isSystemAdmin: true,
+      permissionCodes: ['dashboard:view'],
+      isSystemAdmin: false,
     });
-    expect(query).toHaveBeenCalledTimes(3);
+    expect(query).toHaveBeenCalledTimes(2);
   });
 
   it('does not grant permissions to an unknown or inactive user', async () => {
@@ -127,8 +114,42 @@ describe('AuthorizationService', () => {
     });
     expect(service.canAccessDocument(doc, 'read', context)).toBe(true);
     expect(
-      service.canAccessDocument({ ...doc, teamId: 'team-b' }, 'read', context),
+      service.canAccessDocument(
+        { ...doc, teamId: 'team-b', allowedRoleCodes: [] },
+        'read',
+        context,
+      ),
     ).toBe(false);
+  });
+
+  it('allows an owner with action permission and rejects another user', () => {
+    const service = new AuthorizationService({ query: jest.fn() } as never);
+    const permissionCodes = [RBAC_PERMISSIONS.DOCUMENT_DELETE];
+    expect(
+      service.canAccessDocument(
+        { ...doc, createBy: 'u1', authorId: 'u1' },
+        'delete',
+        baseContext({ permissionCodes }),
+      ),
+    ).toBe(true);
+    expect(
+      service.canAccessDocument(
+        doc,
+        'delete',
+        baseContext({ permissionCodes }),
+      ),
+    ).toBe(false);
+  });
+
+  it('allows platform administrators to manage any document', () => {
+    const service = new AuthorizationService({ query: jest.fn() } as never);
+    expect(
+      service.canAccessDocument(
+        doc,
+        'delete',
+        baseContext({ isSystemAdmin: true }),
+      ),
+    ).toBe(true);
   });
 
   it('fails closed when RBAC is unavailable', () => {

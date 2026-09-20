@@ -98,6 +98,7 @@ export interface PipelineDocument {
   buildFingerprint?: string | null;
   summary?: string | null;
   categoryId?: string | null;
+  createBy?: string | null;
   authorId?: string | null;
   teamId?: string | null;
   status: number;

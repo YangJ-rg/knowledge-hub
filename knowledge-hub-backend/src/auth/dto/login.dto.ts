@@ -1,4 +1,4 @@
-import { IsString, Length } from 'class-validator';
+import { IsBoolean, IsOptional, IsString, Length } from 'class-validator';
 
 export class LoginDto {
   @IsString()
@@ -8,4 +8,8 @@ export class LoginDto {
   @IsString()
   @Length(8, 128)
   password: string;
+
+  @IsOptional()
+  @IsBoolean()
+  remember?: boolean;
 }

@@ -42,6 +42,9 @@ export interface KnowledgeGraphLink {
 interface GraphAccessContext {
   userId: string | null;
   permissionCodes: string[];
+  teamIds: string[];
+  roleCodes: string[];
+  isSystemAdmin: boolean;
 }
 
 @Injectable()
@@ -131,8 +134,7 @@ export class GraphViewService {
               UNION ALL
               MATCH (e:Entity)
               WHERE EXISTS {
-                MATCH (e)-[:MENTIONED_IN]->(evidence)
-                MATCH (d:Document {id: evidence.documentId})
+                MATCH (d:Document {id: e.documentId})
                 WHERE ${this.documentVisibilityClause()}
               }
               OPTIONAL MATCH (e)-[r]-()
@@ -152,8 +154,7 @@ export class GraphViewService {
               MATCH (ce:CanonicalEntity)
               WHERE EXISTS {
                 MATCH (e:Entity)-[:CANONICAL]->(ce)
-                MATCH (e)-[:MENTIONED_IN]->(evidence)
-                MATCH (d:Document {id: evidence.documentId})
+                MATCH (d:Document {id: e.documentId})
                 WHERE ${this.documentVisibilityClause()}
               }
               OPTIONAL MATCH (ce)-[r]-()
@@ -272,7 +273,7 @@ export class GraphViewService {
     }
   }
 
-  async deleteNode(dto: DeleteGraphNodeDto) {
+  async deleteNode(dto: DeleteGraphNodeDto, user?: AuthenticatedUser) {
     const id = dto.id.trim();
     const type = dto.type;
 
@@ -290,6 +291,8 @@ export class GraphViewService {
         'Neo4j 当前不可用，无法删除图谱节点',
       );
     }
+    const access = await this.graphAccess(user);
+    await this.assertNodeManageable(id, type, access);
 
     if (type === 'document') {
       const exists = await this.documentGraphNodeExists(id);
@@ -329,6 +332,36 @@ export class GraphViewService {
     };
   }
 
+  private async assertNodeManageable(
+    id: string,
+    type: DeleteGraphNodeDto['type'],
+    access: GraphAccessContext,
+  ) {
+    if (access.isSystemAdmin) return;
+    if (!access.userId) throw new ForbiddenException('缺少用户身份');
+    const allowed = await this.neo4j.executeRead(async (tx) => {
+      const query =
+        type === 'document'
+          ? `MATCH (d:Document {id: $id}) RETURN count(d) > 0 AND all(x IN collect(d) WHERE x.authorId = $userId) AS allowed`
+          : id.startsWith('canonical:')
+            ? `MATCH (ce:CanonicalEntity {key: $key})<-[:CANONICAL]-(e:Entity)
+               MATCH (d:Document {id: e.documentId})
+               RETURN count(d) > 0 AND all(x IN collect(DISTINCT d) WHERE x.authorId = $userId) AS allowed`
+            : `MATCH (e:Entity {id: $id})
+               MATCH (d:Document {id: e.documentId})
+               RETURN count(d) > 0 AND all(x IN collect(DISTINCT d) WHERE x.authorId = $userId) AS allowed`;
+      const result = await tx.run(query, {
+        id,
+        key: id.replace(/^canonical:/, ''),
+        userId: access.userId,
+      });
+      return Boolean(result.records[0]?.get('allowed'));
+    });
+    if (!allowed) {
+      throw new ForbiddenException('当前用户无权删除该图谱节点');
+    }
+  }
+
   private async loadStats(access: GraphAccessContext) {
     return (
       (await this.neo4j.executeRead(async (tx) => {
@@ -342,8 +375,7 @@ export class GraphViewService {
           CALL {
             MATCH (e:Entity)
             WHERE EXISTS {
-              MATCH (e)-[:MENTIONED_IN]->(evidence)
-              MATCH (d:Document {id: evidence.documentId})
+              MATCH (d:Document {id: e.documentId})
               WHERE ${this.documentVisibilityClause()}
             }
             RETURN count(e) AS knowledgeNodes
@@ -352,8 +384,7 @@ export class GraphViewService {
             MATCH (ce:CanonicalEntity)
             WHERE EXISTS {
               MATCH (e:Entity)-[:CANONICAL]->(ce)
-              MATCH (e)-[:MENTIONED_IN]->(evidence)
-              MATCH (d:Document {id: evidence.documentId})
+              MATCH (d:Document {id: e.documentId})
               WHERE ${this.documentVisibilityClause()}
             }
             RETURN count(ce) AS tagNodes
@@ -477,8 +508,7 @@ export class GraphViewService {
         `
           MATCH (d:Document)
           WHERE ${this.documentVisibilityClause()}
-          OPTIONAL MATCH (e:Entity)-[:MENTIONED_IN]->(evidence)
-          WHERE evidence.documentId = d.id
+          OPTIONAL MATCH (e:Entity {documentId: d.id})
           OPTIONAL MATCH (e)-[:CANONICAL]->(ce:CanonicalEntity)
           WITH d,
                [entity IN collect(DISTINCT e) WHERE entity IS NOT NULL] AS allEntities,
@@ -636,16 +666,19 @@ export class GraphViewService {
     return {
       userId: context.userId,
       permissionCodes: context.permissionCodes,
+      teamIds: context.teamIds,
+      roleCodes: context.roleCodes,
+      isSystemAdmin: context.isSystemAdmin,
     };
   }
 
   private documentVisibilityClause(alias = 'd') {
-    return `(coalesce(${alias}.isPublic, false) = true OR coalesce(${alias}.visibility, 'private') = 'public' OR ($userId IS NOT NULL AND ${alias}.authorId = $userId))`;
+    return `($isSystemAdmin = true OR coalesce(${alias}.isPublic, false) = true OR coalesce(${alias}.visibility, 'private') = 'public' OR ($userId IS NOT NULL AND (${alias}.authorId = $userId OR $userId IN coalesce(${alias}.allowedUserIds, []))) OR ${alias}.teamId IN $teamIds OR any(teamId IN coalesce(${alias}.allowedTeamIds, []) WHERE teamId IN $teamIds) OR any(roleCode IN coalesce(${alias}.allowedRoleCodes, []) WHERE roleCode IN $roleCodes))`;
   }
 
   private codeVisibilityClause(alias = 'r') {
     // 节点缺少新属性时按私有处理，避免旧图谱节点在权限属性补齐前发生越权展示。
-    return `((coalesce(${alias}.isPublic, false) = true AND coalesce(${alias}.reviewStatus, 'pending') = 'approved') OR ($userId IS NOT NULL AND ${alias}.createdBy = $userId))`;
+    return `($isSystemAdmin = true OR (coalesce(${alias}.isPublic, false) = true AND coalesce(${alias}.reviewStatus, 'pending') = 'approved') OR ($userId IS NOT NULL AND ${alias}.createdBy = $userId))`;
   }
 
   private async loadCodeGraph(
@@ -820,8 +853,7 @@ export class GraphViewService {
           `
           MATCH (e:Entity)
           WHERE EXISTS {
-            MATCH (e)-[:MENTIONED_IN]->(evidence)
-            MATCH (d:Document {id: evidence.documentId})
+            MATCH (d:Document {id: e.documentId})
             WHERE ${this.documentVisibilityClause()}
           }
           OPTIONAL MATCH (e)-[r]-()

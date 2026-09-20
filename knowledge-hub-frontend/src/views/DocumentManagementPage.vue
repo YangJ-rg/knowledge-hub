@@ -1582,20 +1582,23 @@ onBeforeUnmount(() => {
           </div>
           <section class="review-list-card">
             <div class="review-list-heading"><div><h3>{{ reviewKind === 'documents' ? '文档审核列表' : '代码库审核列表' }}</h3></div></div>
-            <el-table v-if="reviewKind === 'documents'" :data="pagedReviewDocuments" class="review-table" height="100%" stripe empty-text="暂无文档审核记录">
+            <el-table v-if="reviewKind === 'documents'" :data="pagedReviewDocuments" class="review-table" height="100%" stripe>
               <el-table-column label="文档" min-width="260"><template #default="{ row }"><div class="review-name-cell"><span class="review-item-icon document"><el-icon><Document /></el-icon></span><span><strong>{{ row.title }}</strong><small>{{ row.wordCount || 0 }} 字 · {{ row.isPublic ? '公共文档' : '私有文档' }}</small></span></div></template></el-table-column>
+              <el-table-column label="提交人" min-width="140"><template #default="{ row }"><span>{{ row.submitterUsername || '已删除用户' }}</span></template></el-table-column>
               <el-table-column label="状态" width="120"><template #default="{ row }"><el-tag :type="row.reviewStatus === 'approved' ? 'success' : row.reviewStatus === 'rejected' ? 'danger' : 'warning'" effect="light">{{ row.reviewStatus === 'approved' ? '已通过' : row.reviewStatus === 'rejected' ? '已驳回' : '待审核' }}</el-tag></template></el-table-column>
               <el-table-column label="审核意见" min-width="230"><template #default="{ row }"><span class="review-comment-cell">{{ row.reviewComment || '暂无审核意见' }}</span></template></el-table-column>
               <el-table-column label="更新时间" width="170"><template #default="{ row }">{{ formatDate(row.updatedAt) }}</template></el-table-column>
               <el-table-column label="操作" width="230"><template #default="{ row }"><div class="review-actions"><el-button type="primary" link @click="downloadDocument(row)"><el-icon><Download /></el-icon>下载原文件</el-button><el-button type="success" link :disabled="row.reviewStatus === 'approved'" @click="reviewAsset('document', row, 'approved')">通过</el-button><el-button type="danger" link :disabled="row.reviewStatus === 'rejected'" @click="reviewAsset('document', row, 'rejected')">驳回</el-button></div></template></el-table-column>
+              <template #empty><el-empty description="暂无文档审核记录" :image-size="100" /></template>
             </el-table>
-            <el-table v-else :data="pagedReviewRepositories" class="review-table" height="100%" stripe empty-text="暂无代码库审核记录">
+            <el-table v-else-if="pagedReviewRepositories.length" :data="pagedReviewRepositories" class="review-table" height="100%" stripe>
               <el-table-column label="代码库" min-width="260"><template #default="{ row }"><div class="review-name-cell"><span class="review-item-icon code"><el-icon><Collection /></el-icon></span><span><strong>{{ row.name }}</strong><small>{{ row.remoteUrl || row.rootPath || '本地代码目录' }}</small></span></div></template></el-table-column>
               <el-table-column label="同步状态" width="120"><template #default="{ row }"><el-tag :type="row.status === 'ready' ? 'success' : row.status === 'failed' ? 'danger' : 'warning'" effect="plain">{{ row.status === 'ready' ? '已就绪' : row.status === 'failed' ? '同步失败' : '同步中' }}</el-tag></template></el-table-column>
               <el-table-column label="审核状态" width="120"><template #default="{ row }"><el-tag :type="row.reviewStatus === 'approved' ? 'success' : row.reviewStatus === 'rejected' ? 'danger' : 'warning'" effect="light">{{ row.reviewStatus === 'approved' ? '已通过' : row.reviewStatus === 'rejected' ? '已驳回' : '待审核' }}</el-tag></template></el-table-column>
               <el-table-column label="审核意见" min-width="220"><template #default="{ row }"><span class="review-comment-cell">{{ row.reviewComment || '暂无审核意见' }}</span></template></el-table-column>
               <el-table-column label="操作" width="170" fixed="right"><template #default="{ row }"><div class="review-actions"><el-button type="success" link :disabled="row.reviewStatus === 'approved'" @click="reviewAsset('repository', row, 'approved')">通过</el-button><el-button type="danger" link :disabled="row.reviewStatus === 'rejected'" @click="reviewAsset('repository', row, 'rejected')">驳回</el-button></div></template></el-table-column>
             </el-table>
+            <el-empty v-else description="暂无代码库审核记录" :image-size="100" />
             <div class="review-pagination">
               <span>共 {{ reviewKind === 'documents' ? filteredReviewDocuments.length : filteredReviewRepositories.length }} 条</span>
               <el-pagination

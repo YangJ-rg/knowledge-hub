@@ -16,7 +16,7 @@ import {
 } from "@element-plus/icons-vue";
 import { computed, onMounted, ref } from "vue";
 import { ElMessage } from "element-plus";
-import { clearAuthSession, getAuthSession } from "../lib/auth.js";
+import { getAuthSession, logoutAuthSession } from "../lib/auth.js";
 import { canAccessModule, fetchCurrentAccess } from "../lib/moduleAccess.js";
 
 defineProps({
@@ -90,9 +90,9 @@ async function loadCurrentAccess() {
   }
 }
 
-function handleCommand(command) {
+async function handleCommand(command) {
   if (command !== "logout") return;
-  clearAuthSession();
+  await logoutAuthSession();
   ElMessage.success("已退出登录");
   window.location.hash = "/login";
 }

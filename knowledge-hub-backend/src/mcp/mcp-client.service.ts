@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   BadGatewayException,
+  ForbiddenException,
   HttpException,
   Injectable,
   Logger,
@@ -193,9 +194,19 @@ export class McpClientService {
     id: string,
     name: string,
     args: Record<string, unknown>,
-    context: { userId?: string | null; timeoutMs?: number } = {},
+    context: {
+      userId?: string | null;
+      isSystemAdmin?: boolean;
+      timeoutMs?: number;
+    } = {},
   ) {
     const row = await this.getEntity(id);
+    if (
+      !context.isSystemAdmin &&
+      (!context.userId || row.createdBy !== context.userId)
+    ) {
+      throw new ForbiddenException('无权调用该 MCP 服务');
+    }
     if (
       (row.blockedTools ?? []).includes(name) ||
       ((row.allowedTools ?? []).length > 0 && !row.allowedTools.includes(name))
@@ -207,7 +218,13 @@ export class McpClientService {
     const release = await this.acquireCallSlot(id, row.maxConcurrency);
     try {
       const result = await this.security.withTimeout(
-        client.callTool({ name, arguments: args }),
+        client.callTool({
+          name,
+          arguments: args,
+          _meta: context.userId
+            ? { knowledgeHubUserId: context.userId }
+            : undefined,
+        }),
         Math.min(
           Math.max(context.timeoutMs ?? row.timeoutMs, 1000),
           row.timeoutMs,
@@ -271,7 +288,11 @@ export class McpClientService {
     id: string,
     name: string,
     args: Record<string, unknown>,
-    context: { userId?: string | null; timeoutMs?: number } = {},
+    context: {
+      userId?: string | null;
+      isSystemAdmin?: boolean;
+      timeoutMs?: number;
+    } = {},
   ) {
     const tools = await this.listTools(id);
     const tool = tools.find((item) => item.name === name);
