@@ -1,0 +1,207 @@
+# Knowledge Hub 使用与部署指南
+
+Knowledge Hub 包含 Vue 前端、NestJS 后端，以及 PostgreSQL、MongoDB、Elasticsearch、Neo4j、RabbitMQ、RustFS、Redis、MinerU 和 Langfuse 等服务。日常开发建议在宿主机运行前后端、用 Docker 运行基础设施；也可以将整个项目交给 Docker Compose 运行。以下命令均在**项目根目录**执行。
+
+## 环境要求
+
+- Node.js 22、pnpm 10（项目 Dockerfile 使用 pnpm 10.33.0）。尚未安装 pnpm 时可通过 Corepack 启用：`corepack enable && corepack prepare pnpm@10.33.0 --activate`。
+- Docker Desktop 或 Docker Engine，并确保 Docker daemon 已启动；Docker Compose 2.20 及以上版本（根目录 Compose 使用 `include`）。
+- 为多项数据库、Langfuse 和 MinerU 留出足够的内存与磁盘空间。第一次运行需要拉取或构建多个镜像，耗时取决于网络和机器性能。
+
+可用 `node --version`、`pnpm --version`、`docker compose version` 和 `docker info` 检查环境；最后一个命令失败时先启动 Docker。
+
+## 统一环境变量配置
+
+项目根目录的 `.env` 是唯一的运行时环境变量文件。后端、前端开发服务器、数据库迁移、维护脚本和 Docker Compose 都会读取该文件。请勿在 `knowledge-hub-backend` 或 `knowledge-hub-frontend` 中创建额外的 `.env` 文件。
+
+直接在宿主机开发时，`MONGO_URI`、`RABBITMQ_URL` 等变量使用宿主机地址。Docker Compose 会将对应的 `*_CONTAINER_*` 变量映射为 Docker 服务名，因此同一份根目录 `.env` 可以同时支持宿主机开发和容器部署。
+
+根目录 Compose 项目集成了前端、后端应用镜像以及所需的基础设施服务。前端和后端分别运行在独立容器中，但都通过根目录的同一个多阶段 `Dockerfile` 构建。由于项目在 Elasticsearch 官方镜像中额外安装了 IK 中文分词插件，因此 Elasticsearch 使用单独的自定义镜像。
+
+## 首次配置
+
+第一次运行时在项目根目录创建 `.env`；如果已经有 `.env`，不要覆盖：
+
+```bash
+cp .env.example .env
+```
+
+将 `.env` 中所有必填但为空的密码、密钥和连接地址补充完整；缺失时 Compose 会拒绝启动。不要提交 `.env` 或将真实密钥写入 `.env.example`。重点检查：
+
+- 将 `JWT_SECRET` 设置为长度不少于 32 个字符的随机密钥，并为 `MODEL_CONFIG_ENCRYPTION_KEY` 设置独立密钥。
+- 使用 `openssl rand -hex 32` 生成 `LANGFUSE_ENCRYPTION_KEY`，并设置 Langfuse 初始化账号密码及其他密钥。
+- 修改 PostgreSQL、MongoDB、Elasticsearch、Neo4j、Redis、RabbitMQ 和对象存储的账号密码；数据库已有持久化数据时，仅修改 `.env` 不会自动修改数据库内原有账号密码。
+- 保持宿主机连接地址及其对应的 `*_CONTAINER_*` 容器连接地址使用相同的账号和密码。
+- 如果 URL 密码中包含保留字符，需要对密码部分进行百分号编码。
+- 如需真实模型生成和文档向量检索，配置相应服务商的 `ANSWER_LLM_API_KEY`、`EMBEDDING_API_KEY` 等参数；示例配置的 `ANSWER_LLM_ENABLED=false`，未启用或未配置模型时不能期待完整的模型问答能力。MCP 也默认关闭，使用前需按需启用并在系统管理中配置服务。
+
+## 本地运行（前后端源码）
+
+适合修改代码并使用热更新。前端和后端在本机运行，数据库、搜索、MinerU、Langfuse 等由 Docker 提供。首次运行按顺序执行：
+
+```bash
+pnpm run install:all
+docker compose -p knowledge-hub -f compose.infrastructure.yml build es mineru
+docker compose -p knowledge-hub -f compose.infrastructure.yml up -d --wait
+pnpm --dir knowledge-hub-backend run migration:run
+pnpm run start
+```
+
+示例中的 Elasticsearch 和 MinerU 镜像标签属于私有 Docker Hub 仓库；这里先从仓库内 Dockerfile 本地构建，不要求登录该仓库。若已经拥有并拉取了对应镜像，可以跳过构建。迁移命令用于新数据库建表及升级已有数据库；`start` 会停用容器版前后端（若存在），确保基础设施就绪，再启动本机后端和前端。之后日常启动只需：
+
+```bash
+pnpm run start
+```
+
+默认访问 `http://127.0.0.1:5173`，后端 API 位于 `http://127.0.0.1:3000`。前端的 `/api/*` 请求由 Vite 代理到后端；若 5173 被占用，Vite 可能使用其他端口，请以 `.knowledge-hub-runtime/logs/frontend.log` 中的地址为准。`pnpm run start` 在服务已运行时会显示地址并正常退出，不会重复启动。
+
+`pnpm run status` 查看运行状态；后端和前端日志分别在 `.knowledge-hub-runtime/logs/backend.log` 和 `.knowledge-hub-runtime/logs/frontend.log`。在启动终端按 Ctrl+C 或执行 `pnpm run stop` 仅停止本机前后端，Docker 基础设施继续运行。要停止基础设施可执行 `docker compose -p knowledge-hub -f compose.infrastructure.yml down`，不会删除根目录的持久化数据。
+
+## 本地运行（全部容器）
+
+适合检查完整容器部署。先停止本机前后端，避免占用后端 3000 端口，然后构建和启动：
+
+```bash
+pnpm run stop
+pnpm run docker:build
+pnpm run docker:up
+docker compose ps
+```
+
+`docker:build` 构建后端、前端、带 IK 插件的 Elasticsearch 和 MinerU 镜像，首次构建可能较慢；`docker:up` 启动 Compose 服务，本身不会启动 Docker Desktop。容器版后端会在启动时自动运行数据库迁移。访问地址为 `http://127.0.0.1:8080`（由 `.env` 中的 `APP_PORT` 控制）；后端仍通过 `127.0.0.1:3000` 提供服务。前端会将 `/api/*` 请求代理到后端，并支持流式响应。
+
+默认启动应用、核心基础设施、MinerU 和 Langfuse。管理工具使用独立 Compose 文件，只有显式启用时才会读取其账号密码；Mem0 通过 profile 按需启用：
+
+```bash
+# PostgreSQL、MongoDB 和 Elasticsearch 管理界面
+# 运行前需在 .env 中配置 PGADMIN_*、MONGO_EXPRESS_* 和 KIBANA_SYSTEM_PASSWORD
+docker compose -f docker-compose.yml -f compose.admin.yml up -d pgadmin mongo-express kibana
+
+# Mem0 长期记忆服务
+docker compose --profile mem0 up -d
+```
+
+常用命令：
+
+```bash
+# 静默校验 Compose 配置（不打印环境变量）
+docker compose config --quiet
+
+# 持续查看前端和后端日志
+pnpm run docker:logs
+
+# 停止并移除当前 Compose 容器；不会删除根目录 volumes 中的数据
+pnpm run docker:down
+```
+
+`pnpm run docker:config` 会打印完整的 Compose 配置，可能包含 `.env` 中的密钥和密码，不要将其输出粘贴到公开位置。
+
+## 启动后如何使用
+
+1. 打开对应模式的前端地址，进入登录页。首次使用可在页面上注册账号，再返回登录页登录。新注册用户默认只有只读角色；上传、审核、MCP 配置等操作需要管理员授予相应权限，界面菜单会按权限显示。
+2. 首次部署时，在完成数据库迁移且目标账号已经注册后，由部署者显式授予平台管理员角色：
+
+```bash
+pnpm --dir knowledge-hub-backend run rbac:grant-admin -- <已注册用户名>
+```
+
+此命令只对指定的已启用账号授权。项目不再包含固定用户名或自动提权逻辑；请仅在可信终端执行，并通过审计日志复核后续权限变更。
+
+3. 在“知识管理”上传文档，按权限完成审核/发布；等待解析和索引完成后，在“智能搜索”输入关键词验证内容可检索。也可在“知识管理”导入代码仓库并等待索引构建。
+4. 进入“AI智能问答”，选择文档知识库或代码库范围，输入问题并发送。需要模型能力时，先在 `.env` 中配置模型密钥与启用项，或由有权限的用户在问答侧栏的“模型配置”设置模型。
+5. 若需调用外部 MCP 服务，由有权限的用户在“系统管理 > MCP 配置”添加服务，同时启用 `.env` 中对应的 MCP 开关。Langfuse 页面默认位于 `http://127.0.0.1:3001`，可使用 `.env` 中设置的初始化账号查看追踪。
+
+更多功能说明可从页面顶部的“说明文档”进入；不同账号可见的模块取决于权限。
+
+## 一键发布镜像到 Docker Hub
+
+在本机启动 Docker 并登录私有仓库所属的 Docker Hub 账号（使用 Personal Access Token）：
+
+```bash
+docker login --username yangjia8620
+```
+
+修改前后端、MinerU 或 Elasticsearch 源码后，在项目根目录运行一条命令：
+
+```bash
+pnpm run docker:release
+```
+
+该命令根据未提交的源码变更选择镜像，默认构建 Linux AMD64，自动生成新版本标签并推送到私有仓库 `yangjia8620/knowledge-hub-backend`。推送前检查账号、私有性和远端标签；全部成功后更新根目录 `.env`、`.env.example` 及本节的当前镜像示例。`pnpm run docker:push` 是同一命令的别名。`.env`、依赖、构建产物和根目录 `volumes` 不会进入应用镜像；PostgreSQL、Redis 等基础设施镜像由服务器上的 Compose 另外拉取。
+
+可先只读查看本次发布范围：
+
+```bash
+pnpm run docker:release:plan
+```
+
+若代码已经提交、检测不到未提交的源码变更，需要显式指定组件；确实需要完整重建四类镜像时可传 `all`：
+
+```bash
+pnpm run docker:release -- --components backend,frontend
+pnpm run docker:release -- --components all
+```
+
+当前已发布的 Linux AMD64 镜像为：
+
+```text
+yangjia8620/knowledge-hub-backend:backend-2026.09.19
+yangjia8620/knowledge-hub-backend:frontend-2026.09.19
+yangjia8620/knowledge-hub-backend:elasticsearch-8.17.0-ik
+yangjia8620/knowledge-hub-backend:mineru-2026.09.19
+```
+
+## 服务器部署
+
+该仓库为私有仓库，因此服务器需要先登录 Docker Hub：
+
+```bash
+docker login --username yangjia8620
+```
+
+建议输入只具备读取权限的 Docker Hub Personal Access Token，而不是账号密码。然后在服务器根目录 `.env` 中配置上述四个镜像名称，再执行：
+
+```bash
+pnpm run docker:pull
+docker compose up -d --no-build
+```
+
+Mem0 仍包含需要根据项目源码构建的可选镜像。启用该服务时，需要在部署服务器上进行构建：
+
+```bash
+docker compose --profile mem0 up -d --build
+```
+
+## 持久化数据
+
+默认情况下，数据库、缓存、对象存储、模型缓存和代码仓库等持久化数据保存在：
+
+```text
+volumes
+```
+
+旧版 `knowledge-hub-backend/volumes` 的数据需要迁移到根目录 `volumes`。如果服务器需要将数据保存在其他磁盘或目录，可以在根目录 `.env` 中设置：
+
+```dotenv
+DOCKER_VOLUME_DIRECTORY=/path/to/knowledge-hub-data
+```
+
+请确保目标目录具备足够的磁盘空间，并允许 Docker 进程读写。
+
+## 常见问题
+
+- `docker info` 失败：先启动 Docker Desktop 或 Docker daemon，再执行 `pnpm run start` 或 `pnpm run docker:up`；这些 pnpm 命令不会启动 Docker 本身。
+- `pnpm run start` 提示已经运行：无需再次启动，使用 `pnpm run status` 查看状态；需要重新加载环境变量时执行 `pnpm run stop`，再执行 `pnpm run start`。如果只启动了部分服务，也先检查对应日志。
+- 前端打不开或显示 5174 等其他端口：查看 `.knowledge-hub-runtime/logs/frontend.log` 中 Vite 实际输出的地址，并检查 5173、3000、8080 等端口是否被其他进程占用。不要同时运行本机后端和容器版后端。
+- 注册、知识管理提示数据库表不存在：确认基础设施已就绪，在项目根目录执行 `pnpm --dir knowledge-hub-backend run migration:run`，然后重启本机后端；容器版则检查 `docker compose logs backend` 中的自动迁移日志。
+- 容器未就绪或镜像拉取失败：先运行 `docker compose ps` 和 `docker compose logs --tail=100 <服务名>` 查看具体原因。示例中的应用、Elasticsearch 和 MinerU 镜像标签位于私有仓库；本地可按上文自行构建，拉取私有镜像则需要先 `docker login`。若提示容器名称冲突，先用 `docker ps -a` 确认旧容器归属，不要直接删除 `volumes` 或不明容器。
+- 问答结果不符合预期：检查 `.env` 中模型开关、API Key、模型地址、文档是否已发布并完成索引，以及登录账号是否具备相应模块权限。修改 `.env` 后应重启对应应用进程或容器。
+
+## 安全与开源
+
+- `.env`、`volumes`、运行日志、克隆的代码库和本地运行状态均已被 Git 忽略；不要用 `git add -f` 提交这些内容。
+- Compose 不提供密码、Token 或加密密钥的默认值，缺少必填变量时会直接拒绝启动。请为不同环境生成独立随机值，并通过服务器密钥管理或权限受限的 `.env` 注入。
+- 数据库、缓存、队列、对象存储和管理界面默认只绑定 `127.0.0.1`。公网部署应使用 HTTPS 反向代理暴露前端，不要直接开放基础设施端口。
+- 在公开仓库前必须扫描当前文件和完整 Git 历史；仅删除当前工作树中的敏感文件不能清除旧提交。
+
+本项目以 Apache License 2.0 发布，详见 [LICENSE](LICENSE)。仓库包含的第三方代码及其许可证信息见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

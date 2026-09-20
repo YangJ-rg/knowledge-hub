@@ -1,0 +1,1574 @@
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import type { UIMessage } from 'ai';
+import type { Response } from 'express';
+import {
+  ConversationContextService,
+  type ConversationContextCompressionStatus,
+} from '../conversation-context/conversation-context.service';
+import { MemoryService } from '../memory/memory.service';
+import { ShortTermMemoryService } from '../memory/short-term-memory.service';
+import { CodeAskService } from '../code/code-ask.service';
+import { LangfuseService } from '../observability/langfuse.service';
+import { AskDocumentDto } from './dto/ask-document.dto';
+import { AnswerContextBuilderService } from './answer-context-builder.service';
+import { AnswerGenerationService } from './answer-generation.service';
+import type {
+  AnswerStreamChunk,
+  GeneratedAnswer,
+  GenerationTelemetry,
+} from './answer-generation.service';
+import { QueryIntentService } from './query-intent.service';
+import { RetrievalService } from './retrieval.service';
+import type {
+  AnswerConfidence,
+  AskDocumentResponse,
+} from './types/answer.types';
+import { AgentSecurityService } from '../security/agent-security.service';
+import type { McpInputRequiredEvent } from './agentic/agentic.types';
+
+@Injectable()
+export class DocumentAskService {
+  private readonly logger = new Logger(DocumentAskService.name);
+
+  constructor(
+    private readonly retrievalService: RetrievalService,
+    private readonly contextBuilder: AnswerContextBuilderService,
+    private readonly answerGeneration: AnswerGenerationService,
+    private readonly queryIntent: QueryIntentService,
+    private readonly memoryService: MemoryService,
+    private readonly langfuse: LangfuseService,
+    private readonly conversationContext: ConversationContextService,
+    private readonly shortTermMemory: ShortTermMemoryService,
+    private readonly codeAsk: CodeAskService,
+    @Optional() private readonly security?: AgentSecurityService,
+  ) {}
+
+  /** 问答总入口：先复用现有检索链路，再把证据上下文交给生成服务。 */
+  async ask(dto: AskDocumentDto): Promise<AskDocumentResponse> {
+    const startedAt = Date.now();
+    const inspection = this.security?.inspectAndAssertInput(
+      String(dto.query ?? ''),
+      dto.userId,
+    ) ?? {
+      normalized: String(dto.query ?? '').trim(),
+      level: 'none' as const,
+      signals: [],
+    };
+    dto.query = inspection.normalized;
+    const originalQuery = inspection.normalized;
+    const auditId = this.security
+      ? await this.security.startAudit({
+          userId: dto.userId,
+          requestType: 'json_ask',
+          query: originalQuery,
+          knowledgeScope: dto.knowledgeScope,
+          inspection,
+        })
+      : null;
+    const operation = this.langfuse.trace(
+      'document.ask',
+      {
+        input: this.traceInput(dto, originalQuery),
+        metadata: this.traceMetadata(dto, 'json'),
+        captureOutput: false,
+      },
+      async () => {
+        const response = this.shouldUseCodeQuestion(dto, originalQuery)
+          ? await this.codeAsk.ask(
+              originalQuery,
+              dto.codeRepositoryId,
+              dto.userId,
+            )
+          : await this.askInternal(dto, originalQuery);
+        this.attachActiveTrace(response);
+        this.recordAskScores(response, startedAt);
+        this.security?.secureResponse(response);
+        if (auditId) {
+          await this.security?.finishAudit(auditId, {
+            status: 'completed',
+            startedAt,
+            response,
+          });
+        }
+        this.langfuse.update({
+          output: {
+            answer: response.answer,
+            confidence: response.confidence,
+            insufficientEvidence: response.insufficientEvidence,
+            retrieval: response.retrieval,
+            citationCount: response.citations.length,
+          },
+        });
+        return response;
+      },
+      this.traceContext(dto),
+    );
+    return Promise.resolve(operation).catch(async (error) => {
+      if (auditId) {
+        await this.security?.finishAudit(auditId, {
+          status: 'failed',
+          startedAt,
+          error,
+        });
+      }
+      throw error;
+    });
+  }
+
+  private async askInternal(
+    dto: AskDocumentDto,
+    originalQuery: string,
+  ): Promise<AskDocumentResponse> {
+    const memoryContext = await this.langfuse.span(
+      'memory.retrieve',
+      {
+        input: { query: originalQuery, userId: dto.userId ?? null },
+        metadata: { limit: 5 },
+      },
+      () => this.buildMemoryContext(dto, originalQuery),
+      'retriever',
+    );
+    const intent = await this.langfuse.span(
+      'query.intent',
+      { input: { query: dto.query } },
+      () => this.queryIntent.judge(dto.query),
+      'chain',
+    );
+    if (!intent.needsRetrieval) {
+      const generated = await this.observeGeneration(
+        'answer.generate_general',
+        {
+          input: {
+            query: originalQuery,
+            hasMemoryContext: Boolean(memoryContext),
+          },
+          metadata: {
+            model: this.answerGeneration.modelName,
+            enabled: this.answerGeneration.isEnabled,
+          },
+        },
+        () =>
+          this.answerGeneration.generateGeneralDetailed(originalQuery, {
+            memoryContext,
+          }),
+      );
+      return this.directResponse(
+        originalQuery,
+        generated.text,
+        intent.reason,
+        generated.telemetry,
+      );
+    }
+
+    const retrieval = await this.langfuse.span(
+      'retrieval.search',
+      {
+        input: {
+          query: intent.rewrittenQuery || dto.query,
+          mode: dto.mode ?? 'auto',
+          topK: dto.topK,
+          userId: dto.userId ?? null,
+        },
+        metadata: { originalQuery },
+      },
+      () =>
+        this.retrievalService.search(
+          this.withRetrievalQuery(dto, intent.rewrittenQuery),
+        ),
+      'retriever',
+    );
+    const answerRetrieval = this.withAnswerQuery(retrieval, originalQuery);
+    const context = this.langfuse.span(
+      'answer.context_build',
+      {
+        input: {
+          resultCount: answerRetrieval.results.length,
+          maxCitations: dto.maxCitations,
+        },
+      },
+      () =>
+        this.contextBuilder.build(answerRetrieval, {
+          maxCitations: dto.maxCitations,
+        }),
+    );
+    const generated = await this.observeGeneration(
+      'answer.generate',
+      {
+        input: {
+          query: answerRetrieval.query,
+          citationCount: context.citations.length,
+          insufficient: context.insufficient,
+          hasMemoryContext: Boolean(memoryContext),
+        },
+        metadata: {
+          model: this.answerGeneration.modelName,
+          enabled: this.answerGeneration.isEnabled,
+        },
+      },
+      () =>
+        this.answerGeneration.generateDetailed(answerRetrieval.query, context, {
+          memoryContext,
+        }),
+    );
+    const answer = generated.text;
+    const answerInsufficient = this.answerIndicatesInsufficient(answer);
+    const citations = answerInsufficient ? [] : context.citations;
+
+    return {
+      query: originalQuery || retrieval.query,
+      answer,
+      citations,
+      confidence: this.confidence({
+        insufficient: context.insufficient || answerInsufficient,
+        citations,
+      }),
+      insufficientEvidence: context.insufficient || answerInsufficient,
+      retrieval: {
+        mode: retrieval.mode,
+        plan: retrieval.plan,
+        ...retrieval.pipeline,
+        ...(retrieval.agent ? { agent: retrieval.agent } : {}),
+      },
+      llm: this.llmInfo(generated.telemetry),
+    };
+  }
+
+  /**
+   * AI SDK UI message stream 版问答入口。
+   *
+   * 输出协议由 AI SDK 的 `pipeUIMessageStreamToResponse` 负责：
+   * - 响应头包含 `x-vercel-ai-ui-message-stream: v1`；
+   * - 答案文本使用 `text-start` / `text-delta` / `text-end`；
+   * - 检索、引用和最终结构化响应通过 `data-*` chunks 透传给前端。
+   */
+  async pipeAskUiMessageStream(
+    dto: AskDocumentDto,
+    response: Response,
+    options: AskUiMessageStreamOptions = {},
+  ) {
+    const { createUIMessageStream, pipeUIMessageStreamToResponse } =
+      await this.loadAiSdk();
+    const inspection = this.security?.inspectAndAssertInput(
+      String(dto.query ?? ''),
+      dto.userId,
+    ) ?? {
+      normalized: String(dto.query ?? '').trim(),
+      level: 'none' as const,
+      signals: [],
+    };
+    dto.query = inspection.normalized;
+    const streamStartedAt = Date.now();
+    const managedAbort = this.security?.createRequestAbortSignal(
+      options.abortSignal,
+    );
+    const auditId = this.security
+      ? await this.security.startAudit({
+          userId: dto.userId,
+          sessionId: options.sessionId,
+          requestType: 'sse_ask',
+          query: inspection.normalized,
+          knowledgeScope: dto.knowledgeScope,
+          inspection,
+        })
+      : null;
+    const originalOnFinish = options.onFinish;
+    options = {
+      ...options,
+      abortSignal: managedAbort?.signal ?? options.abortSignal,
+      onFinish: async (response, lifecycle) => {
+        response.durationMs = Math.max(0, Date.now() - streamStartedAt);
+        const secured = this.security?.secureResponse(response) ?? response;
+        try {
+          const persisted = await originalOnFinish?.(secured, lifecycle);
+          if (auditId) {
+            await this.security?.finishAudit(auditId, {
+              status: 'completed',
+              startedAt: streamStartedAt,
+              response: secured,
+            });
+          }
+          return persisted;
+        } catch (error) {
+          if (auditId) {
+            await this.security?.finishAudit(auditId, {
+              status: 'failed',
+              startedAt: streamStartedAt,
+              response: secured,
+              error,
+            });
+          }
+          throw error;
+        } finally {
+          managedAbort?.dispose();
+        }
+      },
+    };
+    const textId = `answer-${Date.now()}`;
+    const stream = createUIMessageStream<KnowledgeAskUiMessage>({
+      execute: async ({ writer }) =>
+        this.langfuse.trace(
+          'document.ask.stream',
+          {
+            input: this.traceInput(dto, String(dto.query ?? '').trim()),
+            metadata: this.traceMetadata(dto, 'stream'),
+            captureOutput: false,
+          },
+          async () => {
+            const startedAt = Date.now();
+            writer.write({
+              type: 'start',
+              messageMetadata: {
+                query: dto.query,
+                mode: dto.mode ?? 'auto',
+              },
+            });
+            if (options.pendingQuestionId && options.sessionId) {
+              writer.write({
+                type: 'data-pending-question',
+                id: 'pending-question',
+                data: {
+                  sessionId: options.sessionId,
+                  messageId: options.pendingQuestionId,
+                },
+              });
+            }
+            writer.write({
+              type: 'data-status',
+              id: 'status',
+              data: {
+                stage: 'start',
+                message: '正在思考',
+              },
+              transient: true,
+            });
+
+            const originalQuery = String(dto.query ?? '').trim();
+            // 代码问答是独立证据域：不进入文档 Router，也不把源码片段混入知识库引用。
+            if (this.shouldUseCodeQuestion(dto, originalQuery)) {
+              writer.write({
+                type: 'data-status',
+                id: 'status',
+                data: {
+                  stage: 'code_indexing',
+                  message: this.codeAsk.usesDirectAnswer
+                    ? '正在准备 Codex 项目分析'
+                    : '正在检索已同步的代码并生成静态调用链',
+                },
+                transient: true,
+              });
+              let codeContext = this.codeAsk.usesDirectAnswer
+                ? await this.codeAsk.prepareDirect(
+                    originalQuery,
+                    dto.codeRepositoryId,
+                    dto.userId,
+                  )
+                : await this.codeAsk.prepare(
+                    originalQuery,
+                    dto.codeRepositoryId,
+                    dto.userId,
+                  );
+              if (this.codeAsk.usesDirectAnswer) {
+                try {
+                  writer.write({
+                    type: 'data-status',
+                    id: 'status',
+                    data: {
+                      stage: 'code_direct_analysis',
+                      message: '正在分析已导入项目并回答问题',
+                    },
+                    transient: true,
+                  });
+                  const doneData = await this.codeAsk.answerDirect(
+                    originalQuery,
+                    codeContext,
+                    options.abortSignal,
+                  );
+                  if (!doneData)
+                    throw new Error('直接 Codex 项目问答未返回结果');
+                  this.security?.secureResponse(doneData);
+                  this.throwIfAborted(options.abortSignal);
+                  writer.write({
+                    type: 'data-retrieval',
+                    id: 'retrieval',
+                    data: {
+                      query: originalQuery,
+                      mode: 'code',
+                      plan: 'codex_direct',
+                      pipeline: { rrfCandidates: 0, returned: 0 },
+                      agent: null,
+                      resultCount: 0,
+                      context: this.emptyConversationContext(),
+                    },
+                  });
+                  writer.write({
+                    type: 'data-citations',
+                    id: 'citations',
+                    data: {
+                      citations: [],
+                      insufficient: doneData.insufficientEvidence,
+                      insufficientReason: doneData.insufficientEvidence
+                        ? 'Codex 未在当前项目中找到足够可验证证据'
+                        : null,
+                    },
+                  });
+                  writer.write({ type: 'text-start', id: textId });
+                  writer.write({
+                    type: 'text-delta',
+                    id: textId,
+                    delta: doneData.answer,
+                  });
+                  writer.write({ type: 'text-end', id: textId });
+                  this.attachActiveTrace(doneData);
+                  this.recordAskScores(doneData, startedAt);
+                  this.langfuse.update({
+                    output: {
+                      answer: doneData.answer,
+                      confidence: doneData.confidence,
+                      insufficientEvidence: doneData.insufficientEvidence,
+                      code: doneData.code,
+                    },
+                  });
+                  this.throwIfAborted(options.abortSignal);
+                  const persisted = await options.onFinish?.(doneData, {
+                    onContextCompressionStatus: () => undefined,
+                  });
+                  if (persisted?.qaRecordId) {
+                    doneData.observability = {
+                      ...doneData.observability,
+                      qaRecordId: persisted.qaRecordId,
+                    };
+                  }
+                  writer.write({
+                    type: 'data-done',
+                    id: 'done',
+                    data: doneData,
+                  });
+                  writer.write({
+                    type: 'finish',
+                    finishReason: 'stop',
+                    messageMetadata: {
+                      query: originalQuery,
+                      confidence: doneData.confidence,
+                      insufficientEvidence: doneData.insufficientEvidence,
+                    },
+                  });
+                  return;
+                } catch (error) {
+                  this.logger.warn(
+                    `直接 Codex 项目问答失败，回退代码索引问答：${error instanceof Error ? error.message : String(error)}`,
+                  );
+                  this.throwIfAborted(options.abortSignal);
+                  codeContext = await this.codeAsk.prepare(
+                    originalQuery,
+                    dto.codeRepositoryId,
+                    dto.userId,
+                  );
+                  writer.write({
+                    type: 'data-status',
+                    id: 'status',
+                    data: {
+                      stage: 'code_index_fallback',
+                      message: 'Codex 不可用，回退已同步代码索引',
+                    },
+                    transient: true,
+                  });
+                }
+              }
+              writer.write({
+                type: 'data-retrieval',
+                id: 'retrieval',
+                data: {
+                  query: originalQuery,
+                  mode: 'code',
+                  plan: 'static_code',
+                  pipeline: {
+                    rrfCandidates: codeContext.citations.length,
+                    returned: codeContext.citations.length,
+                  },
+                  agent: null,
+                  resultCount: codeContext.citations.length,
+                  context: this.emptyConversationContext(),
+                },
+              });
+              const codeEvidence = this.codeAsk.evidenceText(
+                codeContext.citations,
+              );
+              const codeChain = this.codeAsk.callChainText(
+                codeContext.callChain,
+              );
+              // 不提前推送 data-code：此时只是候选源码，还没有经过回答生成和引用校验。
+              // 最终的 data-done 会携带 CodeAskService.toResponse() 产出的有效代码分析，
+              // 前端据此在回答完成后再展示调用链和源码证据。
+              writer.write({
+                type: 'data-citations',
+                id: 'citations',
+                data: {
+                  citations: [],
+                  insufficient: codeContext.citations.length === 0,
+                  insufficientReason:
+                    codeContext.citations.length === 0
+                      ? '未找到可验证的代码证据'
+                      : null,
+                },
+              });
+              writer.write({ type: 'text-start', id: textId });
+              const generated = await this.consumeGenerationStream(
+                'answer.generate_code_stream',
+                {
+                  input: {
+                    query: originalQuery,
+                    citationCount: codeContext.citations.length,
+                    callChainLength: codeContext.callChain.length,
+                  },
+                  metadata: {
+                    model: this.answerGeneration.modelName,
+                    enabled: this.answerGeneration.isEnabled,
+                  },
+                },
+                () =>
+                  this.answerGeneration.generateCodeStream(originalQuery, {
+                    evidenceText: codeEvidence,
+                    callChainText: codeChain,
+                    fallbackText: codeContext.fallbackText,
+                    deterministicAnswer: codeContext.diagnostics.countQuery
+                      ? codeContext.fallbackText
+                      : undefined,
+                    abortSignal: options.abortSignal,
+                  }),
+                (delta) =>
+                  writer.write({ type: 'text-delta', id: textId, delta }),
+                options.abortSignal,
+              );
+              this.throwIfAborted(options.abortSignal);
+              const doneData = this.codeAsk.toResponse(codeContext, generated);
+              writer.write({ type: 'text-end', id: textId });
+              this.attachActiveTrace(doneData);
+              this.recordAskScores(doneData, startedAt);
+              this.langfuse.update({
+                output: {
+                  answer: doneData.answer,
+                  confidence: doneData.confidence,
+                  insufficientEvidence: doneData.insufficientEvidence,
+                  code: doneData.code,
+                },
+              });
+              this.throwIfAborted(options.abortSignal);
+              const persisted = await options.onFinish?.(doneData, {
+                onContextCompressionStatus: () => undefined,
+              });
+              if (persisted?.qaRecordId) {
+                doneData.observability = {
+                  ...doneData.observability,
+                  qaRecordId: persisted.qaRecordId,
+                };
+              }
+              writer.write({ type: 'data-done', id: 'done', data: doneData });
+              writer.write({
+                type: 'finish',
+                finishReason: 'stop',
+                messageMetadata: {
+                  query: originalQuery,
+                  confidence: doneData.confidence,
+                  insufficientEvidence: doneData.insufficientEvidence,
+                },
+              });
+              return;
+            }
+            const onContextCompressionStatus = (
+              compression: ConversationContextCompressionStatus,
+            ) => {
+              writer.write({
+                type: 'data-status',
+                id: 'context-compression',
+                data: this.contextCompressionStatusData(compression),
+                transient: true,
+              });
+            };
+            const shortTermMemoryContext = await this.langfuse.span(
+              'memory.short_term.retrieve',
+              {
+                input: {
+                  sessionId: options.sessionId ?? null,
+                  query: originalQuery,
+                },
+                metadata: { limit: 8 },
+                captureOutput: false,
+              },
+              () =>
+                this.buildShortTermMemoryContext(
+                  options.sessionId,
+                  originalQuery,
+                ),
+              'retriever',
+            );
+            const conversation = await this.conversationContext.prepareForTurn(
+              options.sessionId,
+              originalQuery,
+              {
+                onCompressionStatus: onContextCompressionStatus,
+                additionalQueryContext: shortTermMemoryContext,
+              },
+            );
+            const routingQuery = conversation.standaloneQuery || originalQuery;
+            const mcpInputRequests: Array<
+              Record<string, unknown> & { requestId: string }
+            > = [];
+            const memoryContext = await this.langfuse.span(
+              'memory.retrieve',
+              {
+                input: { query: originalQuery, userId: dto.userId ?? null },
+                metadata: { limit: 5 },
+              },
+              () => this.buildMemoryContext(dto, routingQuery),
+              'retriever',
+            );
+            const intent = await this.langfuse.span(
+              'query.intent',
+              {
+                input: {
+                  query: routingQuery,
+                  originalQuery,
+                  queryRewritten: conversation.stats.queryRewritten,
+                },
+              },
+              () => this.queryIntent.judge(routingQuery),
+              'chain',
+            );
+            if (!intent.needsRetrieval) {
+              const retrieval = this.directRetrieval(intent.reason);
+              writer.write({
+                type: 'data-retrieval',
+                id: 'retrieval',
+                data: {
+                  query: originalQuery,
+                  mode: retrieval.mode,
+                  plan: retrieval.plan,
+                  pipeline: this.emptyPipeline(),
+                  agent: retrieval.agent ?? null,
+                  resultCount: 0,
+                  context: conversation.stats,
+                },
+              });
+              writer.write({
+                type: 'data-citations',
+                id: 'citations',
+                data: {
+                  citations: [],
+                  insufficient: false,
+                  insufficientReason: null,
+                },
+              });
+
+              let answer = '';
+              writer.write({ type: 'text-start', id: textId });
+              const generated = await this.consumeGenerationStream(
+                'answer.generate_general_stream',
+                {
+                  input: {
+                    query: originalQuery,
+                    hasMemoryContext: Boolean(memoryContext),
+                    hasShortTermMemoryContext: Boolean(shortTermMemoryContext),
+                  },
+                  metadata: {
+                    model: this.answerGeneration.modelName,
+                    enabled: this.answerGeneration.isEnabled,
+                  },
+                },
+                () =>
+                  this.answerGeneration.generateGeneralStream(originalQuery, {
+                    memoryContext,
+                    shortTermMemoryContext,
+                    conversationContext: conversation.text,
+                    abortSignal: options.abortSignal,
+                  }),
+                (delta) => {
+                  answer += delta;
+                  writer.write({
+                    type: 'text-delta',
+                    id: textId,
+                    delta,
+                  });
+                },
+                options.abortSignal,
+              );
+              this.throwIfAborted(options.abortSignal);
+              answer = generated.text;
+              writer.write({ type: 'text-end', id: textId });
+
+              const doneData = this.directResponse(
+                originalQuery,
+                answer,
+                intent.reason,
+                generated.telemetry,
+              );
+              this.attachActiveTrace(doneData);
+              this.recordAskScores(doneData, startedAt);
+              this.langfuse.update({
+                output: {
+                  answer,
+                  confidence: doneData.confidence,
+                  insufficientEvidence: doneData.insufficientEvidence,
+                  retrieval: doneData.retrieval,
+                  citationCount: doneData.citations.length,
+                  conversationContext: conversation.stats,
+                },
+              });
+              this.throwIfAborted(options.abortSignal);
+              const persisted = await options.onFinish?.(doneData, {
+                onContextCompressionStatus,
+              });
+              if (persisted?.qaRecordId) {
+                doneData.observability = {
+                  ...doneData.observability,
+                  qaRecordId: persisted.qaRecordId,
+                };
+              }
+              writer.write({
+                type: 'data-done',
+                id: 'done',
+                data: doneData,
+              });
+              writer.write({
+                type: 'finish',
+                finishReason: 'stop',
+                messageMetadata: {
+                  query: originalQuery,
+                  confidence: doneData.confidence,
+                  insufficientEvidence: false,
+                },
+              });
+              return;
+            }
+
+            const retrieval = await this.langfuse.span(
+              'retrieval.search',
+              {
+                input: {
+                  query: intent.rewrittenQuery || routingQuery,
+                  mode: dto.mode ?? 'auto',
+                  topK: dto.topK,
+                  userId: dto.userId ?? null,
+                },
+                metadata: { originalQuery },
+              },
+              () =>
+                this.retrievalService.search(
+                  this.withRetrievalQuery(
+                    dto,
+                    intent.rewrittenQuery || routingQuery,
+                  ),
+                  {
+                    onMcpToolCall: (event) => {
+                      writer.write({
+                        type: 'data-mcp-call',
+                        id: `mcp-call-${event.id}`,
+                        data: event,
+                      });
+                    },
+                    onMcpInputRequired: async (request) => {
+                      const created =
+                        await options.onMcpInputRequired?.(request);
+                      if (
+                        created &&
+                        !mcpInputRequests.some(
+                          (item) => item.requestId === created.requestId,
+                        )
+                      ) {
+                        mcpInputRequests.push(created);
+                      }
+                      return created;
+                    },
+                  },
+              ),
+              'retriever',
+            );
+            if (mcpInputRequests.length) {
+              const toolNames = [...new Set(
+                mcpInputRequests.map((request) =>
+                  String(request.tool || 'MCP 工具'),
+                ),
+              )];
+              const answer = `为继续调用 ${toolNames.join('、')}，请在下方补充并确认参数。`;
+              const answerRetrieval = this.withAnswerQuery(
+                retrieval,
+                routingQuery,
+              );
+              writer.write({
+                type: 'data-retrieval',
+                id: 'retrieval',
+                data: {
+                  query: retrieval.query,
+                  mode: retrieval.mode,
+                  plan: retrieval.plan,
+                  pipeline: retrieval.pipeline,
+                  agent: retrieval.agent ?? null,
+                  resultCount: retrieval.results.length,
+                  context: conversation.stats,
+                },
+              });
+              writer.write({
+                type: 'data-citations',
+                id: 'citations',
+                data: {
+                  citations: [],
+                  insufficient: true,
+                  insufficientReason: '等待补充 MCP 工具调用参数',
+                },
+              });
+              writer.write({ type: 'text-start', id: textId });
+              writer.write({ type: 'text-delta', id: textId, delta: answer });
+              writer.write({ type: 'text-end', id: textId });
+              for (const request of mcpInputRequests) {
+                writer.write({
+                  type: 'data-mcp-input-request',
+                  id: `mcp-input-${request.requestId}`,
+                  data: request,
+                });
+              }
+
+              const doneData: AskDocumentResponse = {
+                query: originalQuery,
+                answer,
+                citations: [],
+                confidence: 'low',
+                insufficientEvidence: true,
+                retrieval: {
+                  mode: answerRetrieval.mode,
+                  plan: answerRetrieval.plan,
+                  ...answerRetrieval.pipeline,
+                  ...(answerRetrieval.agent
+                    ? { agent: answerRetrieval.agent }
+                    : {}),
+                },
+                llm: this.llmInfo(),
+              };
+              this.attachActiveTrace(doneData);
+              writer.write({ type: 'data-done', id: 'done', data: doneData });
+              writer.write({
+                type: 'finish',
+                finishReason: 'stop',
+                messageMetadata: {
+                  query: originalQuery,
+                  confidence: doneData.confidence,
+                  insufficientEvidence: true,
+                },
+              });
+              // createUIMessageStream 只有在 execute 返回后才会真正关闭 HTTP 流。
+              // 补参卡已经可用，持久化与审计放到后台，不能继续占用前端的
+              // streaming 状态。
+              const persistMcpInputPrompt = options.onFinish?.(doneData, {
+                onContextCompressionStatus,
+              });
+              void Promise.resolve(persistMcpInputPrompt).catch((error) => {
+                const message = error instanceof Error ? error.message : String(error);
+                this.logger.warn(`MCP 补参提示持久化失败：${message}`);
+              });
+              return;
+            }
+            const answerRetrieval = this.withAnswerQuery(
+              retrieval,
+              routingQuery,
+            );
+            writer.write({
+              type: 'data-retrieval',
+              id: 'retrieval',
+              data: {
+                query: retrieval.query,
+                mode: retrieval.mode,
+                plan: retrieval.plan,
+                pipeline: retrieval.pipeline,
+                agent: retrieval.agent ?? null,
+                resultCount: retrieval.results.length,
+                context: conversation.stats,
+              },
+            });
+
+            const context = this.langfuse.span(
+              'answer.context_build',
+              {
+                input: {
+                  resultCount: answerRetrieval.results.length,
+                  maxCitations: dto.maxCitations,
+                },
+              },
+              () =>
+                this.contextBuilder.build(answerRetrieval, {
+                  maxCitations: dto.maxCitations,
+                }),
+            );
+            writer.write({
+              type: 'data-citations',
+              id: 'citations',
+              data: {
+                citations: context.citations,
+                insufficient: context.insufficient,
+                insufficientReason: context.insufficientReason ?? null,
+              },
+            });
+
+            let answer = '';
+            writer.write({ type: 'text-start', id: textId });
+
+            const generated = await this.consumeGenerationStream(
+              'answer.generate_stream',
+              {
+                input: {
+                  query: originalQuery,
+                  citationCount: context.citations.length,
+                  insufficient: context.insufficient,
+                  hasMemoryContext: Boolean(memoryContext),
+                  hasShortTermMemoryContext: Boolean(shortTermMemoryContext),
+                },
+                metadata: {
+                  model: this.answerGeneration.modelName,
+                  enabled: this.answerGeneration.isEnabled,
+                },
+              },
+              () =>
+                this.answerGeneration.generateStream(originalQuery, context, {
+                  memoryContext,
+                  shortTermMemoryContext,
+                  conversationContext: conversation.text,
+                  abortSignal: options.abortSignal,
+                }),
+              (delta) => {
+                answer += delta;
+                writer.write({
+                  type: 'text-delta',
+                  id: textId,
+                  delta,
+                });
+              },
+              options.abortSignal,
+            );
+            this.throwIfAborted(options.abortSignal);
+            answer = generated.text;
+
+            writer.write({ type: 'text-end', id: textId });
+            const answerInsufficient = this.answerIndicatesInsufficient(answer);
+            const citations = answerInsufficient ? [] : context.citations;
+            const insufficientEvidence =
+              context.insufficient || answerInsufficient;
+
+            const doneData: AskDocumentResponse = {
+              query: originalQuery,
+              answer,
+              citations,
+              confidence: this.confidence({
+                insufficient: insufficientEvidence,
+                citations,
+              }),
+              insufficientEvidence,
+              retrieval: {
+                mode: retrieval.mode,
+                plan: retrieval.plan,
+                ...retrieval.pipeline,
+                ...(retrieval.agent ? { agent: retrieval.agent } : {}),
+              },
+              llm: this.llmInfo(generated.telemetry),
+            };
+            this.attachActiveTrace(doneData);
+            this.recordAskScores(doneData, startedAt);
+            this.langfuse.update({
+              output: {
+                answer,
+                confidence: doneData.confidence,
+                insufficientEvidence: doneData.insufficientEvidence,
+                retrieval: doneData.retrieval,
+                citationCount: doneData.citations.length,
+                conversationContext: conversation.stats,
+              },
+            });
+
+            this.throwIfAborted(options.abortSignal);
+            const persisted = await options.onFinish?.(doneData, {
+              onContextCompressionStatus,
+            });
+            if (persisted?.qaRecordId) {
+              doneData.observability = {
+                ...doneData.observability,
+                qaRecordId: persisted.qaRecordId,
+              };
+            }
+            writer.write({
+              type: 'data-done',
+              id: 'done',
+              data: doneData,
+            });
+            writer.write({
+              type: 'finish',
+              finishReason: 'stop',
+              messageMetadata: {
+                query: originalQuery,
+                confidence: doneData.confidence,
+                insufficientEvidence: doneData.insufficientEvidence,
+              },
+            });
+          },
+          this.traceContext(dto, options.sessionId),
+        ),
+      onError: (error) => {
+        managedAbort?.dispose();
+        if (auditId) {
+          void this.security?.finishAudit(auditId, {
+            status: options.abortSignal?.aborted ? 'aborted' : 'failed',
+            startedAt: streamStartedAt,
+            error,
+          });
+        }
+        return error instanceof Error ? error.message : '问答流式响应失败';
+      },
+    });
+
+    return pipeUIMessageStreamToResponse({
+      response,
+      stream,
+    });
+  }
+
+  private async loadAiSdk() {
+    /*
+     * AI SDK v7 发布为 ESM。运行时按需加载，避免 Jest/CJS 环境在导入
+     * service 文件时直接解析 ESM 依赖。
+     */
+    const { createUIMessageStream, pipeUIMessageStreamToResponse } =
+      await import('ai');
+
+    return { createUIMessageStream, pipeUIMessageStreamToResponse };
+  }
+
+  private traceInput(dto: AskDocumentDto, query: string) {
+    return {
+      query,
+      mode: dto.mode ?? 'auto',
+      topK: dto.topK,
+      maxCitations: dto.maxCitations,
+      userId: dto.userId ?? null,
+      teamCount: dto.teamIds?.length ?? 0,
+      role: dto.role ?? null,
+    };
+  }
+
+  private shouldUseCodeQuestion(dto: AskDocumentDto, query: string) {
+    if (dto.knowledgeScope === 'knowledge') return false;
+    if (dto.knowledgeScope === 'code') return true;
+    // 兼容旧测试替身和未启用代码模块的部署：没有自动路由器时按普通知识问答处理。
+    return this.codeAsk?.isCodeQuestion?.(query) ?? false;
+  }
+
+  private traceMetadata(dto: AskDocumentDto, channel: 'json' | 'stream') {
+    return {
+      channel,
+      mode: dto.mode ?? 'auto',
+      hasUserContext: Boolean(dto.userId || dto.teamIds?.length || dto.role),
+      llmEnabled: this.answerGeneration.isEnabled,
+      answerModel: this.answerGeneration.modelName,
+    };
+  }
+
+  private traceContext(dto: AskDocumentDto, sessionId?: string) {
+    return {
+      userId: this.langfuse.toTraceUserId(dto.userId),
+      sessionId,
+      tags: [
+        dto.knowledgeScope === 'code' ? 'code-qa' : 'knowledge-qa',
+        dto.mode ?? 'auto',
+      ],
+      metadata: {
+        channel: sessionId ? 'chat' : 'document',
+      },
+    };
+  }
+
+  private recordAskScores(response: AskDocumentResponse, startedAt: number) {
+    const latencyMs = Date.now() - startedAt;
+    if (response.code) {
+      this.langfuse.scoreActiveTrace([
+        { name: 'ops.latency_ms', value: latencyMs, metadata: { unit: 'ms' } },
+        {
+          name: 'ops.code_evidence_count',
+          value: response.code.citations.length,
+        },
+        {
+          name: 'ops.call_chain_depth',
+          value: Math.max(
+            0,
+            ...response.code.callChain.map((node) => node.depth),
+          ),
+        },
+        {
+          name: 'quality.code_evidence_state',
+          value: response.insufficientEvidence ? 'insufficient' : 'sufficient',
+        },
+        {
+          name: 'quality.code_citation_validity',
+          value: response.code.validation.valid ? 'pass' : 'fail',
+        },
+      ]);
+      return;
+    }
+    const isDirect = response.retrieval.plan === 'direct';
+    const citationValidation = this.validateCitations(response);
+    this.langfuse.scoreActiveTrace([
+      {
+        name: 'ops.latency_ms',
+        value: latencyMs,
+        metadata: { unit: 'ms' },
+      },
+      {
+        name: 'ops.used_retrieval',
+        value: isDirect ? 'no' : 'yes',
+      },
+      {
+        name: 'ops.retrieval_result_count',
+        value: response.retrieval.returned,
+      },
+      {
+        name: 'behavior.evidence_state',
+        value: response.insufficientEvidence ? 'insufficient' : 'sufficient',
+      },
+      {
+        name: 'quality.citation_presence',
+        value:
+          isDirect || response.insufficientEvidence
+            ? 'not_applicable'
+            : response.citations.length > 0
+              ? 'pass'
+              : 'fail',
+        comment: isDirect
+          ? 'Direct answer does not require citations.'
+          : undefined,
+      },
+      {
+        name: 'quality.citation_index_validity',
+        value: citationValidation.applicable
+          ? citationValidation.valid
+            ? 'pass'
+            : 'fail'
+          : 'not_applicable',
+        comment: citationValidation.comment,
+      },
+    ]);
+  }
+
+  private validateCitations(response: AskDocumentResponse) {
+    const answerIndexes = Array.from(response.answer.matchAll(/\[(\d+)]/g)).map(
+      (match) => Number(match[1]),
+    );
+    if (
+      (response.retrieval.plan === 'direct' || response.insufficientEvidence) &&
+      !answerIndexes.length
+    ) {
+      return {
+        applicable: false,
+        valid: true,
+        comment: 'No citation validation required.',
+      };
+    }
+
+    const citationIndexes = new Set(
+      response.citations
+        .map((citation) => citation.index)
+        .filter((index) => Number.isInteger(index) && index > 0),
+    );
+    if (!answerIndexes.length) {
+      return {
+        applicable: true,
+        valid: false,
+        comment: 'Answer did not include citation markers.',
+      };
+    }
+
+    const invalidIndexes = answerIndexes.filter(
+      (index) => !citationIndexes.has(index),
+    );
+
+    return {
+      applicable: true,
+      valid: invalidIndexes.length === 0,
+      comment: invalidIndexes.length
+        ? `Invalid citation indexes: ${invalidIndexes.join(', ')}`
+        : undefined,
+    };
+  }
+
+  private async buildMemoryContext(dto: AskDocumentDto, query: string) {
+    try {
+      const memories = await this.memoryService.retrieveForQuery({
+        userId: dto.userId,
+        query,
+        limit: 5,
+      });
+
+      return this.memoryService.formatForPrompt(memories);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`用户记忆召回失败，已跳过：${message}`);
+      return '';
+    }
+  }
+
+  private async buildShortTermMemoryContext(
+    sessionId: string | undefined,
+    query: string,
+  ) {
+    try {
+      const memories = await this.shortTermMemory.retrieveForQuery({
+        sessionId,
+        query,
+      });
+      return this.shortTermMemory.formatForPrompt(memories);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`短时记忆召回失败，已跳过：${message}`);
+      return '';
+    }
+  }
+
+  private confidence(context: {
+    insufficient: boolean;
+    citations: unknown[];
+  }): AnswerConfidence {
+    if (context.insufficient || !context.citations.length) return 'low';
+
+    if (context.citations.length >= 2) return 'high';
+
+    return 'medium';
+  }
+
+  private observeGeneration(
+    name: string,
+    attributes: {
+      input?: unknown;
+      metadata?: Record<string, unknown>;
+    },
+    generate: () => Promise<GeneratedAnswer>,
+  ) {
+    const prompt = this.generationPrompt(name);
+    return this.langfuse.span(
+      name,
+      {
+        ...attributes,
+        metadata: {
+          ...attributes.metadata,
+          promptName: prompt.name,
+          promptVersion: prompt.version,
+        },
+        model: this.answerGeneration.modelName ?? undefined,
+        version: `${prompt.name}@${prompt.version}`,
+        captureOutput: false,
+      },
+      async () => {
+        const result = await generate();
+        const generated: GeneratedAnswer = {
+          ...result,
+          telemetry: { ...result.telemetry, prompt },
+        };
+        this.updateGenerationObservation(generated);
+        return generated;
+      },
+      'generation',
+    );
+  }
+
+  private consumeGenerationStream(
+    name: string,
+    attributes: {
+      input?: unknown;
+      metadata?: Record<string, unknown>;
+    },
+    createStream: () => AsyncGenerator<AnswerStreamChunk>,
+    onDelta: (delta: string) => void,
+    abortSignal?: AbortSignal,
+  ) {
+    const prompt = this.generationPrompt(name);
+    return this.langfuse.span(
+      name,
+      {
+        ...attributes,
+        metadata: {
+          ...attributes.metadata,
+          promptName: prompt.name,
+          promptVersion: prompt.version,
+        },
+        model: this.answerGeneration.modelName ?? undefined,
+        version: `${prompt.name}@${prompt.version}`,
+        captureOutput: false,
+      },
+      async () => {
+        let text = '';
+        let telemetry: GenerationTelemetry | undefined;
+        for await (const chunk of createStream()) {
+          this.throwIfAborted(abortSignal);
+          if (chunk.type === 'delta') {
+            onDelta(chunk.text);
+            text += chunk.text;
+            continue;
+          }
+          text = chunk.text;
+          telemetry = chunk.telemetry;
+        }
+
+        const generated: GeneratedAnswer = {
+          text,
+          telemetry: {
+            ...(telemetry ?? {
+              model: this.answerGeneration.modelName,
+              fallback: true,
+              fallbackReason: 'empty_response',
+            }),
+            prompt,
+          },
+        };
+        this.updateGenerationObservation(generated);
+        return generated;
+      },
+      'generation',
+    );
+  }
+
+  private throwIfAborted(abortSignal?: AbortSignal) {
+    if (!abortSignal?.aborted) return;
+    const error = new Error('问答请求已停止');
+    error.name = 'AbortError';
+    throw error;
+  }
+
+  private updateGenerationObservation(generated: GeneratedAnswer) {
+    const telemetry = generated.telemetry;
+    this.langfuse.update({
+      output: generated.text,
+      model: telemetry.model ?? undefined,
+      usageDetails: telemetry.usageDetails,
+      completionStartTime: telemetry.completionStartTime,
+      metadata: {
+        fallback: telemetry.fallback,
+        fallbackReason: telemetry.fallbackReason ?? null,
+        finishReason: telemetry.finishReason ?? null,
+        promptName: telemetry.prompt?.name ?? null,
+        promptVersion: telemetry.prompt?.version ?? null,
+      },
+      level:
+        telemetry.fallbackReason === 'provider_error' ? 'WARNING' : undefined,
+      statusMessage: telemetry.errorMessage,
+    });
+  }
+
+  private llmInfo(telemetry?: GenerationTelemetry) {
+    return {
+      enabled: this.answerGeneration.isEnabled,
+      model: telemetry?.model ?? this.answerGeneration.modelName,
+      ...(telemetry
+        ? {
+            fallback: telemetry.fallback,
+            ...(telemetry.fallbackReason
+              ? { fallbackReason: telemetry.fallbackReason }
+              : {}),
+            ...(telemetry.finishReason
+              ? { finishReason: telemetry.finishReason }
+              : {}),
+            ...(telemetry.usageDetails
+              ? { usage: telemetry.usageDetails }
+              : {}),
+            ...(telemetry.prompt ? { prompt: telemetry.prompt } : {}),
+          }
+        : {}),
+    };
+  }
+
+  private attachActiveTrace(response: AskDocumentResponse) {
+    const traceId = this.langfuse.activeTraceId;
+    if (!traceId) return;
+    response.observability = { ...response.observability, traceId };
+  }
+
+  private generationPrompt(name: string) {
+    return name.includes('general')
+      ? { name: 'general-answer', version: 1 }
+      : { name: 'rag-answer', version: 1 };
+  }
+
+  private directResponse(
+    query: string,
+    answer: string,
+    reason: string,
+    telemetry?: GenerationTelemetry,
+  ): AskDocumentResponse {
+    return {
+      query,
+      answer,
+      citations: [],
+      confidence: 'medium',
+      insufficientEvidence: false,
+      retrieval: this.directRetrieval(reason),
+      llm: this.llmInfo(telemetry),
+    };
+  }
+
+  private withRetrievalQuery(dto: AskDocumentDto, rewrittenQuery?: string) {
+    const query = String(rewrittenQuery ?? '').trim();
+    if (!query) return dto;
+
+    return {
+      ...dto,
+      query,
+    };
+  }
+
+  private withAnswerQuery<T extends { query: string }>(
+    retrieval: T,
+    originalQuery: string,
+  ): T {
+    const query = originalQuery.trim();
+    if (!query || query === retrieval.query) return retrieval;
+
+    return {
+      ...retrieval,
+      query,
+    };
+  }
+
+  private directRetrieval(reason: string) {
+    return {
+      mode: 'auto' as const,
+      plan: 'direct' as const,
+      ...this.emptyPipeline(),
+      agent: {
+        rounds: [
+          {
+            round: 1,
+            steps: [],
+            sufficient: true,
+            reason: `无需调用知识库检索：${reason}`,
+          },
+        ],
+      },
+    };
+  }
+
+  private emptyPipeline() {
+    return {
+      vectorHits: 0,
+      bm25Hits: 0,
+      graphHits: 0,
+      rrfCandidates: 0,
+      reranked: 0,
+      returned: 0,
+      crossEncoderEnabled: false,
+    };
+  }
+
+  private emptyConversationContext() {
+    return {
+      enabled: false,
+      snapshotVersion: 0,
+      coveredThroughSequence: 0,
+      recentMessageCount: 0,
+      estimatedTokens: 0,
+      budgetTokens: 0,
+      compacted: false,
+      truncated: false,
+      queryRewritten: false,
+    };
+  }
+
+  private contextCompressionStatusData(
+    compression: ConversationContextCompressionStatus,
+  ): KnowledgeAskStatusData {
+    if (compression.phase === 'started') {
+      return {
+        stage: 'context_compressing',
+        message:
+          compression.reason === 'soft_threshold'
+            ? '正在压缩较早的对话，以便继续保留上下文'
+            : '对话较长，正在压缩上下文',
+        compression,
+      };
+    }
+
+    return {
+      stage: 'context_ready',
+      message:
+        compression.phase === 'completed'
+          ? '上下文压缩完成'
+          : '上下文压缩未完成，已保留最近对话',
+      compression,
+    };
+  }
+
+  private answerIndicatesInsufficient(answer: string) {
+    return /(?:当前知识库)?证据不足|无法可靠回答|未包含|没有(?:命中|提供|包含).*证据/.test(
+      answer,
+    );
+  }
+}
+
+interface KnowledgeAskStatusData {
+  stage:
+    | 'start'
+    | 'context_compressing'
+    | 'context_ready'
+    | 'code_indexing'
+    | 'code_direct_analysis'
+    | 'code_index_fallback';
+  message: string;
+  compression?: ConversationContextCompressionStatus;
+}
+
+type KnowledgeAskUiMessage = UIMessage<
+  {
+    query?: string;
+    mode?: string;
+    confidence?: AnswerConfidence;
+    insufficientEvidence?: boolean;
+  },
+  {
+    status: KnowledgeAskStatusData;
+    retrieval: {
+      query: string;
+      mode: string;
+      plan: string;
+      pipeline: unknown;
+      agent: unknown;
+      resultCount: number;
+      context: {
+        enabled: boolean;
+        snapshotVersion: number;
+        coveredThroughSequence: number;
+        recentMessageCount: number;
+        estimatedTokens: number;
+        budgetTokens: number;
+        compacted: boolean;
+        truncated: boolean;
+        queryRewritten: boolean;
+      };
+    };
+    citations: {
+      citations: AskDocumentResponse['citations'];
+      insufficient: boolean;
+      insufficientReason: string | null;
+    };
+    code: AskDocumentResponse['code'] | null;
+    done: AskDocumentResponse;
+    'mcp-call': import('./agentic/agentic.types').McpToolCallEvent;
+    'mcp-input-request': Record<string, unknown> & { requestId: string };
+    'pending-question': { sessionId: string; messageId: string };
+  }
+>;
+
+interface AskUiMessageStreamOptions {
+  sessionId?: string;
+  pendingQuestionId?: string;
+  abortSignal?: AbortSignal;
+  onMcpInputRequired?: (
+    request: McpInputRequiredEvent,
+  ) => Promise<Record<string, unknown> & { requestId: string }>;
+  onFinish?: (
+    response: AskDocumentResponse,
+    lifecycle: {
+      onContextCompressionStatus: (
+        status: ConversationContextCompressionStatus,
+      ) => void;
+    },
+  ) => void | { qaRecordId?: string } | Promise<void | { qaRecordId?: string }>;
+}

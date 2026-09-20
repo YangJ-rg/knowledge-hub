@@ -1,0 +1,51 @@
+[extend]
+useDefault = true
+
+# These are reviewed files from the vendored Mem0 snapshot. The telemetry keys
+# are public upstream project identifiers; the remaining matches are fake test
+# values or documentation placeholders. Keep this list path-specific so new
+# files and all Knowledge Hub-owned code continue to receive full scanning.
+[[allowlists]]
+description = "Reviewed Mem0 public telemetry keys and test fixtures"
+targetRules = ["generic-api-key"]
+paths = [
+  '''^knowledge-hub-backend/mem0/cli/node/src/telemetry\.ts$''',
+  '''^knowledge-hub-backend/mem0/cli/python/src/mem0_cli/telemetry\.py$''',
+  '''^knowledge-hub-backend/mem0/cli/python/tests/conftest\.py$''',
+  '''^knowledge-hub-backend/mem0/cli/python/tests/test_commands\.py$''',
+  '''^knowledge-hub-backend/mem0/docs/docs\.json$''',
+  '''^knowledge-hub-backend/mem0/examples/yt-assistant-chrome/src/background\.js$''',
+  '''^knowledge-hub-backend/mem0/integrations/agent-plugin-core/README\.md$''',
+  '''^knowledge-hub-backend/mem0/integrations/agent-plugin-core/python/telemetry\.py$''',
+  '''^knowledge-hub-backend/mem0/integrations/agent-plugin-core/tests/test_conformance\.py$''',
+  '''^knowledge-hub-backend/mem0/integrations/agent-plugin-core/typescript/src/telemetry\.ts$''',
+  '''^knowledge-hub-backend/mem0/integrations/agent-plugin-core/typescript/tests/lifecycle\.test\.ts$''',
+  '''^knowledge-hub-backend/mem0/integrations/agent-plugin-core/typescript/tests/telemetry\.test\.ts$''',
+  '''^knowledge-hub-backend/mem0/integrations/antigravity-plugin/core/telemetry\.py$''',
+  '''^knowledge-hub-backend/mem0/integrations/claude-code-plugin/core/telemetry\.py$''',
+  '''^knowledge-hub-backend/mem0/integrations/claude-code-plugin/tests/test_memory_core\.py$''',
+  '''^knowledge-hub-backend/mem0/integrations/claude-code-plugin/tests/test_telemetry\.py$''',
+  '''^knowledge-hub-backend/mem0/integrations/codex-plugin/core/telemetry\.py$''',
+  '''^knowledge-hub-backend/mem0/integrations/cursor-plugin/core/telemetry\.py$''',
+  '''^knowledge-hub-backend/mem0/integrations/kimi-plugin/core/telemetry\.py$''',
+  '''^knowledge-hub-backend/mem0/integrations/mem0-agent-plugin/core/telemetry\.py$''',
+  '''^knowledge-hub-backend/mem0/integrations/openclaw/tests/json-helpers\.test\.ts$''',
+  '''^knowledge-hub-backend/mem0/integrations/opencode-plugin/telemetry\.ts$''',
+  '''^knowledge-hub-backend/mem0/mem0-ts/src/client/telemetry\.ts$''',
+  '''^knowledge-hub-backend/mem0/mem0-ts/src/client/tests/helpers\.ts$''',
+  '''^knowledge-hub-backend/mem0/mem0-ts/src/client/tests/integration/initialization\.test\.ts$''',
+  '''^knowledge-hub-backend/mem0/mem0-ts/src/oss/src/utils/telemetry\.ts$''',
+  '''^knowledge-hub-backend/mem0/mem0/memory/telemetry\.py$''',
+  '''^knowledge-hub-backend/mem0/scripts/oss-to-platform-migrate\.sh$''',
+  '''^knowledge-hub-backend/mem0/server/telemetry\.py$''',
+]
+
+[[allowlists]]
+description = "Reviewed Mem0 documentation authentication placeholders"
+targetRules = ["curl-auth-header"]
+paths = [
+  '''^knowledge-hub-backend/mem0/docs/migration/platform-v2-to-v3\.mdx$''',
+  '''^knowledge-hub-backend/mem0/docs/open-source/features/rest-api\.mdx$''',
+  '''^knowledge-hub-backend/mem0/docs/platform/features/memory-export\.mdx$''',
+  '''^knowledge-hub-backend/mem0/docs/platform/features/timestamp\.mdx$''',
+]

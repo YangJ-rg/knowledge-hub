@@ -1,0 +1,24 @@
+{
+  "name": "knowledge-hub",
+  "version": "0.0.1",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Knowledge Hub monorepo commands",
+  "scripts": {
+    "install:all": "bash scripts/knowledge-hub.sh install",
+    "dev": "bash scripts/knowledge-hub.sh start",
+    "start": "bash scripts/knowledge-hub.sh start",
+    "stop": "bash scripts/knowledge-hub.sh stop",
+    "status": "bash scripts/knowledge-hub.sh status",
+    "build": "bash scripts/knowledge-hub.sh build",
+    "docker:config": "docker compose config",
+    "docker:build": "bash scripts/docker-images.sh build",
+    "docker:push": "node scripts/docker-release.mjs",
+    "docker:release": "node scripts/docker-release.mjs",
+    "docker:release:plan": "bash scripts/plan_release.sh .",
+    "docker:pull": "bash scripts/docker-images.sh pull",
+    "docker:up": "docker compose up -d",
+    "docker:down": "docker compose down",
+    "docker:logs": "docker compose logs -f backend frontend"
+  }
+}

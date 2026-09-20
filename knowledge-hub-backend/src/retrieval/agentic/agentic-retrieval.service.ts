@@ -1,0 +1,308 @@
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import {
+  RETRIEVAL_CONFIG_NAMESPACE,
+  type RetrievalConfig,
+} from '../../config/retrieval.config';
+import { RrfRankerService } from '../rrf-ranker.service';
+import type { RetrievalCandidate } from '../types/retrieval.types';
+import { AgenticJudgeService } from './agentic-judge.service';
+import { AgenticPlannerService } from './agentic-planner.service';
+import { AgenticToolExecutorService } from './agentic-tool-executor.service';
+import {
+  AgenticSearchOptions,
+  AgenticSearchResult,
+  AgenticToolObservation,
+  AgenticToolStep,
+} from './agentic.types';
+import type { McpAgentToolDefinition } from '../../mcp/mcp.types';
+import { AgentSecurityService } from '../../security/agent-security.service';
+import { McpAgentService } from '../../mcp/mcp-agent.service';
+
+@Injectable()
+export class AgenticRetrievalService {
+  private readonly logger = new Logger(AgenticRetrievalService.name);
+  private readonly maxRounds: number;
+
+  constructor(
+    private readonly planner: AgenticPlannerService,
+    private readonly executor: AgenticToolExecutorService,
+    private readonly judge: AgenticJudgeService,
+    private readonly rrfRanker: RrfRankerService,
+    configService: ConfigService,
+    @Optional() private readonly mcpAgent?: McpAgentService,
+    @Optional() private readonly security?: AgentSecurityService,
+  ) {
+    const retrievalConfig = configService.get<RetrievalConfig>(
+      RETRIEVAL_CONFIG_NAMESPACE,
+    );
+    if (!retrievalConfig) {
+      throw new Error('Retrieval 配置未加载');
+    }
+
+    this.maxRounds = Math.max(
+      1,
+      Math.floor(retrievalConfig.agentic.maxRounds || 2),
+    );
+  }
+
+  /**
+   * Agentic RAG 检索入口。
+   *
+   * 当前版本支持 LLM Planner / LLM Judge，也保留规则兜底：
+   * - Planner 根据 query 特征或 LLM 判断选择工具；
+   * - Executor 执行 BM25 / Vector / Graph；
+   * - Judge 判断是否需要追加检索，不过滤候选；
+   * - 最终仍复用 RRF + Cross Encoder，保证排序行为和旧链路一致。
+   */
+  async retrieve(
+    query: string,
+    options: AgenticSearchOptions,
+  ): Promise<AgenticSearchResult> {
+    const vector: RetrievalCandidate[] = [];
+    const bm25: RetrievalCandidate[] = [];
+    const graph: RetrievalCandidate[] = [];
+    const mcpEvidence: AgenticSearchResult['mcpEvidence'] = [];
+    const rounds: AgenticSearchResult['rounds'] = [];
+    const observations: AgenticToolObservation[] = [];
+    const executedCalls = new Set<string>();
+    let toolCallCount = 0;
+    let mcpToolCallCount = 0;
+    const mcpCallsByAlias = new Map<string, number>();
+    const availableMcpTools = this.mcpAgent
+      ? await this.mcpAgent.listAvailableTools(options.user, query)
+      : (options.mcpTools ?? []);
+
+    for (let round = 1; round <= this.maxRounds; round++) {
+      const mcpTools = availableMcpTools;
+      const plan = await this.planner.plan({
+        query,
+        user: options.user,
+        previousObservations: observations,
+        mcpTools,
+      });
+      const roundObservations: AgenticToolObservation[] = [];
+      const maxToolCalls = this.security?.limits.maxToolCalls ?? 6;
+      const remainingBudget = Math.max(0, maxToolCalls - toolCallCount);
+      const steps = this.limitSingleMcpStep(plan.steps, mcpTools)
+        .filter((step) => {
+          const mcpTool = mcpTools.find((tool) => tool.alias === step.tool);
+          const signature = this.toolCallSignature(step);
+          // 外部 MCP 调用始终去重；否则未注入 AgentSecurity 时，多轮 Planner
+          // 可能对同一工具、同一入参重复发起真实请求。
+          if (mcpTool || this.security) {
+            if (executedCalls.has(signature)) return false;
+            executedCalls.add(signature);
+          }
+          if (mcpTool) {
+            // 一次用户问答只允许一个 MCP 调用；即使后续 Planner 轮次
+            // 返回了另一个候选，也不能绕过“单接口”约束继续调用。
+            if (mcpToolCallCount >= 1) return false;
+            const current = mcpCallsByAlias.get(mcpTool.alias) ?? 0;
+            if (current >= mcpTool.maxCallsPerAsk) return false;
+            mcpToolCallCount += 1;
+            mcpCallsByAlias.set(mcpTool.alias, current + 1);
+          }
+          return true;
+        })
+        .slice(0, remainingBudget);
+      if (!steps.length) {
+        rounds.push({
+          round,
+          steps: [],
+          sufficient: false,
+          reason: remainingBudget
+            ? 'Planner 仅返回了已经执行过的重复工具调用'
+            : '已达到 Agent 工具调用安全上限',
+        });
+        break;
+      }
+      toolCallCount += steps.length;
+
+      /*
+       * 同一轮内的工具没有前后依赖，允许并发执行。
+       * executor 自身已经会把单工具失败降级为空结果；这里再用 allSettled 兜住意外异常，
+       * 避免一个工具异常影响同轮其它工具的有效召回。
+       */
+      const toolResults = await Promise.allSettled(
+        steps.map(async (step, index) => {
+          const mcpTool = mcpTools.find((tool) => tool.alias === step.tool);
+          const call = mcpTool
+            ? {
+                id: `${round}-${index}`,
+                tool: mcpTool.name,
+                service: mcpTool.serviceSlug ?? '',
+              }
+            : null;
+          const emit = (
+            status: 'started' | 'completed' | 'failed',
+            details: {
+              arguments?: Record<string, unknown>;
+              output?: string | null;
+              error?: string | null;
+            } = {},
+          ) => {
+            if (!call) return;
+            try {
+              options.onMcpToolCall?.({ ...call, status, ...details });
+            } catch (error) {
+              this.logger.warn(
+                `MCP 调用状态推送失败：${error instanceof Error ? error.message : String(error)}`,
+              );
+            }
+          };
+          emit('started', { arguments: step.arguments ?? {} });
+          try {
+            const result = await this.executor.execute(step, round, {
+              ...options,
+              originalQuery: query,
+              mcpTools,
+            });
+            emit(result.observation.error ? 'failed' : 'completed', {
+              arguments: result.observation.arguments ?? step.arguments ?? {},
+              output: result.observation.output ?? null,
+              error: result.observation.error ?? null,
+            });
+            return result;
+          } catch (error) {
+            emit('failed', {
+              arguments: step.arguments ?? {},
+              error: error instanceof Error ? error.message : String(error),
+              output: null,
+            });
+            throw error;
+          }
+        }),
+      );
+
+      for (const [index, settled] of toolResults.entries()) {
+        if (settled.status === 'rejected') {
+          const step = steps[index];
+          const message =
+            settled.reason instanceof Error
+              ? settled.reason.message
+              : String(settled.reason);
+          this.logger.warn(
+            `Agentic 工具并发执行失败，已跳过：tool=${step.tool}, ${message}`,
+          );
+          continue;
+        }
+
+        const result = settled.value;
+        vector.push(...result.vector);
+        bm25.push(...result.bm25);
+        graph.push(...result.graph);
+        mcpEvidence.push(...(result.mcpEvidence ?? []));
+        observations.push(result.observation);
+        roundObservations.push(result.observation);
+      }
+
+      // 缺少 MCP 入参时，表单已经通过回调写入当前流。继续让 Judge 规划下一轮
+      // 只会延迟用户看到表单，并可能重复尝试同一工具。
+      if (roundObservations.some((item) => item.inputRequestId)) {
+        rounds.push({
+          round,
+          steps: roundObservations,
+          sufficient: true,
+          reason: 'MCP 工具等待用户补充调用参数',
+        });
+        break;
+      }
+
+      const candidates = this.previewCandidates(options.topK, [
+        vector,
+        bm25,
+        graph,
+      ]);
+      const decision = await this.judge.judge({
+        query,
+        topK: options.topK,
+        candidates,
+        observations,
+      });
+
+      rounds.push({
+        round,
+        steps: roundObservations,
+        sufficient: decision.sufficient,
+        reason: decision.reason,
+      });
+
+      if (decision.sufficient) break;
+      if (toolCallCount >= maxToolCalls) break;
+    }
+
+    this.logger.log(
+      `Agentic 检索完成：rounds=${rounds.length}, vector=${vector.length}, bm25=${bm25.length}, graph=${graph.length}`,
+    );
+
+    return { vector, bm25, graph, rounds, mcpEvidence };
+  }
+
+  private toolCallSignature(step: {
+    tool: string;
+    query: string;
+    arguments?: Record<string, unknown>;
+  }) {
+    const payload = step.arguments ?? step.query;
+    return `${step.tool}:${JSON.stringify(this.canonicalize(payload)).toLowerCase()}`;
+  }
+
+  /** 执行前的最后一道防线：一次问答最多只允许一个 MCP step。 */
+  private limitSingleMcpStep(
+    steps: AgenticToolStep[],
+    mcpTools: McpAgentToolDefinition[],
+  ) {
+    const mcpSteps = steps.filter((step) =>
+      mcpTools.some((tool) => tool.alias === step.tool),
+    );
+    if (mcpSteps.length <= 1) return steps;
+
+    const selected = mcpSteps.reduce((best, current) => {
+      const bestTool = mcpTools.find((tool) => tool.alias === best.tool);
+      const currentTool = mcpTools.find((tool) => tool.alias === current.tool);
+      return Number(currentTool?.selectionScore ?? 0) >
+        Number(bestTool?.selectionScore ?? 0)
+        ? current
+        : best;
+    });
+
+    return steps.filter(
+      (step) =>
+        !mcpTools.some((tool) => tool.alias === step.tool) || step === selected,
+    );
+  }
+
+  /** 统一对象键顺序和字符串空白，避免等价 JSON 因序列化形态不同绕过去重。 */
+  private canonicalize(value: unknown): unknown {
+    if (Array.isArray(value))
+      return value.map((item) => this.canonicalize(item));
+    if (value && typeof value === 'object') {
+      return Object.fromEntries(
+        Object.entries(value as Record<string, unknown>)
+          .filter(([, item]) => item !== undefined)
+          .sort(([left], [right]) => left.localeCompare(right))
+          .map(([key, item]) => [key, this.canonicalize(item)]),
+      );
+    }
+    return typeof value === 'string' ? value.normalize('NFKC').trim() : value;
+  }
+
+  private previewCandidates(topK: number, lists: RetrievalCandidate[][]) {
+    const rrfCandidates = this.rrfRanker.rank(lists, {
+      limit: Math.max(topK, 30),
+    });
+
+    /*
+     * Judge 需要的是“当前候选是否足够”，这里不调用 Cross Encoder，避免每轮判断都产生外部推理成本。
+     * 真正返回前的 Cross Encoder 仍由 RetrievalService 统一执行。
+     */
+    return rrfCandidates
+      .map((candidate) => ({
+        ...candidate,
+        finalScore: candidate.crossEncoderScore ?? candidate.rrfScore ?? 0,
+      }))
+      .sort((a, b) => (b.finalScore ?? 0) - (a.finalScore ?? 0))
+      .slice(0, topK);
+  }
+}

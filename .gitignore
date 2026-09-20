@@ -1,0 +1,48 @@
+# Dependencies and package-manager state
+**/node_modules/
+**/.pnpm-store/
+**/.npm/
+
+# Build and test output
+**/dist/
+**/build/
+**/coverage/
+**/.nyc_output/
+
+# Local services, databases, model caches and runtime volumes
+**/volumes/
+knowledge-hub-backend/test-files/
+**/pids/
+**/*.pid
+**/*.pid.lock
+**/.temp/
+**/.tmp/
+.knowledge-hub-runtime/
+
+# Environment and local credentials
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.sample
+!**/.env.template
+*.key
+*.pem
+*.crt
+
+# Logs and diagnostics
+**/logs/
+*.log
+pnpm-debug.log*
+npm-debug.log*
+yarn-debug.log*
+report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
+
+# OS and editor files
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+*.sublime-workspace

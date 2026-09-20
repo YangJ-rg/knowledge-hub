@@ -1,0 +1,642 @@
+<script setup>
+import { computed, onMounted, ref } from 'vue';
+import { ElMessage } from 'element-plus';
+import {
+  ArrowDown,
+  Clock,
+  Collection,
+  Document,
+  Folder,
+  Grid,
+  List,
+  Lock,
+  Refresh,
+  Search,
+  User,
+} from '@element-plus/icons-vue';
+import {
+  getDocumentCategoryTagStyle,
+  getDocumentCategoryTagType,
+} from '../lib/documentCategory';
+import { renderMarkdown as renderMarkdownPreview } from '../lib/markdownPreview';
+import { getCurrentUserContext, withUserContextUrl } from '../lib/userContext';
+import AppHeader from '../components/AppHeader.vue';
+
+const sidebarItems = [
+  { key: 'history', label: '搜索历史', icon: Clock },
+  { key: 'hot', label: '热门搜索', icon: Collection },
+];
+
+const fileTypeOptions = [
+  { label: '全部类型', value: '' },
+  { label: 'PDF', value: 'pdf' },
+  { label: 'DOCX', value: 'docx' },
+  { label: 'XLSX', value: 'xlsx' },
+  { label: 'PPTX', value: 'pptx' },
+  { label: '图片', value: 'image' },
+  { label: 'Markdown', value: 'md' },
+];
+
+const timeOptions = [
+  { label: '全部时间', value: '' },
+  { label: '24小时内', value: '24h' },
+  { label: '近7日', value: '7d' },
+  { label: '近30日', value: '30d' },
+  { label: '近一年', value: '1y' },
+];
+
+const permissionOptions = [
+  { label: '全部权限', value: '' },
+  { label: '公开可见', value: 'public' },
+  { label: '仅本人可见', value: 'private' },
+];
+
+const sortOptions = [
+  { label: '相关度排序', value: 'relevance' },
+  { label: '更新时间排序', value: 'updatedAt' },
+];
+
+const activeSidebar = ref('history');
+const query = ref('');
+const loading = ref(false);
+const advancedVisible = ref(true);
+const fileTypeFilter = ref('');
+const timeFilter = ref('');
+const categoryFilter = ref('');
+const permissionFilter = ref('');
+const sortBy = ref('relevance');
+const viewMode = ref('list');
+const results = ref([]);
+const categories = ref([]);
+const searched = ref(false);
+const elapsedSeconds = ref(0);
+const previewVisible = ref(false);
+const previewLoading = ref(false);
+const activeDocument = ref(null);
+const searchHistory = ref(loadSearchHistory());
+const user = getCurrentUserContext();
+
+const hotSearches = computed(() => {
+  const countMap = new Map();
+  for (const item of searchHistory.value) {
+    countMap.set(item.keyword, (countMap.get(item.keyword) ?? 0) + 1);
+  }
+  return [...countMap.entries()]
+    .map(([keyword, count]) => ({ keyword, count }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 6);
+});
+const activeDocumentMarkdownHtml = computed(() => {
+  return renderMarkdownPreview(
+    activeDocument.value?.content || '暂无正文内容',
+    activeDocument.value?.parseAssets ?? [],
+  );
+});
+
+const filteredResults = computed(() => {
+  const rows = results.value.filter((row) => {
+    if (fileTypeFilter.value && getFileExtension(row) !== fileTypeFilter.value) return false;
+    if (categoryFilter.value && String(row.categoryId ?? '') !== categoryFilter.value) return false;
+    if (permissionFilter.value && getPermissionValue(row) !== permissionFilter.value) return false;
+    if (timeFilter.value && !isInTimeRange(row.updatedAt, timeFilter.value)) return false;
+    return true;
+  });
+
+  return [...rows].sort((a, b) => {
+    if (sortBy.value === 'updatedAt') {
+      return new Date(b.updatedAt ?? 0).getTime() - new Date(a.updatedAt ?? 0).getTime();
+    }
+    return Number(b.finalScore ?? 0) - Number(a.finalScore ?? 0);
+  });
+});
+
+async function runSearch(keyword = query.value) {
+  const text = String(keyword ?? '').trim();
+  if (!text) {
+    ElMessage.warning('请输入搜索关键词');
+    return;
+  }
+
+  query.value = text;
+  loading.value = true;
+  searched.value = true;
+  const startedAt = performance.now();
+  try {
+    const payload = await fetchJson('/api/documents/search', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        query: text,
+        mode: 'hybrid',
+        topK: 20,
+        userId: user.id,
+        teamIds: user.teamIds,
+      }),
+    });
+    const normalized = normalizeSearchResults(payload?.results);
+    results.value = await enrichResults(deduplicateSearchResults(normalized));
+    elapsedSeconds.value = (performance.now() - startedAt) / 1000;
+    rememberSearch(text);
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '智能搜索失败');
+  } finally {
+    loading.value = false;
+  }
+}
+
+function resetFilters() {
+  fileTypeFilter.value = '';
+  timeFilter.value = '';
+  categoryFilter.value = '';
+  permissionFilter.value = '';
+}
+
+async function openDocument(row) {
+  previewVisible.value = true;
+  previewLoading.value = true;
+  activeDocument.value = null;
+  try {
+    activeDocument.value =
+      row.document && typeof row.document.content === 'string'
+        ? row.document
+        : await fetchJson(withUserContextUrl(`/api/documents/${row.documentId}`));
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '文档详情加载失败');
+  } finally {
+    previewLoading.value = false;
+  }
+}
+
+function openOriginalFile() {
+  const original = getOriginalFile(activeDocument.value);
+  if (!original?.url) {
+    ElMessage.warning('该文档暂无原始文件地址');
+    return;
+  }
+  window.open(original.url, '_blank', 'noopener,noreferrer');
+}
+
+async function loadCategories() {
+  try {
+    const payload = await fetchJson('/api/documents/categories');
+    categories.value = Array.isArray(payload) ? payload : [];
+  } catch {
+    categories.value = [];
+  }
+}
+
+async function enrichResults(rows) {
+  const documentIds = [...new Set(rows.map((row) => row.documentId).filter(Boolean))];
+  if (!documentIds.length) return rows;
+
+  const params = new URLSearchParams({ ids: documentIds.join(',') });
+  const payload = await fetchJson(
+    withUserContextUrl(`/api/documents/batch?${params.toString()}`),
+  );
+  const detailMap = new Map();
+  for (const document of Array.isArray(payload.items) ? payload.items : []) {
+    detailMap.set(String(document.id), document);
+  }
+
+  return rows.map((row) => {
+    const document = detailMap.get(row.documentId) ?? null;
+    return {
+      ...row,
+      document,
+      title: getOriginalFileName(document) || row.documentTitle || '未命名文档',
+      categoryId: document?.categoryId ?? null,
+      categoryName: document?.categoryName ?? '',
+      updatedAt: document?.updatedAt ?? null,
+      isPublic: document?.isPublic ?? null,
+      teamId: document?.teamId ?? null,
+      authorId: document?.authorId ?? null,
+      createBy: document?.createBy ?? null,
+      originalFile: getOriginalFile(document),
+    };
+  });
+}
+
+function normalizeSearchResults(items) {
+  return (Array.isArray(items) ? items : []).map((item, index) => ({
+    id: item.id || item.chunkId || `${item.documentId}-${index}`,
+    chunkId: item.chunkId ?? null,
+    documentId: String(item.documentId ?? ''),
+    documentTitle: item.documentTitle ?? '',
+    content: String(item.content ?? ''),
+    source: item.source ?? '',
+    sourceTypes: Array.isArray(item.sourceTypes) ? item.sourceTypes : [item.source].filter(Boolean),
+    finalScore: Number(item.finalScore ?? item.crossEncoderScore ?? item.rrfScore ?? item.score ?? 0),
+    pageNumber: item.pageNumber ?? null,
+    headingPath: item.headingPath ?? '',
+    contentHash: item.contentHash ?? null,
+  }));
+}
+
+function deduplicateSearchResults(rows) {
+  const resultMap = new Map();
+
+  for (const row of rows) {
+    const key = row.chunkId || (row.contentHash ? `${row.documentId}:${row.contentHash}` : row.id);
+    const existed = resultMap.get(key);
+    if (!existed) {
+      resultMap.set(key, row);
+      continue;
+    }
+
+    const sourceTypes = [
+      ...new Set([...(existed.sourceTypes ?? []), ...(row.sourceTypes ?? [])]),
+    ];
+    const best = Number(row.finalScore ?? 0) > Number(existed.finalScore ?? 0) ? row : existed;
+    resultMap.set(key, {
+      ...best,
+      sourceTypes,
+      finalScore: Math.max(Number(existed.finalScore ?? 0), Number(row.finalScore ?? 0)),
+    });
+  }
+
+  return [...resultMap.values()].sort(
+    (a, b) => Number(b.finalScore ?? 0) - Number(a.finalScore ?? 0),
+  );
+}
+
+async function fetchJson(url, options) {
+  const response = await fetch(url, options);
+  if (!response.ok) {
+    throw new Error((await response.text()) || '请求失败');
+  }
+  return response.json();
+}
+
+function rememberSearch(text) {
+  const next = [
+    { keyword: text, time: new Date().toISOString() },
+    ...searchHistory.value.filter((item) => item.keyword !== text),
+  ].slice(0, 20);
+  searchHistory.value = next;
+  localStorage.setItem('knowledgeHubSearchHistory', JSON.stringify(next));
+}
+
+function clearHistory() {
+  searchHistory.value = [];
+  localStorage.removeItem('knowledgeHubSearchHistory');
+}
+
+function loadSearchHistory() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem('knowledgeHubSearchHistory') || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function getOriginalFile(row) {
+  return row?.originalFile ?? row?.parseMeta?.originalFile ?? null;
+}
+
+function getOriginalFileName(row) {
+  return getOriginalFile(row)?.name || row?.title || row?.documentTitle || '';
+}
+
+function getFileExtension(row) {
+  const original = getOriginalFile(row) ?? row?.originalFile;
+  const ext = String(original?.extension || original?.name || row?.title || row?.documentTitle || '')
+    .split('.')
+    .pop()
+    ?.toLowerCase();
+  if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tif', 'tiff'].includes(ext)) return 'image';
+  if (ext === 'doc') return 'docx';
+  if (['xls', 'csv'].includes(ext)) return 'xlsx';
+  if (ext === 'ppt') return 'pptx';
+  return ['pdf', 'docx', 'xlsx', 'pptx'].includes(ext) ? ext : 'md';
+}
+
+function getFileBadge(row) {
+  const ext = getFileExtension(row);
+  if (ext === 'pdf') return 'PDF';
+  if (ext === 'docx') return 'W';
+  if (ext === 'xlsx') return 'X';
+  if (ext === 'pptx') return 'P';
+  if (ext === 'image') return 'IMG';
+  return 'MD';
+}
+
+function getFileTone(row) {
+  const ext = getFileExtension(row);
+  if (ext === 'pdf') return 'red';
+  if (ext === 'docx') return 'blue';
+  if (ext === 'xlsx') return 'green';
+  if (ext === 'pptx') return 'orange';
+  if (ext === 'image') return 'violet';
+  return 'gray';
+}
+
+function getPermissionValue(row) {
+  if (row.isPublic) return 'public';
+  return 'private';
+}
+
+function getPermissionLabel(row) {
+  if (row.isPublic) return '公开可见';
+  return '仅本人可见';
+}
+
+function getOriginalImageUrl(row) {
+  const original = getOriginalFile(row);
+  if (!original?.url) return '';
+  const extension = String(original.extension || original.name || '')
+    .split('.')
+    .pop()
+    ?.toLowerCase();
+  const contentType = String(original.contentType || '').toLowerCase();
+  return contentType.startsWith('image/') ||
+    ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tif', 'tiff'].includes(extension)
+    ? original.url
+    : '';
+}
+
+function getCategoryLabel(row) {
+  if (row.categoryName) return row.categoryName;
+  const categoryId = String(row.categoryId ?? '');
+  return categories.value.find((item) => String(item.id) === categoryId)?.label ?? '未分类';
+}
+
+function isInTimeRange(value, range) {
+  if (!value) return false;
+  const time = new Date(value).getTime();
+  if (Number.isNaN(time)) return false;
+  const now = Date.now();
+  const ranges = {
+    '24h': 24 * 60 * 60 * 1000,
+    '7d': 7 * 24 * 60 * 60 * 1000,
+    '30d': 30 * 24 * 60 * 60 * 1000,
+    '1y': 365 * 24 * 60 * 60 * 1000,
+  };
+  return now - time <= ranges[range];
+}
+
+function highlight(text) {
+  const value = escapeHtml(String(text ?? ''));
+  const tokens = query.value
+    .split(/\s+/)
+    .map((item) => item.trim())
+    .filter((item) => item.length >= 2)
+    .slice(0, 5);
+  if (!tokens.length) return value;
+  return tokens.reduce((html, token) => {
+    const escapedToken = escapeRegExp(escapeHtml(token));
+    return html.replace(new RegExp(escapedToken, 'gi'), (match) => `<mark>${match}</mark>`);
+  }, value);
+}
+
+function escapeHtml(text) {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function formatDate(value) {
+  if (!value) return '-';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '-';
+  return date.toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function formatScore(value) {
+  const score = Number(value ?? 0);
+  if (!Number.isFinite(score)) return '0.00';
+  return score.toFixed(2);
+}
+
+function getUploader(row) {
+  return row.createBy || row.authorId || '系统用户';
+}
+
+onMounted(() => {
+  loadCategories();
+});
+</script>
+
+<template>
+  <el-container class="app-shell">
+    <AppHeader active="search" />
+
+    <el-container class="smart-search-workspace">
+      <el-aside class="smart-search-sidebar" width="176px">
+        <h1>智能搜索</h1>
+        <button
+          v-for="item in sidebarItems"
+          :key="item.key"
+          type="button"
+          class="smart-search-side-item"
+          :class="{ active: activeSidebar === item.key }"
+          @click="activeSidebar = item.key"
+        >
+          <el-icon :size="18"><component :is="item.icon" /></el-icon>
+          <span>{{ item.label }}</span>
+        </button>
+
+        <div v-if="activeSidebar === 'history'" class="smart-search-side-panel">
+          <div class="side-panel-title">
+            <span>最近搜索</span>
+            <el-button v-if="searchHistory.length" text type="primary" @click="clearHistory">清空</el-button>
+          </div>
+          <button
+            v-for="item in searchHistory"
+            :key="`${item.keyword}-${item.time}`"
+            type="button"
+            class="search-chip-row"
+            @click="runSearch(item.keyword)"
+          >
+            <span>{{ item.keyword }}</span>
+            <time>{{ formatDate(item.time) }}</time>
+          </button>
+          <el-empty v-if="!searchHistory.length" description="暂无搜索历史" :image-size="54" />
+        </div>
+
+        <div v-if="activeSidebar === 'hot'" class="smart-search-side-panel">
+          <div class="side-panel-title">
+            <span>热门搜索</span>
+          </div>
+          <button
+            v-for="item in hotSearches"
+            :key="item.keyword"
+            type="button"
+            class="search-chip-row"
+            @click="runSearch(item.keyword)"
+          >
+            <span>{{ item.keyword }}</span>
+            <b>{{ item.count }}</b>
+          </button>
+          <el-empty v-if="!hotSearches.length" description="暂无热门搜索" :image-size="54" />
+        </div>
+      </el-aside>
+
+      <el-main class="smart-search-main">
+        <section class="smart-search-panel">
+          <div class="smart-search-bar">
+            <el-input
+              v-model="query"
+              clearable
+              size="large"
+              placeholder="请输入关键词搜索知识库..."
+              :prefix-icon="Search"
+              @keyup.enter="runSearch()"
+            />
+            <el-button type="primary" size="large" :loading="loading" @click="runSearch()">搜索</el-button>
+            <el-button text class="advanced-toggle" @click="advancedVisible = !advancedVisible">
+              高级搜索
+              <el-icon><ArrowDown /></el-icon>
+            </el-button>
+          </div>
+
+          <div v-show="advancedVisible" class="smart-search-filters">
+            <label>
+              <span>文件类型：</span>
+              <el-select v-model="fileTypeFilter" placeholder="全部类型">
+                <el-option
+                  v-for="item in fileTypeOptions"
+                  :key="item.value"
+                  :label="item.label"
+                  :value="item.value"
+                />
+              </el-select>
+            </label>
+            <label>
+              <span>更新时间：</span>
+              <el-select v-model="timeFilter" placeholder="全部时间">
+                <el-option
+                  v-for="item in timeOptions"
+                  :key="item.value"
+                  :label="item.label"
+                  :value="item.value"
+                />
+              </el-select>
+            </label>
+            <label>
+              <span>文档分类：</span>
+              <el-select v-model="categoryFilter" placeholder="全部分类">
+                <el-option label="全部分类" value="" />
+                <el-option
+                  v-for="item in categories"
+                  :key="item.id"
+                  :label="item.label"
+                  :value="String(item.id)"
+                />
+              </el-select>
+            </label>
+            <label>
+              <span>权限范围：</span>
+              <el-select v-model="permissionFilter" placeholder="全部权限">
+                <el-option
+                  v-for="item in permissionOptions"
+                  :key="item.value"
+                  :label="item.label"
+                  :value="item.value"
+                />
+              </el-select>
+            </label>
+            <el-button text type="primary" :icon="Refresh" @click="resetFilters">清空</el-button>
+          </div>
+        </section>
+
+        <section class="smart-search-results">
+          <div class="smart-result-toolbar">
+            <span v-if="searched">
+              找到约 {{ filteredResults.length }} 条结果
+              <em>用时 {{ elapsedSeconds.toFixed(2) }} 秒</em>
+            </span>
+            <span v-else>输入关键词开始检索知识库</span>
+            <div>
+              <el-select v-model="sortBy" class="smart-sort">
+                <el-option
+                  v-for="item in sortOptions"
+                  :key="item.value"
+                  :label="item.label"
+                  :value="item.value"
+                />
+              </el-select>
+              <el-segmented
+                v-model="viewMode"
+                :options="[
+                  { label: '列表', value: 'list', icon: List },
+                  { label: '网格', value: 'grid', icon: Grid },
+                ]"
+              />
+            </div>
+          </div>
+
+          <div v-loading="loading" :class="['smart-result-list', viewMode]">
+            <article
+              v-for="item in filteredResults"
+              :key="item.id"
+              class="smart-result-card"
+              @click="openDocument(item)"
+            >
+              <div :class="['smart-file-icon', getFileTone(item)]">{{ getFileBadge(item) }}</div>
+              <div class="smart-result-body">
+                <div class="smart-result-title">
+                  <strong v-html="highlight(item.title)" />
+                  <el-tag
+                    v-if="item.categoryId || item.categoryName"
+                    size="small"
+                    :type="getDocumentCategoryTagType(item)"
+                    :style="getDocumentCategoryTagStyle(item)"
+                    effect="light"
+                  >
+                    {{ getCategoryLabel(item) }}
+                  </el-tag>
+                </div>
+                <p class="smart-result-snippet" v-html="highlight(item.content)" />
+                <div class="smart-result-meta">
+                  <span><el-icon><Folder /></el-icon> 来源：{{ item.headingPath || getCategoryLabel(item) }}</span>
+                  <span><el-icon><Clock /></el-icon> 更新时间：{{ formatDate(item.updatedAt) }}</span>
+                  <span><el-icon><Lock /></el-icon> 权限：{{ getPermissionLabel(item) }}</span>
+                  <span><el-icon><User /></el-icon> 上传人：{{ getUploader(item) }}</span>
+                  <span><el-icon><Document /></el-icon> 相关度：{{ formatScore(item.finalScore) }}</span>
+                </div>
+              </div>
+            </article>
+
+            <el-empty
+              v-if="searched && !loading && !filteredResults.length"
+              description="暂无匹配结果"
+            />
+            <el-empty
+              v-if="!searched && !loading"
+              description="暂无搜索内容"
+            />
+          </div>
+        </section>
+      </el-main>
+    </el-container>
+
+    <el-drawer v-model="previewVisible" size="46%" class="smart-preview-drawer">
+      <template #header>
+        <div class="smart-preview-header">
+          <strong>{{ activeDocument ? getOriginalFileName(activeDocument) : '文档详情' }}</strong>
+          <el-button type="primary" plain @click="openOriginalFile">打开原始文件</el-button>
+        </div>
+      </template>
+      <div v-loading="previewLoading" class="smart-preview-content">
+        <section v-if="getOriginalImageUrl(activeDocument)" class="smart-image-preview">
+          <img :src="getOriginalImageUrl(activeDocument)" :alt="getOriginalFileName(activeDocument)" />
+        </section>
+        <article class="smart-markdown-body" v-html="activeDocumentMarkdownHtml" />
+      </div>
+    </el-drawer>
+  </el-container>
+</template>
