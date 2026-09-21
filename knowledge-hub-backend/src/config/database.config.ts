@@ -31,6 +31,11 @@ import { McpServiceEntity } from '../mcp/entities/mcp-service.entity';
 import { McpAuditLogEntity } from '../mcp/entities/mcp-audit-log.entity';
 import { McpToolCatalogEntity } from '../mcp/entities/mcp-tool-catalog.entity';
 import { McpPendingCallEntity } from '../mcp/entities/mcp-pending-call.entity';
+import { PublishedMcpAppEntity } from '../mcp/entities/published-mcp-app.entity';
+import { PublishedMcpResourceEntity } from '../mcp/entities/published-mcp-resource.entity';
+import { PublishedMcpCredentialEntity } from '../mcp/entities/published-mcp-credential.entity';
+import { PublishedMcpAuditLogEntity } from '../mcp/entities/published-mcp-audit-log.entity';
+import { PublishedMcpToolEntity } from '../mcp/entities/published-mcp-tool.entity';
 
 export interface PostgresConfig {
   host: string;
@@ -161,6 +166,11 @@ export function createPostgresModuleOptions(
       McpAuditLogEntity,
       McpToolCatalogEntity,
       McpPendingCallEntity,
+      PublishedMcpAppEntity,
+      PublishedMcpResourceEntity,
+      PublishedMcpCredentialEntity,
+      PublishedMcpAuditLogEntity,
+      PublishedMcpToolEntity,
     ],
     synchronize: false,
   };

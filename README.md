@@ -34,6 +34,7 @@ cp .env.example .env
 - 保持宿主机连接地址及其对应的 `*_CONTAINER_*` 容器连接地址使用相同的账号和密码。
 - 如果 URL 密码中包含保留字符，需要对密码部分进行百分号编码。
 - 如需真实模型生成和文档向量检索，配置相应服务商的 `ANSWER_LLM_API_KEY`、`EMBEDDING_API_KEY` 等参数；示例配置的 `ANSWER_LLM_ENABLED=false`，未启用或未配置模型时不能期待完整的模型问答能力。MCP 也默认关闭，使用前需按需启用并在系统管理中配置服务。
+- 如需将场景化 MCP 应用开放给外部客户端，在 `.env` 设置 `MCP_ENABLED=true`、`MCP_SERVER_ENABLED=true`，并设置外部客户端实际可访问的 `MCP_PUBLIC_BASE_URL`。本地开发可使用 `http://127.0.0.1:3000`；生产环境应填写 HTTPS 网关域名，例如 `https://knowledge.example.com`。
 
 ## 本地运行（前后端源码）
 
@@ -101,9 +102,33 @@ pnpm run docker:down
 1. 打开对应模式的前端地址，进入登录页。首次使用可在页面上注册账号，再返回登录页登录。状态为 `active` 的注册用户会获得基础功能权限，但只能读取或管理自己拥有、公开或通过用户/团队/角色 ACL 明确授权的资源。匿名、已停用和不存在的账号不能获得权限。
 2. 在“知识管理”上传文档，完成审核/发布；等待解析和索引完成后，在“智能搜索”输入关键词验证内容可检索。也可在“知识管理”导入代码仓库并等待索引构建。
 3. 进入“AI智能问答”，选择文档知识库或代码库范围，输入问题并发送。需要模型能力时，先在 `.env` 中配置模型密钥与启用项，或在问答侧栏的“模型配置”设置模型。
-4. 若需调用外部 MCP 服务，可在“系统管理 > MCP 配置”添加服务，同时启用 `.env` 中对应的 MCP 开关。Langfuse 页面默认位于 `http://127.0.0.1:3001`，可使用 `.env` 中设置的初始化账号查看追踪。
+4. 若需调用外部 MCP 服务，可在“系统管理 > MCP服务列表”添加服务，同时启用 `.env` 中对应的 MCP 开关。需要将指定文档和显式授权的只读工具开放给外部 MCP 客户端时，进入“系统管理 > MCP 应用发布”创建应用、绑定资源、发布并生成 API Key。Langfuse 页面默认位于 `http://127.0.0.1:3001`，可使用 `.env` 中设置的初始化账号查看追踪。
 
-更多功能说明可从页面顶部的“说明文档”进入。文档、图谱检索、聊天、记忆、评测实验、代码仓库、MCP 配置及 AI 工具调用均按登录用户隔离；公开资源或显式 ACL 授权是跨用户读取的唯一普通用户入口。MCP 凭据、聊天、记忆和评测实验默认私有。全局角色、模型凭据、审核工作台及系统运维能力仅授予全局 `platform_admin`；首次部署可在后端运行 `pnpm rbac:grant-admin -- <用户名>` 显式指定平台管理员。
+说明文档页面可通过 `#/docs` 直接访问。文档、图谱检索、聊天、记忆、评测实验、代码仓库、MCP 配置及 AI 工具调用均按登录用户隔离；公开资源或显式 ACL 授权是跨用户读取的唯一普通用户入口。MCP 凭据、聊天、记忆和评测实验默认私有。全局角色、模型凭据、审核工作台及系统运维能力仅授予全局 `platform_admin`；首次部署可在后端运行 `pnpm rbac:grant-admin -- <用户名>` 显式指定平台管理员。
+
+## MCP 应用发布
+
+“MCP 应用发布”将用户有权访问的指定文档，以及已明确授权为 `read_only` 的外部 MCP 工具，封装为独立、可审计的公开 MCP Endpoint。它不改变全局 `/mcp` Server，也不信任调用方传入的 `userId`。
+
+启用公开 Endpoint：
+
+```dotenv
+MCP_ENABLED=true
+MCP_SERVER_ENABLED=true
+# 必须填写外部 MCP 客户端实际访问到的后端或网关地址，不要填写 Vite 前端地址。
+MCP_PUBLIC_BASE_URL=https://knowledge.example.com
+```
+
+在“系统管理 > MCP 应用发布”中创建应用后，选择至少一篇有权访问的文档；可选地绑定自己配置、已连接、可信且同时位于 `allowedTools`、`agentAllowedTools` 白名单中的 `read_only` 外部工具。发布并生成 API Key 后，外部客户端使用列表中的完整 Endpoint 和 Key 调用：
+
+```http
+POST https://knowledge.example.com/mcp/apps/product-support
+X-API-Key: khmcp_...
+```
+
+也可使用 `Authorization: Bearer khmcp_...`。Key 只在生成时展示一次，后端只保存其哈希；暂停应用会立即拒绝外部调用，重新发布后未撤销的 Key 可以继续使用。应用调用审计会记录工具、状态和耗时，但不会保存 Key 明文。
+
+更换域名时，仅修改 `MCP_PUBLIC_BASE_URL` 并重启后端、刷新应用列表即可。应用标识、资源绑定和 API Key 无需修改；同时应确保新域名的反向代理将 `/mcp/apps/*` 转发到后端，并且使用 HTTPS。历史部署若已设置 `MCP_BASE_URL`，仍可作为兼容别名读取，但新部署建议统一使用 `MCP_PUBLIC_BASE_URL`。
 
 ## 维护者发布镜像
 

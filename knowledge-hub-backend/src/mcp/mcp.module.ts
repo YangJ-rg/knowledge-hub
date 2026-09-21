@@ -17,6 +17,16 @@ import { McpEndpointPolicyService } from './mcp-endpoint-policy.service';
 import { McpPendingCallEntity } from './entities/mcp-pending-call.entity';
 import { McpPendingCallService } from './mcp-pending-call.service';
 import { AuthModule } from '../auth/auth.module';
+import { DocumentModule } from '../document/document.module';
+import { PublishedMcpAppEntity } from './entities/published-mcp-app.entity';
+import { PublishedMcpResourceEntity } from './entities/published-mcp-resource.entity';
+import { PublishedMcpCredentialEntity } from './entities/published-mcp-credential.entity';
+import { PublishedMcpAuditLogEntity } from './entities/published-mcp-audit-log.entity';
+import { PublishedMcpToolEntity } from './entities/published-mcp-tool.entity';
+import { PublishedMcpAppService } from './published-mcp-app.service';
+import { PublishedMcpAppController } from './published-mcp-app.controller';
+import { PublishedMcpServerService } from './published-mcp-server.service';
+import { PublishedMcpServerController } from './published-mcp-server.controller';
 
 @Global()
 @Module({
@@ -26,12 +36,18 @@ import { AuthModule } from '../auth/auth.module';
       McpAuditLogEntity,
       McpToolCatalogEntity,
       McpPendingCallEntity,
+      PublishedMcpAppEntity,
+      PublishedMcpResourceEntity,
+      PublishedMcpCredentialEntity,
+      PublishedMcpAuditLogEntity,
+      PublishedMcpToolEntity,
     ]),
     RetrievalModule,
     MemoryModule,
     AuthModule,
+    DocumentModule,
   ],
-  controllers: [McpController, McpServerController],
+  controllers: [McpController, McpServerController, PublishedMcpAppController, PublishedMcpServerController],
   providers: [
     McpServiceConfigService,
     McpSecretService,
@@ -41,6 +57,8 @@ import { AuthModule } from '../auth/auth.module';
     McpAgentService,
     McpEndpointPolicyService,
     McpPendingCallService,
+    PublishedMcpAppService,
+    PublishedMcpServerService,
   ],
   exports: [
     McpServiceConfigService,

@@ -10,15 +10,21 @@ import {
 } from '@element-plus/icons-vue';
 import AppHeader from '../components/AppHeader.vue';
 import McpConfigurationPanel from '../components/McpConfigurationPanel.vue';
+import PublishedMcpAppPanel from '../components/PublishedMcpAppPanel.vue';
 
 defineOptions({ name: 'SystemManagementPage' });
 
 const systemSections = [
-  { key: 'mcp', label: 'MCP 配置', icon: Connection },
+  { key: 'mcp', label: 'MCP服务列表', icon: Connection },
+  { key: 'published-mcp', label: 'MCP 应用发布', icon: Connection, path: '/system?tab=published-mcp' },
   { key: 'agent-audit', label: 'Agent 审计', icon: DataAnalysis },
 ];
 
-const activeTab = ref('mcp');
+const activeTab = ref(
+  new URLSearchParams(window.location.hash.split('?')[1] || '').get('tab') === 'published-mcp'
+    ? 'published-mcp'
+    : 'mcp',
+);
 const users = ref([]);
 const roles = ref([]);
 const permissions = ref([]);
@@ -244,6 +250,8 @@ function resetAgentAuditFilters() {
 
 function switchSection(key) {
   activeTab.value = key;
+  const target = systemSections.find((item) => item.key === key)?.path;
+  if (target && window.location.hash !== `#${target}`) window.location.hash = target;
   if (key === 'agent-audit') void loadAgentAuditLogs();
 }
 
@@ -718,6 +726,10 @@ function clearPermissions() {
                 <McpConfigurationPanel />
               </template>
 
+              <template v-else-if="activeTab === 'published-mcp'">
+                <PublishedMcpAppPanel />
+              </template>
+
               <template v-else>
                 <el-empty description="暂无可用管理模块" />
               </template>
@@ -809,6 +821,3 @@ function clearPermissions() {
     </el-dialog>
   </el-container>
 </template>
-
-<style scoped>
-</style>

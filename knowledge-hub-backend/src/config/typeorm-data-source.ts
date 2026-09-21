@@ -29,6 +29,11 @@ import { AgentAuditLogEntity } from '../security/entities/agent-audit-log.entity
 import { McpServiceEntity } from '../mcp/entities/mcp-service.entity';
 import { McpAuditLogEntity } from '../mcp/entities/mcp-audit-log.entity';
 import { McpToolCatalogEntity } from '../mcp/entities/mcp-tool-catalog.entity';
+import { PublishedMcpAppEntity } from '../mcp/entities/published-mcp-app.entity';
+import { PublishedMcpResourceEntity } from '../mcp/entities/published-mcp-resource.entity';
+import { PublishedMcpCredentialEntity } from '../mcp/entities/published-mcp-credential.entity';
+import { PublishedMcpAuditLogEntity } from '../mcp/entities/published-mcp-audit-log.entity';
+import { PublishedMcpToolEntity } from '../mcp/entities/published-mcp-tool.entity';
 
 export default new DataSource({
   type: 'postgres',
@@ -66,6 +71,11 @@ export default new DataSource({
     McpServiceEntity,
     McpAuditLogEntity,
     McpToolCatalogEntity,
+    PublishedMcpAppEntity,
+    PublishedMcpResourceEntity,
+    PublishedMcpCredentialEntity,
+    PublishedMcpAuditLogEntity,
+    PublishedMcpToolEntity,
   ],
   migrations: [join(__dirname, '../migrations/*{.ts,.js}')],
   synchronize: false,

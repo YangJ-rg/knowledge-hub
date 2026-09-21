@@ -7,7 +7,6 @@ import {
   Document,
   House,
   Menu,
-  Reading,
   Search,
   Setting,
   Share,
@@ -39,7 +38,6 @@ const navItems = [
     path: "/evaluation",
     icon: DataAnalysis,
   },
-  { key: "docs", label: "说明文档", path: "/docs", icon: Reading },
   { key: "system", label: "系统管理", path: "/system", icon: Setting },
 ];
 

@@ -115,6 +115,7 @@ export function validateEnv(config: Env): Env {
   validateUrl(config, 'CODE_ANALYZER_BASE_URL');
   validateUrl(config, 'CODEX_BASE_URL');
   validateUrl(config, 'MCP_BASE_URL');
+  validateUrl(config, 'MCP_PUBLIC_BASE_URL');
   validateInt(config, 'MCP_DEFAULT_TIMEOUT_MS', { min: 1000, max: 120000 });
   validateInt(config, 'MCP_MAX_OUTPUT_CHARS', { min: 1000, max: 1000000 });
   validateInt(config, 'MCP_MAX_CONCURRENT_CALLS', { min: 1, max: 64 });

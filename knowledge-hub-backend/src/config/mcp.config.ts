@@ -7,6 +7,7 @@ export interface McpConfig {
   serverEnabled: boolean;
   serverPath: string;
   serverApiKey: string;
+  publicBaseUrl: string;
   clientEnabled: boolean;
   defaultTimeoutMs: number;
   maxOutputChars: number;
@@ -32,6 +33,10 @@ const mcpConfig = registerAs(MCP_CONFIG_NAMESPACE, (): McpConfig => ({
   serverEnabled: bool(process.env.MCP_SERVER_ENABLED, false),
   serverPath: process.env.MCP_SERVER_PATH ?? '/mcp',
   serverApiKey: process.env.MCP_SERVER_API_KEY ?? '',
+  // MCP_BASE_URL is retained as a compatibility alias for earlier deployments.
+  publicBaseUrl: (process.env.MCP_PUBLIC_BASE_URL ?? process.env.MCP_BASE_URL ?? '')
+    .trim()
+    .replace(/\/+$/, ''),
   clientEnabled: bool(process.env.MCP_CLIENT_ENABLED, false),
   defaultTimeoutMs: Number(process.env.MCP_DEFAULT_TIMEOUT_MS ?? 15000),
   maxOutputChars: Number(process.env.MCP_MAX_OUTPUT_CHARS ?? 20000),

@@ -84,6 +84,7 @@ pnpm run stop
 | `NEO4J_ENABLED` | 知识图谱同步与检索开关 |
 | `SHORT_TERM_MEMORY_ENABLED`、`MEM0_ENABLED` | 短期/长期记忆开关 |
 | `MCP_ENABLED` | MCP 客户端和服务端能力开关 |
+| `MCP_PUBLIC_BASE_URL` | 对外 MCP 应用 Endpoint 的公开后端/网关基础地址；改域名后更新该值并重启后端即可 |
 | `AGENT_SECURITY_ENABLED` | Agent 输入、输出、工具调用与审计保护 |
 
 启用模型、向量或重排能力时，在系统模型配置或根目录环境变量中配置对应供应商参数。模型密钥不得出现在日志、接口错误或代码提交中。
