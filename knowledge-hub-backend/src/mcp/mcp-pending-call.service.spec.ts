@@ -55,16 +55,14 @@ describe('McpPendingCallService', () => {
         assertAccessible: jest.fn().mockResolvedValue({
           enabled: true,
           trusted: true,
-          agentEnabled: true,
-          agentAllowedTools: ['getBalance'],
-          agentToolPolicies: { getBalance: { riskLevel: 'read_only' } },
+          allowedTools: ['getBalance'],
+          blockedTools: [],
         }),
         findEntity: jest.fn().mockResolvedValue({
           enabled: true,
           trusted: true,
-          agentEnabled: true,
-          agentAllowedTools: ['getBalance'],
-          agentToolPolicies: { getBalance: { riskLevel: 'read_only' } },
+          allowedTools: ['getBalance'],
+          blockedTools: [],
         }),
       },
       client: {

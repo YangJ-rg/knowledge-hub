@@ -149,34 +149,24 @@ node --env-file=../.env -r ts-node/register node_modules/typeorm/cli.js migratio
 
 ## 在 AI 智能问答中受控调用
 
-外部 MCP 工具可以进入 Agentic RAG，但**默认关闭**。升级后的已有服务不会自动暴露给模型；必须同时满足以下条件才会成为 AI 问答候选工具：
+外部 MCP 工具可以进入 Agentic RAG，但**默认关闭**。必须同时满足以下条件才会成为 AI 问答候选工具：
 
 1. 配置 `MCP_ENABLED=true`、`MCP_CLIENT_ENABLED=true` 和 `MCP_AGENT_ENABLED=true`；
 2. 当前用户拥有 `mcp:service_use`（系统管理员也允许）；
-3. 服务处于启用状态，并被标记为 `trusted=true` 和 `agentEnabled=true`；
-4. 工具同时位于服务级 `allowedTools` 与 AI 专用 `agentAllowedTools`；
-5. `agentToolPolicies[toolName].riskLevel` 必须严格为 `read_only`。
+3. 服务处于启用状态，并被标记为 `trusted=true`；
+4. 工具未出现在 `blockedTools` 中，且在配置了 `allowedTools` 时位于该服务白名单。
 
-例如，只有明确配置为只读的 `search` 才可自动调用：
+例如，只有服务白名单允许的 `search` 才可自动调用：
 
 ```json
 {
   "trusted": true,
-  "agentEnabled": true,
-  "allowedTools": ["search", "create_ticket"],
-  "agentAllowedTools": ["search"],
-  "agentToolPolicies": {
-    "search": {
-      "riskLevel": "read_only",
-      "timeoutMs": 8000,
-      "maxOutputChars": 12000,
-      "maxCallsPerAsk": 1
-    }
-  }
+  "allowedTools": ["search"],
+  "blockedTools": ["create_ticket"]
 }
 ```
 
-`create`、`update`、`send`、`delete`、权限变更和任意命令类工具不允许进入自动调用池。它们应通过单独的业务接口实现前端确认、二次鉴权和参数回显，不能由普通问答自动执行。
+工具调用仍受服务端 JSON Schema 参数校验、超时、并发限制、输出安全治理和 MCP 审计保护。涉及写入、删除、权限变更或任意命令的工具，应通过服务白名单、单独的业务接口、前端确认和二次鉴权进行治理。
 
 每轮问答中，Planner 只能选择后端提供的命名空间别名（例如 `mcp.crm.search`），不能自己指定服务 ID、端点或工具名。执行前后端会再次校验用户权限、工具白名单、风险等级、JSON Schema 参数、总调用预算和单工具调用次数。默认限制：最多 2 次 MCP 调用/问答、8 秒/调用、12,000 字符/输出；可通过下列变量收紧：
 
@@ -239,9 +229,9 @@ Authorization: Bearer khmcp_...
 
 应用本身提供 `search_knowledge`、`get_document_excerpt`、`list_sources` 和 `search_graph` 四个只读工具，检索及图谱结果会在应用绑定的文档 ID 集合上再次过滤。应用创建者只能绑定自己拥有、公开或 ACL 授权的文档。
 
-还可以将用户自己配置的外部 MCP 工具绑定为该应用的公开工具。平台只接受同时满足下列条件的工具：服务属于当前用户，服务已连接且启用、可信，工具位于 `allowedTools` 和 `agentAllowedTools`，并且 `agentToolPolicies[toolName].riskLevel` 显式为 `read_only`。外部工具调用沿用现有的加密凭据、Endpoint SSRF 校验、JSON Schema 校验、超时、输出脱敏、Prompt Injection 治理和 MCP 审计。
+还可以将用户自己配置的外部 MCP 工具绑定为该应用的公开工具。平台只接受服务属于当前用户、已连接且启用、可信，且未被 `blockedTools` 阻止并满足服务级 `allowedTools` 白名单的工具。外部工具调用沿用现有的加密凭据、Endpoint SSRF 校验、JSON Schema 校验、超时、输出脱敏、Prompt Injection 治理和 MCP 审计。
 
-绑定并不授予永久权限。每次公开调用前都会重新校验源服务和工具策略；服务被禁用、工具移出白名单或改为非只读后，调用会立即被拒绝。创建者可随时暂停或撤销应用、撤销单个 Key；对外审计只保存 Key 的哈希、输入哈希和脱敏后的截断摘要，绝不保存 Key 明文。
+绑定并不授予永久权限。每次公开调用前都会重新校验源服务和工具白名单；服务被禁用或工具移出白名单后，调用会立即被拒绝。创建者可随时暂停或撤销应用、撤销单个 Key；对外审计只保存 Key 的哈希、输入哈希和脱敏后的截断摘要，绝不保存 Key 明文。
 
 公开 Endpoint 仍需要：
 

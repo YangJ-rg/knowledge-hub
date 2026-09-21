@@ -50,26 +50,6 @@ export class McpServiceEntity {
   @Column({ default: true })
   trusted: boolean;
 
-  /** 保存后的服务默认允许其低风险白名单工具进入 AI 问答候选池。 */
-  @Column({ name: 'agent_enabled', default: true })
-  agentEnabled: boolean;
-
-  /** AI 问答专用工具白名单，不能用服务级 allowedTools 替代。 */
-  @Column({
-    name: 'agent_allowed_tools',
-    type: 'jsonb',
-    default: () => "'[]'::jsonb",
-  })
-  agentAllowedTools: string[];
-
-  /** 以工具名为 key 的执行策略，例如 { search: { riskLevel: 'read_only' } }。 */
-  @Column({
-    name: 'agent_tool_policies',
-    type: 'jsonb',
-    default: () => "'{}'::jsonb",
-  })
-  agentToolPolicies: Record<string, McpAgentToolPolicy>;
-
   @Column({ name: 'timeout_ms', type: 'int', default: 15000 })
   timeoutMs: number;
 
@@ -110,14 +90,4 @@ export class McpServiceEntity {
 
   @UpdateDateColumn({ name: 'updated_at', type: 'timestamp' })
   updatedAt: Date;
-}
-
-export type McpAgentToolRiskLevel =
-  'read_only' | 'confirm_required' | 'forbidden';
-
-export interface McpAgentToolPolicy {
-  riskLevel: McpAgentToolRiskLevel;
-  maxOutputChars?: number;
-  timeoutMs?: number;
-  maxCallsPerAsk?: number;
 }

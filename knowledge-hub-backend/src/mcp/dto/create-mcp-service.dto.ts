@@ -3,7 +3,6 @@ import {
   IsBoolean,
   IsIn,
   IsInt,
-  IsObject,
   IsOptional,
   IsString,
   IsUrl,
@@ -27,20 +26,6 @@ export class CreateMcpServiceDto {
     'none' | 'api_key' | 'bearer';
   @IsOptional() @IsBoolean() enabled?: boolean;
   @IsOptional() @IsBoolean() trusted?: boolean;
-  @IsOptional() @IsBoolean() agentEnabled?: boolean;
-  @IsOptional()
-  @IsArray()
-  @IsString({ each: true })
-  agentAllowedTools?: string[];
-  @IsOptional() @IsObject() agentToolPolicies?: Record<
-    string,
-    {
-      riskLevel: 'read_only' | 'confirm_required' | 'forbidden';
-      maxOutputChars?: number;
-      timeoutMs?: number;
-      maxCallsPerAsk?: number;
-    }
-  >;
   @IsOptional() @IsInt() @Min(1000) @Max(120000) timeoutMs?: number;
   @IsOptional() @IsInt() @Min(1) @Max(32) maxConcurrency?: number;
   @IsOptional() @IsArray() @IsString({ each: true }) allowedTools?: string[];

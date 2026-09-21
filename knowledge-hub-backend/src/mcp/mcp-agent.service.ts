@@ -53,40 +53,33 @@ export class McpAgentService {
               );
               return [];
             }
-            const enabledTools = service.agentAllowedTools?.length
-              ? service.agentAllowedTools
-              : (service.allowedTools ?? []);
-            const policy = service.agentToolPolicies?.[tool.name] ?? {
-              riskLevel: 'read_only' as const,
-            };
             if (
               service.blockedTools?.includes(tool.name) ||
-              (enabledTools.length > 0 && !enabledTools.includes(tool.name))
+              ((service.allowedTools ?? []).length > 0 && !service.allowedTools.includes(tool.name))
             )
               return [];
-            if (policy.riskLevel !== 'read_only') return [];
             return [
               {
                 ...tool,
                 alias: `mcp.${service.slug}.${tool.name}`,
                 riskLevel: 'read_only' as const,
                 maxOutputChars: this.bound(
-                  policy.maxOutputChars,
                   this.config.agentMaxOutputChars,
+                  12000,
                   500,
-                  this.config.agentMaxOutputChars,
+                  200000,
                 ),
                 timeoutMs: this.bound(
-                  policy.timeoutMs,
                   this.config.agentToolTimeoutMs,
+                  15000,
                   1000,
                   service.timeoutMs,
                 ),
                 maxCallsPerAsk: this.bound(
-                  policy.maxCallsPerAsk,
-                  1,
-                  1,
                   this.config.agentMaxToolCalls,
+                  2,
+                  1,
+                  10,
                 ),
               },
             ];

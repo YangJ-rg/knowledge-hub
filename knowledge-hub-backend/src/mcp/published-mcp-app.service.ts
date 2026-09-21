@@ -134,17 +134,13 @@ export class PublishedMcpAppService {
     const binding = await this.tools.findOne({ where: { appId, publicToolName, enabled: true } });
     if (!binding) throw new ForbiddenException('MCP 应用未授权该工具');
     const service = await this.mcpServices.assertAccessible(binding.sourceServiceId, ownerId);
-    const policy = service.agentToolPolicies?.[binding.sourceToolName];
     if (!service.enabled || !service.trusted || service.status !== 'ready' ||
       (service.blockedTools ?? []).includes(binding.sourceToolName) ||
-      !(service.allowedTools ?? []).includes(binding.sourceToolName) ||
-      !service.agentEnabled || !(service.agentAllowedTools ?? []).includes(binding.sourceToolName) ||
-      policy?.riskLevel !== 'read_only') {
-      throw new ForbiddenException('该外部 MCP 工具已被撤销或不再满足只读发布策略');
+      ((service.allowedTools ?? []).length > 0 && !(service.allowedTools ?? []).includes(binding.sourceToolName))) {
+      throw new ForbiddenException('该外部 MCP 工具已被撤销或不在服务允许列表中');
     }
     return this.mcpClient.callToolValidated(binding.sourceServiceId, binding.sourceToolName, args, {
       userId: ownerId,
-      timeoutMs: policy.timeoutMs,
     });
   }
 
@@ -164,11 +160,8 @@ export class PublishedMcpAppService {
       const service = await this.mcpServices.assertAccessible(binding.serviceId, ownerId);
       if (!service.enabled || !service.trusted || service.status !== 'ready')
         throw new BadRequestException('仅可发布已连接、启用且可信的 MCP 服务工具');
-      if ((service.blockedTools ?? []).includes(binding.toolName) || !(service.allowedTools ?? []).includes(binding.toolName))
+      if ((service.blockedTools ?? []).includes(binding.toolName) || ((service.allowedTools ?? []).length > 0 && !(service.allowedTools ?? []).includes(binding.toolName)))
         throw new BadRequestException(`工具 ${binding.toolName} 不在 MCP 服务允许列表`);
-      const policy = service.agentToolPolicies?.[binding.toolName];
-      if (!service.agentEnabled || !(service.agentAllowedTools ?? []).includes(binding.toolName) || policy?.riskLevel !== 'read_only')
-        throw new BadRequestException(`工具 ${binding.toolName} 未被显式授权为只读工具`);
       const discovered = (await this.mcpClient.listTools(service.id)).find((tool) => tool.name === binding.toolName);
       if (!discovered) throw new BadRequestException(`MCP 服务未发现工具 ${binding.toolName}`);
       const publicToolName = binding.publicToolName?.trim() || `mcp_${service.slug}_${binding.toolName}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);

@@ -175,9 +175,9 @@ export class McpPendingCallService implements OnModuleInit, OnModuleDestroy {
     if (
       !service.enabled ||
       !service.trusted ||
-      !service.agentEnabled ||
-      !(service.agentAllowedTools ?? []).includes(row.toolName) ||
-      service.agentToolPolicies?.[row.toolName]?.riskLevel !== 'read_only'
+      (service.blockedTools ?? []).includes(row.toolName) ||
+      ((service.allowedTools ?? []).length > 0 &&
+        !(service.allowedTools ?? []).includes(row.toolName))
     ) {
       throw new ForbiddenException('MCP 工具已停用或不再允许 AI 调用');
     }
@@ -216,9 +216,8 @@ export class McpPendingCallService implements OnModuleInit, OnModuleDestroy {
         merged,
         { userId },
       );
-      const policy = service.agentToolPolicies?.[row.toolName];
       const inspected = this.security.sanitizeUntrustedToolOutput(result, {
-        maxChars: Number(policy?.maxOutputChars ?? 12000),
+        maxChars: 12000,
       });
       row.status = 'completed';
       row.completedAt = new Date();

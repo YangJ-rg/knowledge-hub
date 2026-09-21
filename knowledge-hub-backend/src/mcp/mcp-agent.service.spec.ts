@@ -9,12 +9,8 @@ describe('McpAgentService', () => {
           slug: 'crm',
           enabled: true,
           trusted: true,
-          agentEnabled: true,
           timeoutMs: 10000,
-          agentAllowedTools: ['search'],
-          agentToolPolicies: {
-            search: { riskLevel: 'read_only', maxOutputChars: 800 },
-          },
+          allowedTools: ['search'],
         },
       ]),
     };
@@ -80,7 +76,7 @@ describe('McpAgentService', () => {
     };
   };
 
-  it('only exposes explicit read-only AI tool policies', async () => {
+  it('only exposes tools allowed by the MCP service', async () => {
     const { service } = create();
     const tools = await service.listAvailableTools({
       userId: 'u1',

@@ -59,8 +59,6 @@ const emptyForm = () => ({
   maxConcurrency: 2,
   allowedToolsText: "",
   blockedToolsText: "",
-  agentAllowedToolsText: "",
-  agentToolPoliciesText: "",
 });
 
 const form = ref(emptyForm());
@@ -75,7 +73,6 @@ const availableFormTools = computed(() => {
   for (const name of [
     ...splitLines(form.value.allowedToolsText),
     ...splitLines(form.value.blockedToolsText),
-    ...splitLines(form.value.agentAllowedToolsText),
   ]) {
     if (!tools.has(name))
       tools.set(name, {
@@ -205,10 +202,6 @@ function openEdit(service) {
     maxConcurrency: Number(service.maxConcurrency || 2),
     allowedToolsText: joinLines(service.allowedTools),
     blockedToolsText: joinLines(service.blockedTools),
-    agentAllowedToolsText: joinLines(service.agentAllowedTools),
-    agentToolPoliciesText: Object.keys(service.agentToolPolicies || {}).length
-      ? JSON.stringify(service.agentToolPolicies, null, 2)
-      : "",
     secret: "",
   };
   dialogVisible.value = true;
@@ -267,13 +260,6 @@ function usesSavedConnection() {
 }
 
 function buildPayload() {
-  const tools = splitLines(form.value.allowedToolsText);
-  const agentTools = splitLines(form.value.agentAllowedToolsText).filter((name) =>
-    tools.includes(name),
-  );
-  const agentToolPolicies = Object.fromEntries(
-    agentTools.map((name) => [name, { riskLevel: "read_only" }]),
-  );
   const payload = {
     name: form.value.name.trim(),
     slug: form.value.slug.trim(),
@@ -284,8 +270,6 @@ function buildPayload() {
     maxConcurrency: Number(form.value.maxConcurrency),
     allowedTools: splitLines(form.value.allowedToolsText),
     blockedTools: splitLines(form.value.blockedToolsText),
-    agentAllowedTools: agentTools,
-    agentToolPolicies,
   };
   if (form.value.transport === "streamable_http") {
     payload.endpoint = form.value.endpoint.trim();
@@ -344,15 +328,13 @@ async function discoverFormTools() {
     if (revision !== discoveryRevision || !dialogVisible.value) return;
     formDiscoveredTools.value = Array.isArray(data) ? data : [];
     const names = new Set(formDiscoveredTools.value.map((tool) => tool.name));
-    // 新发现的工具默认加入服务白名单和 AI 问答工具池；阻止列表仍然优先。
+    // 新发现的工具默认加入服务白名单；阻止列表仍然优先。
     form.value.allowedToolsText = [...names]
       .filter((name) => !splitLines(form.value.blockedToolsText).includes(name))
       .join("\n");
     form.value.blockedToolsText = splitLines(form.value.blockedToolsText)
       .filter((name) => names.has(name))
       .join("\n");
-    form.value.agentAllowedToolsText = form.value.allowedToolsText;
-    ensureAgentPolicies(splitLines(form.value.allowedToolsText));
     ElMessage.success(`已发现 ${formDiscoveredTools.value.length} 个 MCP 工具`);
   } catch (error) {
     if (revision === discoveryRevision && dialogVisible.value) {
@@ -371,37 +353,6 @@ function selectedToolNames(text) {
 
 function setSelectedToolNames(target, values) {
   form.value[target] = selectedValues(values).join("\n");
-  if (target === "agentAllowedToolsText") {
-    const allowed = new Set(selectedToolNames(form.value.allowedToolsText));
-    for (const value of selectedValues(values)) allowed.add(value);
-    form.value.allowedToolsText = [...allowed].join("\n");
-  }
-  if (target === "allowedToolsText") {
-    const allowed = new Set(selectedValues(values));
-    const agentTools = selectedToolNames(
-      form.value.agentAllowedToolsText,
-    ).filter((name) => allowed.has(name));
-    form.value.agentAllowedToolsText = agentTools.join("\n");
-    ensureAgentPolicies(agentTools);
-  }
-}
-
-function ensureAgentPolicies(names) {
-  let policies = {};
-  try {
-    policies = form.value.agentToolPoliciesText.trim()
-      ? JSON.parse(form.value.agentToolPoliciesText)
-      : {};
-  } catch {
-    policies = {};
-  }
-  const next = {};
-  for (const name of selectedValues(names)) {
-    next[name] = { ...(policies[name] || {}), riskLevel: "read_only" };
-  }
-  form.value.agentToolPoliciesText = Object.keys(next).length
-    ? JSON.stringify(next, null, 2)
-    : "";
 }
 
 function validateForm() {
@@ -419,26 +370,6 @@ function validateForm() {
   if (form.value.transport === "stdio" && !form.value.command.trim()) {
     ElMessage.warning("stdio 服务必须填写启动命令");
     return false;
-  }
-  if (form.value.agentToolPoliciesText.trim()) {
-    try {
-      const policies = JSON.parse(form.value.agentToolPoliciesText);
-      if (!policies || Array.isArray(policies) || typeof policies !== "object")
-        throw new Error();
-      for (const policy of Object.values(policies)) {
-        if (
-          !policy ||
-          typeof policy !== "object" ||
-          policy.riskLevel !== "read_only"
-        ) {
-          ElMessage.warning("AI 工具策略只允许 riskLevel 为 read_only");
-          return false;
-        }
-      }
-    } catch {
-      ElMessage.warning("AI 工具策略必须是有效 JSON 对象");
-      return false;
-    }
   }
   return true;
 }
@@ -757,12 +688,10 @@ onMounted(() => {
         <el-table-column label="运行策略" width="180"
           ><template #default="{ row }"
             ><span class="mcp-policy-cell"
-              >{{ row.enabled ? "已启用" : "已停用" }} · {{ row.trusted ? "已信任" : "未信任" }} · {{ row.agentEnabled ? "AI 已启用" : "AI 已关闭" }}<br />{{
-                row.agentAllowedTools?.length ||
+              >{{ row.enabled ? "已启用" : "已停用" }} · {{ row.trusted ? "已信任" : "未信任" }}<br />{{
                 row.allowedTools?.length ||
                 "全部"
-              }}
-              个工具可供 AI</span
+              }} 个允许工具</span
             ></template
           ></el-table-column
         >
