@@ -45,7 +45,24 @@ const loading = ref(false);
 const uploadTasks = ref([]);
 const uploadTasksLoading = ref(false);
 const keyword = ref('');
-const activeScope = ref('mine');
+const documentScopes = new Set(['mine', 'public', 'code-mine', 'code-public', 'review']);
+
+function readDocumentRoute() {
+  const hash = window.location.hash;
+  const path = hash.replace(/^#\//, '').split('?')[0];
+  const query = new URLSearchParams(hash.split('?')[1] || '');
+  const scope = path.startsWith('documents/')
+    ? path.slice('documents/'.length)
+    : query.get('scope');
+  return {
+    scope: documentScopes.has(scope) ? scope : 'mine',
+    documentId: query.get('documentId') || '',
+  };
+}
+
+const initialDocumentRoute = readDocumentRoute();
+const activeScope = ref(initialDocumentRoute.scope);
+const reviewTargetDocumentId = ref(initialDocumentRoute.documentId);
 const statusFilter = ref('');
 const fileTypeFilter = ref('');
 const permissionFilter = ref('');
@@ -219,15 +236,24 @@ const displayedDocuments = computed(() => {
 
 function switchScope(scope) {
   if (scope === 'review' && !canReviewDocuments.value) return;
-  activeScope.value = scope;
+  if (documentScopes.has(scope)) {
+    window.location.hash = `/documents/${scope}`;
+    applyDocumentRoute();
+  }
+}
+
+function applyDocumentRoute() {
+  const route = readDocumentRoute();
+  activeScope.value = route.scope;
+  reviewTargetDocumentId.value = route.documentId;
   page.value = 1;
-  if (scope === 'review') {
+  if (route.scope === 'review') {
     resetCodeRepositoryPolling();
     void loadReviewWorkbench();
     return;
   }
-  if (scope === 'code-mine' || scope === 'code-public') {
-    codeRepositoryScope.value = scope === 'code-public' ? 'public' : 'mine';
+  if (route.scope === 'code-mine' || route.scope === 'code-public') {
+    codeRepositoryScope.value = route.scope === 'code-public' ? 'public' : 'mine';
     codePage.value = 1;
     codeKeyword.value = '';
     codeStatusFilter.value = '';
@@ -236,6 +262,17 @@ function switchScope(scope) {
     resetCodeRepositoryPolling();
     void loadDocuments();
   }
+}
+
+function handleDocumentHashChange() {
+  const route = readDocumentRoute();
+  if (
+    route.scope === activeScope.value &&
+    route.documentId === reviewTargetDocumentId.value
+  ) {
+    return;
+  }
+  applyDocumentRoute();
 }
 
 const filteredReviewDocuments = computed(() => filterReviewItems(reviewDocuments.value));
@@ -313,6 +350,11 @@ async function loadReviewWorkbench() {
     ]);
     if (!documentsResult.ok) throw documentsResult.error;
     reviewDocuments.value = Array.isArray(documentsResult.payload) ? documentsResult.payload : [];
+    const targetIndex = reviewDocuments.value.findIndex(
+      (item) => String(item.id) === reviewTargetDocumentId.value,
+    );
+    if (targetIndex >= 0)
+      reviewPage.value = Math.floor(targetIndex / reviewPageSize.value) + 1;
     reviewRepositories.value = repositoriesResult.ok && Array.isArray(repositoriesResult.payload)
       ? repositoriesResult.payload
       : [];
@@ -1483,10 +1525,15 @@ watch([page, pageSize], () => {
 watch(activeUploadTaskCount, resetUploadTaskPolling);
 
 onMounted(() => {
+  window.addEventListener('hashchange', handleDocumentHashChange);
   void fetchCurrentAccess()
     .then((access) => {
       currentAccess.value = access;
-      if (activeScope.value === 'review') void loadReviewWorkbench();
+      if (activeScope.value === 'review' && canReviewDocuments.value) {
+        applyDocumentRoute();
+      } else if (activeScope.value === 'review') {
+        activeScope.value = 'mine';
+      }
     })
     .catch(() => undefined);
   loadCategories();
@@ -1498,6 +1545,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener('hashchange', handleDocumentHashChange);
   if (uploadTaskPollTimer) clearInterval(uploadTaskPollTimer);
   if (codeRepositoryPollTimer) clearInterval(codeRepositoryPollTimer);
   stopCodeAnalysisPolling();
@@ -1582,7 +1630,7 @@ onBeforeUnmount(() => {
           </div>
           <section class="review-list-card">
             <div class="review-list-heading"><div><h3>{{ reviewKind === 'documents' ? '文档审核列表' : '代码库审核列表' }}</h3></div></div>
-            <el-table v-if="reviewKind === 'documents'" :data="pagedReviewDocuments" class="review-table" height="100%" stripe>
+            <el-table v-if="reviewKind === 'documents'" :data="pagedReviewDocuments" :row-class-name="({ row }) => String(row.id) === reviewTargetDocumentId ? 'is-review-notification-target' : ''" class="review-table" height="100%" stripe>
               <el-table-column label="文档" min-width="260"><template #default="{ row }"><div class="review-name-cell"><span class="review-item-icon document"><el-icon><Document /></el-icon></span><span><strong>{{ row.title }}</strong><small>{{ row.wordCount || 0 }} 字 · {{ row.isPublic ? '公共文档' : '私有文档' }}</small></span></div></template></el-table-column>
               <el-table-column label="提交人" min-width="140"><template #default="{ row }"><span>{{ row.submitterUsername || '已删除用户' }}</span></template></el-table-column>
               <el-table-column label="状态" width="120"><template #default="{ row }"><el-tag :type="row.reviewStatus === 'approved' ? 'success' : row.reviewStatus === 'rejected' ? 'danger' : 'warning'" effect="light">{{ row.reviewStatus === 'approved' ? '已通过' : row.reviewStatus === 'rejected' ? '已驳回' : '待审核' }}</el-tag></template></el-table-column>

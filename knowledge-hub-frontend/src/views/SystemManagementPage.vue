@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   CirclePlus,
@@ -15,16 +15,17 @@ import PublishedMcpAppPanel from '../components/PublishedMcpAppPanel.vue';
 defineOptions({ name: 'SystemManagementPage' });
 
 const systemSections = [
-  { key: 'mcp', label: 'MCP服务列表', icon: Connection },
-  { key: 'published-mcp', label: 'MCP 应用发布', icon: Connection, path: '/system?tab=published-mcp' },
-  { key: 'agent-audit', label: 'Agent 审计', icon: DataAnalysis },
+  { key: 'mcp', label: 'MCP服务列表', icon: Connection, path: '/system/mcp' },
+  { key: 'published-mcp', label: 'MCP 应用发布', icon: Connection, path: '/system/published-mcp' },
+  { key: 'agent-audit', label: 'Agent 审计', icon: DataAnalysis, path: '/system/agent-audit' },
 ];
 
-const activeTab = ref(
-  new URLSearchParams(window.location.hash.split('?')[1] || '').get('tab') === 'published-mcp'
-    ? 'published-mcp'
-    : 'mcp',
-);
+const systemRoutePath = window.location.hash.replace(/^#\//, '').split('?')[0];
+const systemRouteTab = systemRoutePath.startsWith('system/')
+  ? systemRoutePath.slice('system/'.length)
+  : new URLSearchParams(window.location.hash.split('?')[1] || '').get('tab');
+const systemTabs = new Set(systemSections.map((item) => item.key));
+const activeTab = ref(systemTabs.has(systemRouteTab) ? systemRouteTab : 'mcp');
 const users = ref([]);
 const roles = ref([]);
 const permissions = ref([]);
@@ -254,6 +255,10 @@ function switchSection(key) {
   if (target && window.location.hash !== `#${target}`) window.location.hash = target;
   if (key === 'agent-audit') void loadAgentAuditLogs();
 }
+
+onMounted(() => {
+  if (activeTab.value === 'agent-audit') void loadAgentAuditLogs();
+});
 
 function auditStatusLabel(status) {
   return {

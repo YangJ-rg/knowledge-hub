@@ -600,6 +600,44 @@ export class DocumentService {
     }));
   }
 
+  /** 顶部通知使用的轻量待审核摘要，不返回正文、解析结果或文件地址。 */
+  async pendingReviewNotification() {
+    const where = { deleted: false, reviewStatus: 'pending' as const };
+    const [pendingCount, documents] = await Promise.all([
+      this.em.count(DocumentEntity, { where }),
+      this.em.find(DocumentEntity, {
+        where,
+        order: { updatedAt: 'DESC' },
+        take: 5,
+      }),
+    ]);
+    const submitterIds = [
+      ...new Set(
+        documents
+          .map((document) => document.createBy ?? document.authorId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ];
+    const users = submitterIds.length
+      ? await this.em.find(AuthUserEntity, {
+          select: { id: true, username: true },
+          where: { id: In(submitterIds) },
+        })
+      : [];
+    const usernameById = new Map(users.map((user) => [user.id, user.username]));
+    return {
+      pendingCount,
+      items: documents.map((document) => ({
+        id: document.id,
+        title: document.title,
+        updatedAt: document.updatedAt,
+        submitterUsername:
+          usernameById.get(document.createBy ?? document.authorId ?? '') ??
+          null,
+      })),
+    };
+  }
+
   /** 审核文档；通过只更新审核状态，正式发布仍由提交人手动触发。 */
   async reviewDocument(
     id: string,

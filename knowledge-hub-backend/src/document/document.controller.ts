@@ -200,6 +200,13 @@ export class DocumentController {
     return this.documentService.listReviewDocuments();
   }
 
+  /** 当前审核员的顶部待审通知。 */
+  @Get('review-notification')
+  @RequirePermission(RBAC_PERMISSIONS.DOCUMENT_REVIEW)
+  reviewNotification() {
+    return this.documentService.pendingReviewNotification();
+  }
+
   /** 审核文档：通过后保持草稿，由提交人手动发布；驳回后保留为草稿。 */
   @Patch(':id/review')
   @RequirePermission(RBAC_PERMISSIONS.DOCUMENT_REVIEW)

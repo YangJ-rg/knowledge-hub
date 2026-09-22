@@ -269,6 +269,42 @@ button {
   margin-left: 12px;
 }
 
+.header-notification {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  margin-right: 6px;
+  color: #475467;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.header-notification:hover,
+.header-notification:focus-visible {
+  color: var(--app-primary);
+  background: #f4f7fb;
+  outline: none;
+}
+
+.header-notification .el-badge__content.is-fixed.is-dot {
+  top: 3px;
+  right: 4px;
+}
+
+.review-notification-panel header { display: flex; align-items: center; justify-content: space-between; padding: 2px 2px 10px; border-bottom: 1px solid #eaecf0; }
+.review-notification-panel header strong { color: #1d2939; font-size: 14px; }
+.review-notification-panel header span { color: #98a2b3; font-size: 12px; }
+.review-notification-list { max-height: 280px; overflow: auto; }
+.review-notification-list a { display: grid; width: 100%; gap: 5px; padding: 11px 2px; text-align: left; color: #344054; text-decoration: none; background: transparent; border-bottom: 1px solid #f2f4f7; cursor: pointer; }
+.review-notification-list a:hover { color: var(--app-primary); background: #f8fbff; }
+.review-notification-list a strong { overflow: hidden; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.review-notification-list a span { color: #98a2b3; font-size: 12px; }
+.review-notification-panel > .el-button { margin-top: 8px; padding-left: 2px; }
+.review-table .is-review-notification-target td.el-table__cell { background: #eaf3ff !important; }
+
 .header-profile {
   display: inline-flex;
   align-items: center;

@@ -5,6 +5,48 @@ import { DocumentStatus } from './entities/document.entity';
 import { FileParserService } from './parser/file-parser.service';
 
 describe('DocumentService', () => {
+  it('returns only active pending documents for the header notification', async () => {
+    const em = {
+      count: jest.fn().mockResolvedValue(3),
+      find: jest
+        .fn()
+        .mockResolvedValueOnce([
+          {
+            id: 'doc-1',
+            title: '退款流程',
+            updatedAt: new Date('2026-09-22T09:00:00.000Z'),
+            createBy: 'user-1',
+          },
+        ])
+        .mockResolvedValueOnce([{ id: 'user-1', username: 'zhangsan' }]),
+    };
+    const service = new DocumentService(
+      em as never,
+      {} as never,
+      {} as FileParserService,
+      {} as RustfsService,
+      {} as DocumentPipelinePublisher,
+      {} as never,
+    );
+
+    await expect(service.pendingReviewNotification()).resolves.toEqual({
+      pendingCount: 3,
+      items: [
+        expect.objectContaining({
+          id: 'doc-1',
+          title: '退款流程',
+          submitterUsername: 'zhangsan',
+        }),
+      ],
+    });
+    expect(em.count).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        where: { deleted: false, reviewStatus: 'pending' },
+      }),
+    );
+  });
+
   it('creates a persistent upload task before file transfer', async () => {
     const em = {
       create: jest.fn((_entity, value) => value),
