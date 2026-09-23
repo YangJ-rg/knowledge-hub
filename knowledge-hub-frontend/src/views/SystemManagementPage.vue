@@ -11,12 +11,14 @@ import {
 import AppHeader from '../components/AppHeader.vue';
 import McpConfigurationPanel from '../components/McpConfigurationPanel.vue';
 import PublishedMcpAppPanel from '../components/PublishedMcpAppPanel.vue';
+import SkillManagementPanel from '../components/SkillManagementPanel.vue';
 
 defineOptions({ name: 'SystemManagementPage' });
 
 const systemSections = [
   { key: 'mcp', label: 'MCP服务列表', icon: Connection, path: '/system/mcp' },
   { key: 'published-mcp', label: 'MCP 应用发布', icon: Connection, path: '/system/published-mcp' },
+  { key: 'skills', label: 'Skill 管理', icon: Key, path: '/system/skills' },
   { key: 'agent-audit', label: 'Agent 审计', icon: DataAnalysis, path: '/system/agent-audit' },
 ];
 
@@ -733,6 +735,10 @@ function clearPermissions() {
 
               <template v-else-if="activeTab === 'published-mcp'">
                 <PublishedMcpAppPanel />
+              </template>
+
+              <template v-else-if="activeTab === 'skills'">
+                <SkillManagementPanel />
               </template>
 
               <template v-else>

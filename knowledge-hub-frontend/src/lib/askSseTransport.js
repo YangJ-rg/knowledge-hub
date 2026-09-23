@@ -43,6 +43,9 @@ export function createAskSseTransport({ api = DEFAULT_ASK_API } = {}) {
       if (payload?.codeRepositoryId) {
         url.searchParams.set('codeRepositoryId', payload.codeRepositoryId);
       }
+      if (payload?.skillId) {
+        url.searchParams.set('skillId', payload.skillId);
+      }
       if (payload?.pendingQuestionId) {
         url.searchParams.set('pendingQuestionId', payload.pendingQuestionId);
       }

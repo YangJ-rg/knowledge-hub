@@ -45,6 +45,7 @@ import { PermissionGuard } from './common/security/permission.guard';
 import { AuthModule } from './auth/auth.module';
 import agentSecurityConfig from './config/agent-security.config';
 import { AgentSecurityModule } from './security/agent-security.module';
+import { SkillModule } from './skill/skill.module';
 
 @Module({
   imports: [
@@ -95,6 +96,7 @@ import { AgentSecurityModule } from './security/agent-security.module';
     AuthModule,
     AgentSecurityModule,
     McpModule,
+    SkillModule,
   ],
   controllers: [AppController],
   providers: [

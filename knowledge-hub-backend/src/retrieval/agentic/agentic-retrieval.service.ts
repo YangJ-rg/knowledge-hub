@@ -69,9 +69,19 @@ export class AgenticRetrievalService {
     let toolCallCount = 0;
     let mcpToolCallCount = 0;
     const mcpCallsByAlias = new Map<string, number>();
-    const availableMcpTools = this.mcpAgent
+    const allAvailableMcpTools = this.mcpAgent
       ? await this.mcpAgent.listAvailableTools(options.user, query)
       : (options.mcpTools ?? []);
+    // Skill 只会进一步收缩已有的服务级工具许可，绝不扩大调用面。
+    const availableMcpTools = options.mcpToolBindings
+      ? allAvailableMcpTools.filter((tool) =>
+          options.mcpToolBindings?.some(
+            (allowed) =>
+              allowed.serviceId === tool.serviceId &&
+              allowed.toolName === tool.name,
+          ),
+        )
+      : allAvailableMcpTools;
 
     for (let round = 1; round <= this.maxRounds; round++) {
       const mcpTools = availableMcpTools;

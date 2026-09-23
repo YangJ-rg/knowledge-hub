@@ -52,4 +52,13 @@ export class SearchDocumentDto {
   @IsOptional()
   @IsString()
   role?: string;
+
+  /** 由服务端 Skill 解析后写入的文档白名单。 */
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  documentIds?: string[];
+
+  /** 仅供服务端 Skill 运行时使用，控制 Agentic 链路的 MCP 候选工具。 */
+  mcpToolBindings?: Array<{ serviceId: string; toolName: string }>;
 }

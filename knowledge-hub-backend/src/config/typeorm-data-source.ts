@@ -34,6 +34,8 @@ import { PublishedMcpResourceEntity } from '../mcp/entities/published-mcp-resour
 import { PublishedMcpCredentialEntity } from '../mcp/entities/published-mcp-credential.entity';
 import { PublishedMcpAuditLogEntity } from '../mcp/entities/published-mcp-audit-log.entity';
 import { PublishedMcpToolEntity } from '../mcp/entities/published-mcp-tool.entity';
+import { SkillEntity } from '../skill/entities/skill.entity';
+import { SkillAuditEntity } from '../skill/entities/skill-audit.entity';
 
 export default new DataSource({
   type: 'postgres',
@@ -76,6 +78,8 @@ export default new DataSource({
     PublishedMcpCredentialEntity,
     PublishedMcpAuditLogEntity,
     PublishedMcpToolEntity,
+    SkillEntity,
+    SkillAuditEntity,
   ],
   migrations: [join(__dirname, '../migrations/*{.ts,.js}')],
   synchronize: false,

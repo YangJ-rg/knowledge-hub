@@ -22,7 +22,7 @@ export class GraphRetrieverService {
    */
   async retrieve(
     query: string,
-    options: { topK: number; user?: RetrievalUserContext },
+    options: { topK: number; user?: RetrievalUserContext; documentIds?: string[] },
   ): Promise<RetrievalCandidate[]> {
     // Neo4j 关闭或不可用时直接返回空结果，主检索链路可继续依赖 Hybrid 召回。
     if (!this.neo4j.isEnabled || !(await this.neo4j.ensureConnected())) {
@@ -107,6 +107,7 @@ export class GraphRetrieverService {
             OR any(teamId IN coalesce(d.allowedTeamIds, []) WHERE teamId IN $teamIds)
             OR any(roleCode IN coalesce(d.allowedRoleCodes, []) WHERE roleCode IN $roleCodes)
           )
+          AND (size($documentIds) = 0 OR chunk.documentId IN $documentIds)
         WITH e,
              target,
              relationType,
@@ -150,6 +151,7 @@ export class GraphRetrieverService {
             options.user?.permissionCodes?.includes('document:read_all') ||
             false,
           legacyPermissionContext: options.user?.permissionCodes === undefined,
+          documentIds: options.documentIds ?? [],
         },
       );
 

@@ -62,6 +62,8 @@ const assistantAvatarUrl = '';
 // 默认查询文档知识库，避免普通业务问题仅因“接口”等词被自动误路由到代码。
 // 用户可在每次发送前明确切换，当前选择会持续用于本会话后续提问。
 const knowledgeScope = ref('knowledge');
+const skills = ref([]);
+const selectedSkillId = ref('');
 const messageList = ref(null);
 const messageTimeCache = ref({});
 const feedbackState = ref({});
@@ -645,6 +647,7 @@ async function dispatchQuestion(
         body: {
           sessionId,
           knowledgeScope: scope,
+          ...(selectedSkillId.value && scope === 'knowledge' ? { skillId: selectedSkillId.value } : {}),
           ...(pendingQuestionId ? { pendingQuestionId } : {}),
         },
       },
@@ -2093,6 +2096,7 @@ watch(
 );
 
 onMounted(() => {
+  fetchJson('/api/skills').then((rows) => { skills.value = Array.isArray(rows) ? rows.filter((item) => item.status === 'published') : []; }).catch(() => { skills.value = []; });
   if (typeof ResizeObserver !== 'undefined') {
     conversationTitleResizeObserver = new ResizeObserver((entries) => {
       entries.forEach((entry) => {
@@ -2676,6 +2680,9 @@ onBeforeUnmount(() => {
                   <el-radio-button value="knowledge">文档知识库</el-radio-button>
                   <el-radio-button value="code">代码库</el-radio-button>
                 </el-radio-group>
+                <el-select v-if="knowledgeScope === 'knowledge'" v-model="selectedSkillId" clearable size="small" placeholder="不使用 Skill" class="skill-selector" aria-label="选择问答 Skill">
+                  <el-option v-for="skill in skills" :key="skill.id" :label="skill.name" :value="skill.id" />
+                </el-select>
                 <el-tooltip placement="top" :show-after="250">
                   <template #content>
                     <strong>文档知识库</strong>：查询制度、流程、产品说明等已上传资料。<br />

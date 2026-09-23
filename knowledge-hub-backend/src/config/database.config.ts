@@ -36,6 +36,8 @@ import { PublishedMcpResourceEntity } from '../mcp/entities/published-mcp-resour
 import { PublishedMcpCredentialEntity } from '../mcp/entities/published-mcp-credential.entity';
 import { PublishedMcpAuditLogEntity } from '../mcp/entities/published-mcp-audit-log.entity';
 import { PublishedMcpToolEntity } from '../mcp/entities/published-mcp-tool.entity';
+import { SkillEntity } from '../skill/entities/skill.entity';
+import { SkillAuditEntity } from '../skill/entities/skill-audit.entity';
 
 export interface PostgresConfig {
   host: string;
@@ -171,6 +173,8 @@ export function createPostgresModuleOptions(
       PublishedMcpCredentialEntity,
       PublishedMcpAuditLogEntity,
       PublishedMcpToolEntity,
+      SkillEntity,
+      SkillAuditEntity,
     ],
     synchronize: false,
   };

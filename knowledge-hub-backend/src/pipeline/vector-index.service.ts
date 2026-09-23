@@ -288,6 +288,7 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
       roleCodes?: string[];
       permissionCodes?: string[];
       isSystemAdmin?: boolean;
+      documentIds?: string[];
     } = {},
   ): Promise<ChunkSearchHit[]> {
     if (!vector.length || !(await this.ensureAvailable())) return [];
@@ -352,6 +353,7 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
       roleCodes?: string[];
       permissionCodes?: string[];
       isSystemAdmin?: boolean;
+      documentIds?: string[];
     } = {},
   ): Promise<ChunkSearchHit[]> {
     const trimmed = query.trim();
@@ -489,6 +491,7 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
     roleCodes?: string[];
     permissionCodes?: string[];
     isSystemAdmin?: boolean;
+    documentIds?: string[];
   }) {
     /*
      * 检索权限过滤：
@@ -500,6 +503,9 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
      * 重新发布/重建索引后会写入 is_public。
      */
     const filters: Record<string, unknown>[] = [{ term: { doc_status: 1 } }];
+    if (options.documentIds?.length) {
+      filters.push({ terms: { document_id: [...new Set(options.documentIds)] } });
+    }
     if (
       options.permissionCodes !== undefined &&
       !options.permissionCodes?.includes('document:module_view') &&

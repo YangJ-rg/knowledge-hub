@@ -98,6 +98,8 @@ export class RetrievalService {
             bm25RecallK,
             graphRecallK,
             user,
+            documentIds: dto.documentIds,
+            mcpToolBindings: dto.mcpToolBindings,
             onMcpToolCall: hooks.onMcpToolCall,
             onMcpInputRequired: hooks.onMcpInputRequired,
           }),
@@ -121,6 +123,7 @@ export class RetrievalService {
             vectorTopK: vectorRecallK,
             bm25TopK: bm25RecallK,
             user,
+            documentIds: dto.documentIds,
           }),
         'retriever',
       );
@@ -139,6 +142,7 @@ export class RetrievalService {
           this.graphRetriever.retrieve(query, {
             topK: graphRecallK,
             user,
+            documentIds: dto.documentIds,
           }),
         'retriever',
       );

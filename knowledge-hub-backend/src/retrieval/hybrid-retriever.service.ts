@@ -35,6 +35,7 @@ export class HybridRetrieverService {
       vectorTopK?: number;
       bm25TopK?: number;
       user?: RetrievalUserContext;
+      documentIds?: string[];
     },
   ): Promise<{ vector: RetrievalCandidate[]; bm25: RetrievalCandidate[] }> {
     const vectorPromise = this.retrieveVector(query, options);
@@ -59,7 +60,7 @@ export class HybridRetrieverService {
   /** Agentic 工具入口：只执行语义向量召回。 */
   async retrieveSemantic(
     query: string,
-    options: { topK: number; user?: RetrievalUserContext },
+    options: { topK: number; user?: RetrievalUserContext; documentIds?: string[] },
   ) {
     return this.retrieveVector(query, options);
   }
@@ -67,7 +68,7 @@ export class HybridRetrieverService {
   /** Agentic 工具入口：只执行 BM25 关键词召回。 */
   async retrieveKeyword(
     query: string,
-    options: { topK: number; user?: RetrievalUserContext },
+    options: { topK: number; user?: RetrievalUserContext; documentIds?: string[] },
   ) {
     return this.retrieveBm25(query, options);
   }
@@ -78,6 +79,7 @@ export class HybridRetrieverService {
       topK: number;
       vectorTopK?: number;
       user?: RetrievalUserContext;
+      documentIds?: string[];
     },
   ) {
     // 向量召回需要先把用户问题转换成 embedding，再走 ES dense_vector kNN。
@@ -95,6 +97,7 @@ export class HybridRetrieverService {
       roleCodes: options.user?.roleCodes,
       permissionCodes: options.user?.permissionCodes,
       isSystemAdmin: options.user?.isSystemAdmin,
+      documentIds: options.documentIds,
     });
 
     return this.toCandidates(hits, 'vector');
@@ -106,6 +109,7 @@ export class HybridRetrieverService {
       topK: number;
       bm25TopK?: number;
       user?: RetrievalUserContext;
+      documentIds?: string[];
     },
   ) {
     // BM25 直接在 kh_chunk 的 content/title/heading 字段上做关键词匹配。
@@ -116,6 +120,7 @@ export class HybridRetrieverService {
       roleCodes: options.user?.roleCodes,
       permissionCodes: options.user?.permissionCodes,
       isSystemAdmin: options.user?.isSystemAdmin,
+      documentIds: options.documentIds,
     });
 
     return this.toCandidates(hits, 'bm25');

@@ -1,4 +1,6 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
+import { SkillService } from '../skill/skill.service';
 import type { UIMessage } from 'ai';
 import type { Response } from 'express';
 import {
@@ -41,10 +43,12 @@ export class DocumentAskService {
     private readonly shortTermMemory: ShortTermMemoryService,
     private readonly codeAsk: CodeAskService,
     @Optional() private readonly security?: AgentSecurityService,
+    private readonly moduleRef?: ModuleRef,
   ) {}
 
   /** 问答总入口：先复用现有检索链路，再把证据上下文交给生成服务。 */
   async ask(dto: AskDocumentDto): Promise<AskDocumentResponse> {
+    await this.applySkill(dto);
     const startedAt = Date.now();
     const inspection = this.security?.inspectAndAssertInput(
       String(dto.query ?? ''),
@@ -150,6 +154,7 @@ export class DocumentAskService {
         () =>
           this.answerGeneration.generateGeneralDetailed(originalQuery, {
             memoryContext,
+            skillInstructions: dto.skillInstructions,
           }),
       );
       return this.directResponse(
@@ -208,6 +213,7 @@ export class DocumentAskService {
       () =>
         this.answerGeneration.generateDetailed(answerRetrieval.query, context, {
           memoryContext,
+          skillInstructions: dto.skillInstructions,
         }),
     );
     const answer = generated.text;
@@ -1413,6 +1419,21 @@ export class DocumentAskService {
       ...dto,
       query,
     };
+  }
+
+  private async applySkill(dto: AskDocumentDto) {
+    // 请求体中的运行时范围字段一律清除；只有 resolve() 的结果可以写回。
+    dto.documentIds = undefined;
+    dto.skillInstructions = undefined;
+    dto.mcpToolBindings = undefined;
+    if (!dto.skillId) return;
+    if (!dto.userId) throw new Error('调用 Skill 需要登录用户身份');
+    const skills = this.moduleRef?.get(SkillService, { strict: false });
+    if (!skills) throw new Error('Skill 服务未加载');
+    const skill = await skills.resolve(dto.skillId, dto.userId);
+    dto.documentIds = skill.documentIds;
+    dto.skillInstructions = skill.instructions;
+    dto.mcpToolBindings = skill.mcpTools;
   }
 
   private withAnswerQuery<T extends { query: string }>(

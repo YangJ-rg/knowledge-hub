@@ -75,6 +75,9 @@ export interface AgenticSearchOptions {
   graphRecallK?: number;
   user?: RetrievalUserContext;
   mcpTools?: McpAgentToolDefinition[];
+  mcpToolBindings?: Array<{ serviceId: string; toolName: string }>;
+  /** Skill 运行时写入的文档白名单，所有内部检索必须同时满足。 */
+  documentIds?: string[];
   onMcpToolCall?: (event: McpToolCallEvent) => void;
   onMcpInputRequired?: (
     request: McpInputRequiredEvent,

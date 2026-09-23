@@ -297,6 +297,7 @@ export class AgenticToolExecutorService {
       const graph = await this.graphRetriever.retrieve(step.query, {
         topK: options.graphRecallK ?? options.recallK,
         user: options.user,
+        documentIds: options.documentIds,
       });
 
       return { vector: [], bm25: [], graph, mcpEvidence: [] };
@@ -306,6 +307,7 @@ export class AgenticToolExecutorService {
       const vector = await this.hybridRetriever.retrieveSemantic(step.query, {
         topK: options.vectorRecallK ?? options.recallK,
         user: options.user,
+        documentIds: options.documentIds,
       });
 
       return { vector, bm25: [], graph: [], mcpEvidence: [] };
@@ -314,6 +316,7 @@ export class AgenticToolExecutorService {
     const bm25 = await this.hybridRetriever.retrieveKeyword(step.query, {
       topK: options.bm25RecallK ?? options.recallK,
       user: options.user,
+      documentIds: options.documentIds,
     });
 
     return { vector: [], bm25, graph: [], mcpEvidence: [] };
