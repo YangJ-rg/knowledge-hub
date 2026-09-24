@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, IsUUID, Max, Min } from 'class-validator';
+import { IsIn, IsInt, IsOptional, IsString, IsUUID, Max, Min } from 'class-validator';
 import { SearchDocumentDto } from './search-document.dto';
 
 /** 文档问答接口参数：继承检索参数，再补充回答阶段的证据数量控制。 */
@@ -10,6 +10,8 @@ export class AskDocumentDto extends SearchDocumentDto {
   skillId?: string;
 
   /** 服务端运行时字段，不能由客户端信任或持久化。 */
+  @IsOptional()
+  @IsString()
   skillInstructions?: string;
   /**
    * 问答证据域：knowledge 走原文档 RAG；code 只走受控代码静态索引。

@@ -2669,27 +2669,32 @@ onBeforeUnmount(() => {
               @keydown.enter.exact.prevent="sendQuestion"
             />
             <div class="composer-footer">
-              <div class="knowledge-scope-control">
-                <span class="knowledge-scope-label">查询来源</span>
-                <el-radio-group
-                  v-model="knowledgeScope"
-                  class="knowledge-scope-switch"
-                  size="small"
-                  aria-label="选择问答查询来源"
-                >
-                  <el-radio-button value="knowledge">文档知识库</el-radio-button>
-                  <el-radio-button value="code">代码库</el-radio-button>
-                </el-radio-group>
-                <el-select v-if="knowledgeScope === 'knowledge'" v-model="selectedSkillId" clearable size="small" placeholder="不使用 Skill" class="skill-selector" aria-label="选择问答 Skill">
-                  <el-option v-for="skill in skills" :key="skill.id" :label="skill.name" :value="skill.id" />
-                </el-select>
-                <el-tooltip placement="top" :show-after="250">
-                  <template #content>
-                    <strong>文档知识库</strong>：查询制度、流程、产品说明等已上传资料。<br />
-                    <strong>代码库</strong>：让服务端 Codex 只读分析已导入项目并直接回答；不可用时回退已同步索引。
-                  </template>
-                  <el-icon class="knowledge-scope-help"><QuestionFilled /></el-icon>
-                </el-tooltip>
+              <div class="composer-context-controls">
+                <div class="knowledge-scope-control">
+                  <span class="knowledge-scope-label">知识范围</span>
+                  <el-radio-group
+                    v-model="knowledgeScope"
+                    class="knowledge-scope-switch"
+                    size="small"
+                    aria-label="选择问答查询来源"
+                  >
+                    <el-radio-button value="knowledge">文档</el-radio-button>
+                    <el-radio-button value="code">代码</el-radio-button>
+                  </el-radio-group>
+                  <el-tooltip placement="top" :show-after="250">
+                    <template #content>
+                      <strong>文档</strong>：查询制度、流程、产品说明等已上传资料。<br />
+                      <strong>代码</strong>：只读分析已导入项目；不可用时回退已同步索引。
+                    </template>
+                    <el-icon class="knowledge-scope-help"><QuestionFilled /></el-icon>
+                  </el-tooltip>
+                </div>
+                <div v-if="knowledgeScope === 'knowledge'" class="skill-context-control">
+                  <span class="skill-context-label">Skill</span>
+                  <el-select v-model="selectedSkillId" clearable size="small" placeholder="不使用 Skill" class="skill-selector" aria-label="选择问答 Skill">
+                    <el-option v-for="skill in skills" :key="skill.id" :label="skill.name" :value="skill.id" />
+                  </el-select>
+                </div>
               </div>
               <span class="composer-length">{{ draft.length }} / 2000</span>
               <div class="composer-actions">

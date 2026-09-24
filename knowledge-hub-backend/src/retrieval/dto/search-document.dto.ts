@@ -3,6 +3,7 @@ import {
   IsArray,
   IsInt,
   IsIn,
+  IsObject,
   IsOptional,
   IsString,
   Max,
@@ -60,5 +61,8 @@ export class SearchDocumentDto {
   documentIds?: string[];
 
   /** 仅供服务端 Skill 运行时使用，控制 Agentic 链路的 MCP 候选工具。 */
+  @IsOptional()
+  @IsArray()
+  @IsObject({ each: true })
   mcpToolBindings?: Array<{ serviceId: string; toolName: string }>;
 }
