@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 
 const patterns = [
   'AKIA[0-9A-Z]{16}',
@@ -14,6 +15,8 @@ const reviewedFixturePaths = new Set([
   'knowledge-hub-backend/mem0/integrations/claude-code-plugin/tests/test_memory_core.py',
 ]);
 const forbiddenPaths = /(^|\/)(\.env($|\.)|id_rsa($|\.)|credentials?($|\.)|secrets?($|\.)|.*\.(pem|key|p12|pfx))$/i;
+const curlDocumentationPath = /(^|\/)(curl\.md|docs\/.*\.mdx?)$/i;
+const curlBasicAuth = /\bcurl\b[^\n]*(?:\s-u\s|\s--user\s)/i;
 
 function isForbiddenPath(file) {
   if (/(^|\/)\.env\.(example|sample|template)$/i.test(file)) return false;
@@ -34,10 +37,17 @@ function trackedFiles(revision) {
 }
 
 const revisions = run(['rev-list', '--all']).stdout.split('\n').filter(Boolean);
-const currentFiles = trackedFiles('HEAD');
+const currentFiles = run(['ls-files']).stdout.split('\n').filter(Boolean);
 const currentForbidden = currentFiles.filter(isForbiddenPath);
 const historicalForbidden = new Set();
 const matches = new Set();
+const unsafeCurlExamples = new Set();
+
+for (const file of currentFiles.filter((path) => curlDocumentationPath.test(path))) {
+  if (!existsSync(file)) continue;
+  const content = readFileSync(file, 'utf8');
+  if (curlBasicAuth.test(content)) unsafeCurlExamples.add(file);
+}
 
 for (const revision of revisions) {
   for (const file of trackedFiles(revision)) {
@@ -65,6 +75,12 @@ if (matches.size) {
   console.error(`Git 历史中发现疑似密钥模式（值已隐藏）: ${[...matches].join(', ')}`);
   process.exitCode = 1;
 }
+if (unsafeCurlExamples.size) {
+  console.error(
+    `当前文档包含会在命令行暴露 Basic Auth 的 curl 示例: ${[...unsafeCurlExamples].join(', ')}`,
+  );
+  process.exitCode = 1;
+}
 if (!process.exitCode) {
-  console.log(`开源检查通过：扫描了 ${revisions.length} 个提交；未发现受限文件名或高置信度密钥模式（已排除 2 个审查过的上游测试夹具）。`);
+  console.log(`开源检查通过：扫描了 ${revisions.length} 个提交；未发现受限文件名、高置信度密钥模式或 Basic Auth curl 文档示例（已排除 2 个审查过的上游测试夹具）。`);
 }

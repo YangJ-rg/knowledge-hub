@@ -272,10 +272,12 @@ curl -s "http://localhost:3000/pipeline/chunks/search?q=张三&k=50"
 
 ## 12. Elasticsearch 验证
 
+以下 Elasticsearch 命令从本机受限权限的 curl 配置文件读取认证信息，仓库和命令行都不保存用户名或密码。先在仓库外创建仅当前用户可读的配置文件，并将其路径设置到 `KNOWLEDGE_HUB_ELASTIC_CURL_CONFIG`；该文件的内容请按 curl 的 `--config` 格式在本机维护，切勿提交到 Git。
+
 查看整篇文档索引：
 
 ```bash
-curl -s -u "${ELASTICSEARCH_USERNAME}:${ELASTICSEARCH_PASSWORD}" \
+curl -s --config "${KNOWLEDGE_HUB_ELASTIC_CURL_CONFIG:?set a local curl config path}" \
   "http://localhost:9200/kh_document/_search" \
   -H "Content-Type: application/json" \
   -d '{
@@ -288,7 +290,7 @@ curl -s -u "${ELASTICSEARCH_USERNAME}:${ELASTICSEARCH_PASSWORD}" \
 查看分块索引数量：
 
 ```bash
-curl -s -u "${ELASTICSEARCH_USERNAME}:${ELASTICSEARCH_PASSWORD}" \
+curl -s --config "${KNOWLEDGE_HUB_ELASTIC_CURL_CONFIG:?set a local curl config path}" \
   "http://localhost:9200/kh_chunk/_count" \
   -H "Content-Type: application/json" \
   -d '{
@@ -299,7 +301,7 @@ curl -s -u "${ELASTICSEARCH_USERNAME}:${ELASTICSEARCH_PASSWORD}" \
 查看分块样例：
 
 ```bash
-curl -s -u "${ELASTICSEARCH_USERNAME}:${ELASTICSEARCH_PASSWORD}" \
+curl -s --config "${KNOWLEDGE_HUB_ELASTIC_CURL_CONFIG:?set a local curl config path}" \
   "http://localhost:9200/kh_chunk/_search" \
   -H "Content-Type: application/json" \
   -d '{
@@ -312,10 +314,12 @@ curl -s -u "${ELASTICSEARCH_USERNAME}:${ELASTICSEARCH_PASSWORD}" \
 
 ## 13. Neo4j / KG 验证
 
+以下 Neo4j 命令同样从本机受限权限的 curl 配置文件读取认证信息。将该文件路径设置到 `KNOWLEDGE_HUB_NEO4J_CURL_CONFIG`，不要把配置文件、用户名或密码提交到 Git。
+
 Neo4j HTTP 查询模板：
 
 ```bash
-curl -s -u "${NEO4J_USER}:${NEO4J_PASSWORD}" \
+curl -s --config "${KNOWLEDGE_HUB_NEO4J_CURL_CONFIG:?set a local curl config path}" \
   -H "Content-Type: application/json" \
   -X POST "http://localhost:7474/db/neo4j/tx/commit" \
   -d '{"statements":[{"statement":"RETURN 1 AS ok"}]}'
@@ -324,7 +328,7 @@ curl -s -u "${NEO4J_USER}:${NEO4J_PASSWORD}" \
 查看某篇文档图谱节点数量：
 
 ```bash
-curl -s -u "${NEO4J_USER}:${NEO4J_PASSWORD}" \
+curl -s --config "${KNOWLEDGE_HUB_NEO4J_CURL_CONFIG:?set a local curl config path}" \
   -H "Content-Type: application/json" \
   -X POST "http://localhost:7474/db/neo4j/tx/commit" \
   -d '{
@@ -355,7 +359,7 @@ curl -s -u "${NEO4J_USER}:${NEO4J_PASSWORD}" \
 查看文档节点详情：
 
 ```bash
-curl -s -u "${NEO4J_USER}:${NEO4J_PASSWORD}" \
+curl -s --config "${KNOWLEDGE_HUB_NEO4J_CURL_CONFIG:?set a local curl config path}" \
   -H "Content-Type: application/json" \
   -X POST "http://localhost:7474/db/neo4j/tx/commit" \
   -d '{
@@ -382,7 +386,7 @@ curl -s -u "${NEO4J_USER}:${NEO4J_PASSWORD}" \
 查看 Page / Block / Asset / Chunk：
 
 ```bash
-curl -s -u "${NEO4J_USER}:${NEO4J_PASSWORD}" \
+curl -s --config "${KNOWLEDGE_HUB_NEO4J_CURL_CONFIG:?set a local curl config path}" \
   -H "Content-Type: application/json" \
   -X POST "http://localhost:7474/db/neo4j/tx/commit" \
   -d '{
@@ -407,7 +411,7 @@ curl -s -u "${NEO4J_USER}:${NEO4J_PASSWORD}" \
 查看实体与关系：
 
 ```bash
-curl -s -u "${NEO4J_USER}:${NEO4J_PASSWORD}" \
+curl -s --config "${KNOWLEDGE_HUB_NEO4J_CURL_CONFIG:?set a local curl config path}" \
   -H "Content-Type: application/json" \
   -X POST "http://localhost:7474/db/neo4j/tx/commit" \
   -d '{
@@ -431,7 +435,7 @@ curl -s -u "${NEO4J_USER}:${NEO4J_PASSWORD}" \
 验证删除后 Neo4j 节点已清理：
 
 ```bash
-curl -s -u "${NEO4J_USER}:${NEO4J_PASSWORD}" \
+curl -s --config "${KNOWLEDGE_HUB_NEO4J_CURL_CONFIG:?set a local curl config path}" \
   -H "Content-Type: application/json" \
   -X POST "http://localhost:7474/db/neo4j/tx/commit" \
   -d '{
@@ -450,7 +454,7 @@ curl -s -u "${NEO4J_USER}:${NEO4J_PASSWORD}" \
 手动清理某篇文档图谱，慎用：
 
 ```bash
-curl -s -u "${NEO4J_USER}:${NEO4J_PASSWORD}" \
+curl -s --config "${KNOWLEDGE_HUB_NEO4J_CURL_CONFIG:?set a local curl config path}" \
   -H "Content-Type: application/json" \
   -X POST "http://localhost:7474/db/neo4j/tx/commit" \
   -d '{
