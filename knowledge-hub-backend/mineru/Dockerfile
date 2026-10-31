@@ -25,7 +25,7 @@ ENV PIP_INDEX_URL=${PYPI_INDEX_URL} \
 RUN python -m pip install --upgrade pip \
     && pip install uv
 
-RUN uv pip install --system -U "mineru[core]"
+RUN uv pip install --system -U "mineru[core]>=4,<5"
 
 EXPOSE 8000
 

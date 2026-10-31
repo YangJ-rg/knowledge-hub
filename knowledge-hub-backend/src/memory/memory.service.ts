@@ -136,6 +136,34 @@ export class MemoryService {
    * 正文、摘要、关键词及 0~1 分值都会在写入前标准化；未提供关键词时从正文
    * 自动提取。人工记忆使用 `manual` 来源，不关联会话或消息。
    */
+  /** @description 按任务稳定标识生成记忆 ID，重试时复用已存在记录。 */
+  async createIdempotent(content: string, userId: string, taskKey: string) {
+    const hex = createHash('sha256')
+      .update(`${userId}:${taskKey}`)
+      .digest('hex');
+    const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+    const existing = await this.em.findOneBy(UserMemoryEntity, { id, userId });
+    if (existing) return existing;
+    if (this.security && !this.security.isSafeMemoryContent(content))
+      throw new BadRequestException('记忆内容未通过安全校验');
+    const memory = this.em.create(UserMemoryEntity, {
+      id,
+      userId,
+      memoryType: 'preference',
+      content: content.slice(0, 1000),
+      keywords: this.extractTerms(content),
+      importance: 0.9,
+      confidence: 1,
+      source: 'manual',
+      sourceMessageIds: [],
+      metadata: { intentTaskKey: taskKey },
+      deleted: false,
+    });
+    const saved = await this.em.save(memory);
+    await this.syncManualMemoryToMem0(saved);
+    return saved;
+  }
+
   async createManual(dto: CreateMemoryDto) {
     if (this.security && !this.security.isSafeMemoryContent(dto.content)) {
       throw new BadRequestException(

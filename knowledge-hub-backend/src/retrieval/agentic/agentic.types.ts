@@ -66,6 +66,11 @@ export interface AgenticRoundTrace {
 }
 
 export interface AgenticSearchOptions {
+  /** 服务端多意图请求共享预算；不接受客户端传入。 */
+  budget?: import('../../intent/intent.types').IntentBudget;
+  toolScope?: 'internal' | 'mcp';
+  onBudgetChange?: () => Promise<void>;
+  abortSignal?: AbortSignal;
   /** 原始用户问题；用于在执行前安全绑定明确的实体参数，不能被 Planner 子问题覆盖。 */
   originalQuery?: string;
   topK: number;

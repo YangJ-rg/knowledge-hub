@@ -1,3 +1,4 @@
+import * as structured from '../prompts/structured-output';
 import { GraphSyncService } from './graph-sync.service';
 import { KG_CONFIG_NAMESPACE } from '../config/kg.config';
 
@@ -91,5 +92,43 @@ describe('GraphSyncService', () => {
     expect(
       assets.find((asset) => asset.path === 'images/a.jpg')?.blockId,
     ).toBeTruthy();
+  });
+});
+
+describe('graph extraction fallback', () => {
+  it('stops further batches on model failure and uses an abortable request', async () => {
+    const invoke = jest
+      .spyOn(structured, 'invokeStructuredPrompt')
+      .mockRejectedValue(new Error('429 quota exceeded'));
+    try {
+      const svc = new GraphSyncService(
+        {} as never,
+        {} as never,
+        {} as never,
+        {
+          get: () => ({
+            llm: {
+              extractionEnabled: false,
+              chunkBatchSize: 1,
+              maxBatches: 20,
+            },
+          }),
+        } as never,
+      );
+      (svc as any).llmExtractor = {};
+      await (svc as any).appendLlmEntitiesAndRelations({
+        documentId: 'doc',
+        chunks: [
+          { chunkId: 'c1', content: '员工属于研发部' },
+          { chunkId: 'c2', content: '项目由研发部负责' },
+        ],
+        addEntity: jest.fn(),
+        relations: [],
+      });
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(invoke.mock.calls[0][5]?.signal).toBeInstanceOf(AbortSignal);
+    } finally {
+      invoke.mockRestore();
+    }
   });
 });

@@ -28,6 +28,7 @@ import { getCurrentUserContext } from '../lib/userContext';
 import { createMcpFormValues, normalizeMcpArguments } from '../lib/mcpInput';
 import AppHeader from '../components/AppHeader.vue';
 import McpInputRequestCard from '../components/McpInputRequestCard.vue';
+import IntentTaskDetails from '../components/IntentTaskDetails.vue';
 import McpCallDetails from '../components/McpCallDetails.vue';
 
 defineOptions({ name: 'AiQaPage' });
@@ -246,6 +247,11 @@ const { messages, status, error, sendMessage, stop, clearError } = useChat({
       scheduleMcpInputRecovery(part.data);
       return;
     }
+    if (part.type === 'data-intent-task') {
+      attachDataPartToCurrentAnswer(part);
+      if (part.data?.message) processingStageMessage.value = part.data.message;
+      return;
+    }
     if (part.type === 'data-mcp-input-request') {
       registerMcpInputRequest(part.data);
       bindMcpInputRequest(part.data);
@@ -338,6 +344,8 @@ const displayMessages = computed(() => {
       content,
       isTyping,
       code: getMessageCode(),
+      multiIntent: [...(message.parts ?? [])].reverse().find(part => part?.type === 'data-done')?.data?.multiIntent ?? null,
+      intentEvents: (message.parts ?? []).filter(part => part?.type === 'data-intent-task').map(part => part.data),
       mcpInputRequests: getMessageMcpInputRequests(message),
       mcpCalls: getMessageMcpCalls(
         message,
@@ -1264,7 +1272,12 @@ function attachDataPartToCurrentAnswer(partToAttach) {
       part.data?.requestId === partToAttach.data?.requestId
     );
   });
-  if (hasPart) return true;
+  if (hasPart) {
+    if (partToAttach.type === 'data-intent-task') {
+      messages.value = messages.value.map((item, index) => index === messageIndex ? { ...item, parts: parts.map(part => part.type === partToAttach.type && part.id === partToAttach.id ? partToAttach : part) } : item);
+    }
+    return true;
+  }
 
   messages.value = messages.value.map((item, index) => index === messageIndex
     ? {
@@ -1479,6 +1492,7 @@ async function confirmMcpInput(request) {
         result.answer,
         normalizedArguments,
         result.result,
+        result.intentResponse,
       );
     }
     ElMessage.success('参数已确认，MCP 工具调用完成');
@@ -1499,6 +1513,7 @@ function replaceMcpInputPromptWithAnswer(
   answer,
   argumentsValue = request.values ?? {},
   output = null,
+  intentResponse = null,
 ) {
   const text = typeof answer === 'string' ? answer.trim() : '';
   const callPart = {
@@ -1525,7 +1540,7 @@ function replaceMcpInputPromptWithAnswer(
 
   if (assistantIndex >= 0) {
     const assistant = messages.value[assistantIndex];
-    const doneParts = (assistant.parts ?? []).filter(
+    const doneParts = intentResponse ? [{ type: 'data-done', id: 'done', data: intentResponse }] : (assistant.parts ?? []).filter(
       (part) => part?.type === 'data-done',
     );
     messages.value = messages.value.map((message, index) => (
@@ -1543,7 +1558,7 @@ function replaceMcpInputPromptWithAnswer(
       id: `mcp-answer-${request.requestId}`,
       role: 'assistant',
       content: text || 'MCP 工具调用已完成。',
-      parts: [answerPart, callPart],
+      parts: [answerPart, callPart, ...(intentResponse ? [{ type: 'data-done', id: 'done', data: intentResponse }] : [])],
       createdAt: new Date().toISOString(),
       hideMcpCallDetails: false,
     };
@@ -1572,14 +1587,15 @@ function getMcpInputFailureMessage(error) {
 
 async function cancelMcpInput(request) {
   try {
-    await fetchJson(
+    const result = await fetchJson(
       `/api/chat/mcp-input-requests/${encodeURIComponent(request.requestId)}/cancel`,
       { method: 'POST' },
     );
     mcpInputState.value = {
       ...mcpInputState.value,
-      [request.requestId]: { ...request, status: 'cancelled' },
+      [request.requestId]: { ...request, status: result.status },
     };
+    if (result.intentResponse) replaceMcpInputPromptWithAnswer(request, result.answer, {}, null, result.intentResponse);
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '取消失败');
   }
@@ -1921,6 +1937,7 @@ function toUiMessage(message) {
           feedbackComment: message.metadata?.feedbackComment ?? null,
           reviewStatus: message.metadata?.reviewStatus,
         },
+        multiIntent: message.metadata?.multiIntent ?? null,
         code: message.metadata?.code ?? null,
         retrieval: { agent: message.retrieval?.agent ?? null },
         durationMs: message.metadata?.durationMs ?? undefined,
@@ -2342,6 +2359,7 @@ onBeforeUnmount(() => {
                   </details>
                 </section>
               </div>
+              <IntentTaskDetails v-if="message.role === 'assistant'" :summary="message.multiIntent" :events="message.intentEvents" />
               <div v-if="message.mcpCalls.length" class="mcp-call-list">
                 <McpCallDetails
                   v-for="call in message.mcpCalls"

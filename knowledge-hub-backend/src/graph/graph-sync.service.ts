@@ -315,11 +315,6 @@ export class GraphSyncService {
       this.normalizeParseAssets(doc.parseAssets),
       blocks,
     );
-    const { entities, relations } = await this.extractEntitiesAndRelations(
-      doc.id,
-      blocks,
-      chunks,
-    );
     const statusId = await this.buildStatusService.start({
       documentId: doc.id,
       target: 'kg',
@@ -329,7 +324,14 @@ export class GraphSyncService {
       buildFingerprint,
     });
 
+    let entities: GraphEntity[] = [];
+    let relations: GraphRelation[] = [];
     try {
+      ({ entities, relations } = await this.extractEntitiesAndRelations(
+        doc.id,
+        blocks,
+        chunks,
+      ));
       await this.deleteDocumentGraph(doc.id, pipelineRunId, retryCount, false);
       await this.neo4j.executeWrite(async (tx) => {
         await tx.run(
@@ -794,6 +796,8 @@ export class GraphSyncService {
     return new ChatOpenAI({
       apiKey: this.kgConfig.llm.apiKey,
       model: this.kgConfig.llm.model,
+      maxRetries: 0,
+      timeout: 15000,
       temperature: 0,
       configuration: {
         baseURL: this.kgConfig.llm.baseUrl,
@@ -835,7 +839,9 @@ export class GraphSyncService {
       batches.push(llmChunks.slice(i, i + batchSize));
     }
 
+    const deadline = Date.now() + 60000;
     for (const [batchIndex, batch] of batches.entries()) {
+      if (Date.now() >= deadline) break;
       try {
         const payload =
           await invokeStructuredPrompt<GraphExtractionStructuredOutput>(
@@ -844,6 +850,11 @@ export class GraphSyncService {
             GRAPH_EXTRACTION_SCHEMA,
             'knowledge_graph_extraction',
             { payload: JSON.stringify({ batchIndex, chunks: batch }) },
+            {
+              signal: AbortSignal.timeout(
+                Math.max(1, Math.min(15000, deadline - Date.now())),
+              ),
+            },
           );
         if (!payload) continue;
 
@@ -853,6 +864,7 @@ export class GraphSyncService {
         this.logger.warn(
           `LLM 图谱抽取失败，已保留规则抽取结果：batch=${batchIndex}, ${message}`,
         );
+        break; // 模型不可用时停止后续批次，及时写入规则与文档结构图谱。
       }
     }
   }

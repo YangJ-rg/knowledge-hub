@@ -57,6 +57,10 @@ export class RetrievalService {
     hooks: {
       onMcpToolCall?: (event: McpToolCallEvent) => void;
       onMcpInputRequired?: AgenticSearchOptions['onMcpInputRequired'];
+      budget?: AgenticSearchOptions['budget'];
+      onBudgetChange?: () => Promise<void>;
+      toolScope?: AgenticSearchOptions['toolScope'];
+      abortSignal?: AbortSignal;
     } = {},
   ): Promise<RetrievalResponse> {
     const startedAt = Date.now();
@@ -65,6 +69,7 @@ export class RetrievalService {
       throw new BadRequestException('检索 query 不能为空');
     }
     const mode = dto.mode ?? 'auto';
+    hooks.abortSignal?.throwIfAborted();
     const topK = this.normalizeTopK(dto.topK);
     const user = await this.toUserContext(dto);
     const plan = this.router.route(query, mode, user);
@@ -83,6 +88,14 @@ export class RetrievalService {
     let agentMcpEvidence:
       import('./agentic/agentic.types').McpToolEvidence[] | undefined;
 
+    if (plan !== 'agentic' && hooks.budget) {
+      const cost =
+        plan === 'hybridThenGraph' ? 3 : plan === 'graphOnly' ? 1 : 2;
+      if (hooks.budget.toolCalls + cost > hooks.budget.maxToolCalls)
+        throw new BadRequestException('本轮检索预算已用尽');
+      hooks.budget.toolCalls += cost;
+      await hooks.onBudgetChange?.();
+    }
     if (plan === 'agentic') {
       const agentic = await this.langfuse.span(
         'retrieval.agentic',
@@ -100,6 +113,10 @@ export class RetrievalService {
             user,
             documentIds: dto.documentIds,
             mcpToolBindings: dto.mcpToolBindings,
+            budget: hooks.budget,
+            onBudgetChange: hooks.onBudgetChange,
+            toolScope: hooks.toolScope,
+            abortSignal: hooks.abortSignal,
             onMcpToolCall: hooks.onMcpToolCall,
             onMcpInputRequired: hooks.onMcpInputRequired,
           }),

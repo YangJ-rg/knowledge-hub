@@ -1,3 +1,4 @@
+import { IntentRunEntity } from '../intent/entities/intent-run.entity';
 import { MongooseModuleOptions } from '@nestjs/mongoose';
 import { ConfigService, registerAs } from '@nestjs/config';
 import { TypeOrmModuleOptions } from '@nestjs/typeorm';
@@ -138,6 +139,7 @@ export function createPostgresModuleOptions(
     password: postgres.password,
     database: postgres.database,
     entities: [
+      IntentRunEntity,
       DocumentEntity,
       DocumentUploadTaskEntity,
       MqOutboxEntity,

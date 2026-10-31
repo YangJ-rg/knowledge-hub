@@ -1,3 +1,6 @@
+import { MultiIntentService } from '../intent/multi-intent.service';
+import { MultiIntentParserService } from '../intent/multi-intent-parser.service';
+import { IntentOrchestratorService } from '../intent/intent-orchestrator.service';
 import { Module } from '@nestjs/common';
 import { GraphModule } from '../graph/graph.module';
 import { MemoryModule } from '../memory/memory.module';
@@ -36,6 +39,9 @@ import { RrfRankerService } from './rrf-ranker.service';
   providers: [
     RetrievalService,
     DocumentAskService,
+    MultiIntentService,
+    MultiIntentParserService,
+    IntentOrchestratorService,
     QueryIntentService,
     RetrievalRouterService,
     HybridRetrieverService,
@@ -52,6 +58,7 @@ import { RrfRankerService } from './rrf-ranker.service';
     CodeAskService,
   ],
   exports: [
+    MultiIntentService,
     RetrievalService,
     DocumentAskService,
     HybridRetrieverService,

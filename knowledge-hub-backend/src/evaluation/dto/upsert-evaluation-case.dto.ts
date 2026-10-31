@@ -12,6 +12,27 @@ import {
 } from 'class-validator';
 
 export class UpsertEvaluationCaseDto {
+  @IsOptional()
+  @IsArray()
+  @IsIn(
+    [
+      'knowledge_query',
+      'business_query',
+      'summarize',
+      'translate',
+      'write',
+      'general_qa',
+      'memory_update',
+    ],
+    { each: true },
+  )
+  expectedTaskTypes?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  expectedDependencies?: string[];
+
   @IsString()
   @MaxLength(160)
   caseKey: string;

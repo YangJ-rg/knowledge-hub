@@ -343,11 +343,40 @@ export class ChatController {
     @Body() body: { arguments?: Record<string, unknown> },
     @CurrentUser() user?: AuthenticatedUser,
   ) {
+    await this.documentAskService.assertMultiIntentResumeAccess(
+      id,
+      String(user?.id ?? ''),
+    );
     const result = await this.mcpPendingCalls?.confirm(
       id,
       String(user?.id ?? ''),
       body.arguments ?? {},
     );
+    if (result?.status === 'completed') {
+      const resumed = await this.documentAskService.resumeMultiIntent(
+        id,
+        String(user?.id ?? ''),
+        {
+          text:
+            typeof result.result === 'string'
+              ? result.result
+              : JSON.stringify(result.result),
+          valid: result.outputAccepted !== false,
+        },
+      );
+      if (resumed?.sessionId) {
+        await this.chatService.persistIntentContinuation(
+          resumed.sessionId,
+          String(user?.id ?? ''),
+          resumed.response,
+        );
+        return {
+          ...result,
+          answer: resumed.response.answer,
+          intentResponse: resumed.response,
+        };
+      }
+    }
     if (result?.answer && result.sessionId) {
       await this.chatService.ensureMcpContinuation({
         sessionId: result.sessionId,
@@ -361,11 +390,32 @@ export class ChatController {
 
   @Post('mcp-input-requests/:requestId/cancel')
   @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_USE)
-  cancelMcpInput(
+  async cancelMcpInput(
     @Param('requestId') id: string,
     @CurrentUser() user?: AuthenticatedUser,
   ) {
-    return this.mcpPendingCalls?.cancel(id, String(user?.id ?? ''));
+    const userId = String(user?.id ?? '');
+    const result = await this.mcpPendingCalls?.cancel(id, userId);
+    if (result?.status === 'cancelled') {
+      const resumed = await this.documentAskService.resumeMultiIntent(
+        id,
+        userId,
+        { text: '用户已取消工具调用。', valid: false },
+      );
+      if (resumed?.sessionId) {
+        await this.chatService.persistIntentContinuation(
+          resumed.sessionId,
+          userId,
+          resumed.response,
+        );
+        return {
+          ...result,
+          answer: resumed.response.answer,
+          intentResponse: resumed.response,
+        };
+      }
+    }
+    return result;
   }
 
   private askKey(sessionId: string, messageId: string) {

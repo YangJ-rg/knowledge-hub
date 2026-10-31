@@ -1,4 +1,5 @@
 import { ChatPromptTemplate } from '@langchain/core/prompts';
+import type { RunnableConfig } from '@langchain/core/runnables';
 import { ChatOpenAI } from '@langchain/openai';
 
 export async function invokeStructuredPrompt<
@@ -9,9 +10,10 @@ export async function invokeStructuredPrompt<
   schema: Record<string, unknown>,
   name: string,
   input: Record<string, unknown>,
+  options?: RunnableConfig,
 ): Promise<Output> {
   const structuredLlm = llm.withStructuredOutput<Output>(schema, { name });
   const chain = prompt.pipe(structuredLlm);
 
-  return chain.invoke(input);
+  return chain.invoke(input, options);
 }

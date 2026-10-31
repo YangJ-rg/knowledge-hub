@@ -558,6 +558,10 @@ export class EvaluationService {
         topK: dto.topK ?? experiment.defaultTopK,
       },
       expectedOutput: {
+        ...(dto.expectedTaskTypes ? { taskTypes: dto.expectedTaskTypes } : {}),
+        ...(dto.expectedDependencies
+          ? { dependencies: dto.expectedDependencies }
+          : {}),
         referenceAnswer: dto.referenceAnswer?.trim() || '',
         answerTerms,
         documentTitles,

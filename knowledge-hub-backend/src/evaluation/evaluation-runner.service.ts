@@ -83,7 +83,10 @@ export class EvaluationRunnerService {
         maxConcurrency,
         task: async ({ input }: { input: any }) => {
           const { __evaluationCaseId: _caseId, ...askInput } = input ?? {};
-          return this.documentAskService.ask(askInput);
+          return this.documentAskService.ask(
+            { ...askInput, userId: experiment.createdBy ?? undefined },
+            { readOnly: true },
+          );
         },
         evaluators: [
           async ({

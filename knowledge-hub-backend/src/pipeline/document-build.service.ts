@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'crypto';
+import { stripInlineImagePayload } from '../document/parser/utils/inline-image.util';
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectEntityManager } from '@nestjs/typeorm';
 import { InjectModel } from '@nestjs/mongoose';
@@ -295,12 +296,12 @@ export class DocumentBuildService {
     return {
       id: doc.id,
       title: doc.title,
-      content: contentDoc?.content ?? '',
+      content: stripInlineImagePayload(contentDoc?.content ?? ''),
       contentVersion: contentDoc?.version ?? null,
       parseProvider: contentDoc?.parseProvider ?? 'builtin',
       parseMeta: contentDoc?.parseMeta ?? null,
-      parseBlocks: contentDoc?.parseBlocks ?? [],
-      parseAssets: contentDoc?.parseAssets ?? [],
+      parseBlocks: stripInlineImagePayload(contentDoc?.parseBlocks ?? []),
+      parseAssets: stripInlineImagePayload(contentDoc?.parseAssets ?? []),
       buildFingerprint: undefined,
       summary: doc.summary,
       categoryId: doc.categoryId,

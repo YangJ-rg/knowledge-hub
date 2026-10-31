@@ -389,7 +389,7 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
         void (async () => {
           try {
             await handler(msg);
-            ch.ack(msg);
+            this.settleMessage(ch, msg, false);
           } catch (error) {
             const message = this.errorMessage(error);
             this.logger.error(`消费失败 queue=${queue}: ${message}`);
@@ -403,7 +403,11 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
             // 当消费者执行失败时走重试逻辑
             await this.handleConsumerFailure(ch, queue, msg, message);
           }
-        })();
+        })().catch((error: unknown) => {
+          this.logger.error(
+            `消费者异常已隔离 queue=${queue}: ${this.errorMessage(error)}`,
+          );
+        });
       });
       this.logger.log(`已注册消费者：${queue}`);
     }
@@ -434,7 +438,7 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
          * 这样可以保证“主队列中的失败消息”和“retry 队列中的补偿消息”
          * 至少有一个存在，避免中间态丢消息。
          */
-        ch.ack(msg);
+        this.settleMessage(ch, msg, false);
         this.logger.warn(
           `消费失败已进入延迟重试：queue=${queue}, retry=${nextRetryCount}/${this.maxRetries}, delay=${this.retryDelayMs}ms`,
         );
@@ -447,7 +451,7 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
        * failed queue 保存了原始 payload、routingKey、headers 和错误信息，
        * 后续可以按 failed queue 内容做人工排查或手动重放。
        */
-      ch.ack(msg);
+      this.settleMessage(ch, msg, false);
       this.logger.error(
         `消费重试耗尽，已进入失败队列：queue=${queue}, retries=${retryCount}`,
       );
@@ -461,7 +465,23 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
        * 此时不能 ack，否则消息会丢；选择 requeue=true 让原消息回主队列，
        * 等连接恢复或下次消费时重新进入同一套失败处理流程。
        */
-      ch.nack(msg, false, true);
+      this.settleMessage(ch, msg, true);
+    }
+  }
+
+  /** 断开的 channel 不能确认消息；未确认消息由 broker 在重连后重新投递。 */
+  private settleMessage(
+    ch: ConfirmChannel,
+    msg: ConsumeMessage,
+    requeue: boolean,
+  ) {
+    try {
+      if (requeue) ch.nack(msg, false, true);
+      else ch.ack(msg);
+    } catch (error) {
+      this.logger.warn(
+        `消息确认失败，保留未确认消息等待 broker 重投：${this.errorMessage(error)}`,
+      );
     }
   }
 

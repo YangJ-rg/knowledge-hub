@@ -443,6 +443,7 @@ export class ChatService {
             durationMs: args.response.durationMs ?? null,
             // 代码问答的证据与调用链保存在消息元数据中，历史会话重新打开时可恢复代码面板。
             code: args.response.code ?? null,
+            multiIntent: args.response.multiIntent ?? null,
             qaRecordId,
             langfuseTraceId: args.response.observability?.traceId ?? null,
             feedbackRating: null,
@@ -519,15 +520,26 @@ export class ChatService {
     const awaitingMcpInput = args.response.retrieval.agent?.rounds.some(
       (round) => round.steps.some((step) => Boolean(step.inputRequestId)),
     );
-    if (awaitingMcpInput) {
+    if (
+      awaitingMcpInput ||
+      ['waiting_input', 'clarification'].includes(
+        args.response.multiIntent?.status ?? '',
+      )
+    ) {
       return { qaRecordId };
     }
 
+    const memoryQuestion = (args.response.multiIntent?.plan.tasks ?? [])
+      .filter((task) => task.type === 'memory_update')
+      .reduce(
+        (question, task) => question.replace(task.sourceText, ''),
+        args.question,
+      );
     void this.memoryService
       .extractAndSaveFromQa({
         userId: session.userId,
         sessionId: args.sessionId,
-        question: args.question,
+        question: memoryQuestion,
         answer: args.response.answer,
       })
       .catch((error) => {
@@ -550,7 +562,7 @@ export class ChatService {
           this.shortTermMemory.extractAndSaveFromQa({
             sessionId: args.sessionId,
             userId: session.userId,
-            question: args.question,
+            question: memoryQuestion,
             answer: args.response.answer,
             turnId: persistedTurnId,
             sourceMessageIds: [persistedUserMessageId, assistantMessageId],
@@ -576,6 +588,61 @@ export class ChatService {
       where: { qaRecordId: id },
       order: { startLine: 'ASC' },
     });
+  }
+
+  /** @description 多意图补参完成后更新原助手消息，不新增重复问答；重复确认同样幂等。 */
+  async persistIntentContinuation(
+    sessionId: string,
+    userId: string,
+    response: AskDocumentResponse,
+  ) {
+    await this.assertSessionOwnership(sessionId, userId);
+    await this.em.transaction(async (manager) => {
+      await manager.query(
+        'SELECT id FROM kh_chat_session WHERE id = $1 FOR UPDATE',
+        [sessionId],
+      );
+      const rows: Array<{ id: string; metadata: Record<string, any> }> =
+        await manager.query(
+          `SELECT id, metadata FROM kh_chat_message WHERE session_id = $1 AND metadata->'multiIntent'->>'runId' = $2 LIMIT 1`,
+          [sessionId, response.multiIntent?.runId],
+        );
+      const message = rows[0];
+      if (!message) throw new NotFoundException('多意图原始回答不存在');
+      const original = await manager.findOneByOrFail(ChatMessageEntity, {
+        id: message.id,
+      });
+      Object.assign(original, {
+        content: response.answer,
+        citations: response.citations,
+        retrieval: response.retrieval,
+        metadata: {
+          ...message.metadata,
+          multiIntent: response.multiIntent,
+          confidence: response.confidence,
+          insufficientEvidence: response.insufficientEvidence,
+        },
+      });
+      await manager.save(original);
+      if (message.metadata?.qaRecordId) {
+        const record = await manager.findOneByOrFail(QaRecordEntity, {
+          id: String(message.metadata.qaRecordId),
+        });
+        Object.assign(record, {
+          answer: response.answer,
+          citations: response.citations,
+          retrieval: response.retrieval,
+          confidence: response.confidence,
+          insufficientEvidence: response.insufficientEvidence,
+        });
+        await manager.save(record);
+      }
+      await manager.update(ChatSessionEntity, sessionId, {
+        lastMessage: response.answer.slice(0, 500),
+        updatedAt: new Date(),
+      });
+    });
+    await this.conversationContext.compactIfNeeded(sessionId);
   }
 
   async ensureMcpContinuation(args: {

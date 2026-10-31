@@ -11,9 +11,7 @@ describe('MineruParserService', () => {
             supportedExtensions: ['pdf', 'docx', 'pptx', 'xlsx'],
             timeoutMs: 5000,
             apiUrl: 'http://mineru.test',
-            backend: 'pipeline',
             method: 'auto',
-            lang: 'ch',
           }
         : undefined,
     ),
@@ -23,133 +21,52 @@ describe('MineruParserService', () => {
     jest.restoreAllMocks();
   });
 
-  it('normalizes MinerU 3.4 file_parse response fields', async () => {
-    const payload = {
-      task_id: 'task-1',
-      status: 'completed',
-      backend: 'pipeline',
-      file_names: ['demo.pdf'],
-      created_at: '2026-08-14T05:00:00Z',
-      started_at: '2026-08-14T05:00:00Z',
-      completed_at: '2026-08-14T05:00:01Z',
-      status_url: 'http://mineru.test/tasks/task-1',
-      result_url: 'http://mineru.test/tasks/task-1/result',
-      version: '3.4.4',
-      results: {
-        demo: {
-          md_content: '# Demo',
-          middle_json: JSON.stringify({
-            pdf_info: [{ page: 0 }, { page: 1 }],
-            _backend: 'pipeline',
-            _version_name: '3.4.4',
-          }),
-          content_list: JSON.stringify([
-            {
-              type: 'text',
-              text: '标题',
-              text_level: 1,
-              page_idx: 0,
-              bbox: [1, '2', 3, 4],
-            },
-            {
-              type: 'table',
-              table_caption: ['考勤'],
-              table_body: '<table><tr><td>A</td></tr></table>',
-              page_idx: 1,
-            },
-            {
-              type: 'image',
-              img_path: 'images/a.jpg',
-              image_caption: ['图 1'],
-              image_footnote: ['来源'],
-              bbox: [5, 6, 7, 8],
-              page_idx: 1,
-            },
-            {
-              type: 'header',
-              text: '页眉',
-              page_idx: 0,
-            },
-          ]),
-        },
-      },
-    };
-
-    jest
-      .spyOn(global, 'fetch')
-      .mockResolvedValueOnce({ ok: false } as Response)
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => payload,
-      } as Response);
-
+  it('propagates a v4 failure without probing or calling a legacy endpoint', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: false,
+      status: 503,
+      text: async () => 'unavailable',
+    } as Response);
     const service = new MineruParserService(configService);
-    const result = await service.parse(
-      {
-        originalname: 'demo.pdf',
-        buffer: Buffer.from('fake-pdf'),
-      },
-      'pdf',
+    await expect(
+      service.parse(
+        { originalname: 'demo.pptx', buffer: Buffer.from('ppt') },
+        'pptx',
+      ),
+    ).rejects.toThrow('HTTP 503');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://mineru.test/v1/uploads',
+      expect.any(Object),
     );
+  });
 
-    expect(result.markdown).toBe('# Demo');
-    expect(result.blocks).toEqual([
-      expect.objectContaining({
-        type: 'text',
-        layoutType: 'text',
-        content: '标题',
-        textLevel: 1,
-        pageIndex: 0,
-        pageNumber: 1,
-        bbox: [1, 2, 3, 4],
-      }),
-      expect.objectContaining({
-        type: 'table',
-        layoutType: 'table',
-        content: '<table><tr><td>A</td></tr></table>',
-        tableHtml: '<table><tr><td>A</td></tr></table>',
-        pageIndex: 1,
-        pageNumber: 2,
-      }),
-      expect.objectContaining({
-        type: 'image',
-        layoutType: 'image',
-        content: '图 1',
-        assetPath: 'images/a.jpg',
-        pageIndex: 1,
-        pageNumber: 2,
-        bbox: [5, 6, 7, 8],
-      }),
-      expect.objectContaining({
-        type: 'header',
-        layoutType: 'header',
-        content: '页眉',
-        pageIndex: 0,
-        pageNumber: 1,
-      }),
-    ]);
-    expect(result.meta).toMatchObject({
-      blockStats: {
-        text: 1,
-        table: 1,
-        image: 1,
-        header: 1,
-      },
-      pageCount: 2,
-      task: {
-        taskId: 'task-1',
-        status: 'completed',
-        version: '3.4.4',
-      },
-      resultKeys: ['md_content', 'middle_json', 'content_list'],
-      middleJsonKeys: ['pdf_info', '_backend', '_version_name'],
+  it('externalizes inline images from the v4 path before returning a PPT', async () => {
+    const service = new MineruParserService(configService);
+    const uri = 'data:image/png;base64,YQ==';
+    jest.spyOn(service as any, 'parseV4').mockResolvedValue({
+      markdown: `正文 ![](${uri})`,
+      provider: 'mineru',
+      blocks: [{ type: 'image', assetPath: uri }],
+      assets: [],
     });
+    const upload = jest
+      .fn()
+      .mockResolvedValue('https://storage.test/slide.png');
+    const result = await service.parse(
+      { originalname: 'demo.pptx', buffer: Buffer.from('ppt') },
+      'pptx',
+      upload,
+    );
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(result.markdown).toContain('https://storage.test/slide.png');
+    expect(JSON.stringify(result.blocks)).not.toContain('base64');
+    expect(result.assets).toHaveLength(1);
   });
 
   it('uses the MinerU 4 upload and async job APIs', async () => {
     const fetchMock = jest.spyOn(global, 'fetch');
     fetchMock
-      .mockResolvedValueOnce({ ok: true } as Response)
       .mockResolvedValueOnce({
         ok: true,
         json: async () => ({
@@ -234,6 +151,13 @@ describe('MineruParserService', () => {
       }),
     );
     expect(result.markdown).toBe('# Demo');
+    expect(
+      fetchMock.mock.calls.some(
+        ([url]) =>
+          String(url).includes('/v1/health') ||
+          String(url).includes('/file_parse'),
+      ),
+    ).toBe(false);
     expect(result.blocks).toEqual([
       expect.objectContaining({ type: 'text', content: '正文', pageNumber: 1 }),
       expect.objectContaining({ type: 'table', pageNumber: 1 }),
@@ -247,7 +171,6 @@ describe('MineruParserService', () => {
   it('reuses a completed MinerU 4 upload returned for the same checksum', async () => {
     const fetchMock = jest.spyOn(global, 'fetch');
     fetchMock
-      .mockResolvedValueOnce({ ok: true } as Response)
       .mockResolvedValueOnce({
         ok: true,
         json: async () => ({
@@ -273,7 +196,10 @@ describe('MineruParserService', () => {
           ],
         }),
       } as Response)
-      .mockResolvedValueOnce({ ok: true, text: async () => '# Existing' } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        text: async () => '# Existing',
+      } as Response)
       .mockResolvedValueOnce({ ok: true, text: async () => '{}' } as Response)
       .mockResolvedValueOnce({
         ok: true,
@@ -287,7 +213,7 @@ describe('MineruParserService', () => {
     );
 
     expect(result.markdown).toBe('# Existing');
-    expect(fetchMock).toHaveBeenCalledTimes(6);
+    expect(fetchMock).toHaveBeenCalledTimes(5);
     expect(fetchMock).toHaveBeenCalledWith(
       'http://mineru.test/v1/parse/jobs',
       expect.objectContaining({

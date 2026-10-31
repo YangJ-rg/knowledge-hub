@@ -112,6 +112,7 @@ export interface CodeAskResult {
 }
 
 export interface AskDocumentResponse {
+  multiIntent?: import('../../intent/intent.types').IntentSummary;
   query: string;
   answer: string;
   /** 从收到问题到回答完成的端到端耗时。 */

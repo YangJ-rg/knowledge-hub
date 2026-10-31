@@ -100,8 +100,61 @@ export class EvaluationMetricsService {
       : 0;
   }
 
+  multiIntentScores(output: any, expected: any): EvaluationScore[] {
+    const tasks = output?.multiIntent?.plan?.tasks ?? [];
+    const scores: EvaluationScore[] = [];
+    if (Array.isArray(expected?.taskTypes)) {
+      const remaining = tasks.map((task: any) => task.type);
+      let matched = 0;
+      for (const type of expected.taskTypes) {
+        const index = remaining.indexOf(type);
+        if (index >= 0) {
+          matched++;
+          remaining.splice(index, 1);
+        }
+      }
+      scores.push({
+        name: 'intent_task_type_f1',
+        value:
+          tasks.length + expected.taskTypes.length
+            ? (2 * matched) / (tasks.length + expected.taskTypes.length)
+            : 1,
+      });
+      scores.push({
+        name: 'intent_task_count_match',
+        value: tasks.length === expected.taskTypes.length ? 1 : 0,
+      });
+      const results = output?.multiIntent?.results ?? [];
+      scores.push({
+        name: 'intent_task_completion',
+        value: tasks.length
+          ? results.filter((r: any) => r.status === 'succeeded').length /
+            tasks.length
+          : 0,
+      });
+    }
+    if (Array.isArray(expected?.dependencies)) {
+      const actual = new Set<string>(
+        tasks.flatMap((task: any) =>
+          task.dependsOn.map((id: string) => `${id}->${task.id}`),
+        ),
+      );
+      const wanted = new Set<string>(expected.dependencies);
+      const matched = [...wanted].filter((edge) => actual.has(edge)).length;
+      scores.push({
+        name: 'intent_dependency_f1',
+        value:
+          actual.size + wanted.size
+            ? (2 * matched) / (actual.size + wanted.size)
+            : 1,
+      });
+    }
+    return scores;
+  }
+
   deterministicScores(output: any, expected: any): EvaluationScore[] {
     return [
+      ...this.multiIntentScores(output, expected),
       {
         name: 'answer_term_recall',
         value: this.answerTermRecall(output, expected),

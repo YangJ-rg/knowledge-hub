@@ -1,4 +1,6 @@
 import { createHash } from 'crypto';
+import { isMainThread, Worker } from 'node:worker_threads';
+import { join } from 'node:path';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { RecursiveCharacterTextSplitter } from '@langchain/textsplitters';
@@ -207,6 +209,36 @@ export class ChunkingService {
    * 父块不做 embedding，仅用于命中后补充更完整的上下文；子块仍是唯一召回单元。
    */
   async chunkParentChild(params: ChunkParams): Promise<ParentChildChunkResult> {
+    // MQ 消费者和 HTTP 共用进程；长文档的分词与分块必须离开主事件循环。
+    if (isMainThread && params.content.length > 100_000) {
+      return new Promise<ParentChildChunkResult>((resolve, reject) => {
+        let received = false;
+        const worker = new Worker(join(__dirname, 'chunking.worker.js'), {
+          workerData: {
+            params,
+            config: { chunking: this.pipelineConfig.chunking },
+          },
+        });
+        const timeout = setTimeout(() => {
+          void worker.terminate();
+          reject(new Error('文档分块超时'));
+        }, 120_000);
+        const clear = () => clearTimeout(timeout);
+        worker.once('message', (result: ParentChildChunkResult) => {
+          received = true;
+          clear();
+          resolve(result);
+        });
+        worker.once('error', (error) => {
+          clear();
+          reject(error);
+        });
+        worker.once('exit', (code) => {
+          clear();
+          if (!received) reject(new Error(`分块工作线程未返回结果：${code}`));
+        });
+      });
+    }
     const children = await this.chunk(params);
     if (!children.length) return { parents: [], children: [] };
     if (this.pipelineConfig.chunking.parentChildEnabled === false) {

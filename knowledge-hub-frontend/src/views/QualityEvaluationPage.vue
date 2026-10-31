@@ -181,6 +181,8 @@ function createCaseForm(source = {}) {
     query: input.query ?? '',
     mode: input.mode ?? selectedExperiment.value?.defaultMode ?? 'auto',
     topK: Number(input.topK ?? selectedExperiment.value?.defaultTopK ?? 5),
+    expectedTaskTypes: Array.isArray(expected.taskTypes) ? expected.taskTypes.join(';') : '',
+    expectedDependencies: Array.isArray(expected.dependencies) ? expected.dependencies.join(';') : '',
     referenceAnswer: expected.referenceAnswer ?? '',
     answerTerms: Array.isArray(expected.answerTerms)
       ? expected.answerTerms.join(';')
@@ -416,6 +418,8 @@ function casePayload() {
     ...caseForm.value,
     caseKey: caseForm.value.caseKey.trim(),
     query: caseForm.value.query.trim(),
+    expectedTaskTypes: caseForm.value.expectedTaskTypes.trim() ? caseForm.value.expectedTaskTypes.split(/[;；]/).map(item => item.trim()).filter(Boolean) : undefined,
+    expectedDependencies: caseForm.value.expectedTaskTypes.trim() ? splitList(caseForm.value.expectedDependencies) : undefined,
     answerTerms: splitList(caseForm.value.answerTerms),
     documentTitles: splitList(caseForm.value.documentTitles),
     tags: splitList(caseForm.value.tags),
@@ -828,6 +832,7 @@ onBeforeUnmount(() => pollTimer && clearInterval(pollTimer));
     <el-form label-position="top">
       <div class="form-inline"><el-form-item label="用例编号" required><el-input v-model="caseForm.caseKey" placeholder="attendance-late-rule" /></el-form-item><el-form-item label="检索模式"><el-select v-model="caseForm.mode"><el-option v-for="mode in retrievalModes" :key="mode.value" :label="modeLabel(mode.value)" :value="mode.value" /></el-select><div class="field-help">{{ modeDescription(caseForm.mode) }}</div></el-form-item><el-form-item label="topK"><el-input-number v-model="caseForm.topK" :min="1" :max="20" /></el-form-item></div>
       <el-form-item label="问题" required><el-input v-model="caseForm.query" type="textarea" :rows="2" /></el-form-item>
+      <div class="form-inline two"><el-form-item label="期望任务类型（分号分隔）"><el-input v-model="caseForm.expectedTaskTypes" placeholder="knowledge_query;summarize;translate" /><div class="field-help">选填，重复类型请重复填写；填写后启用多意图评分。</div></el-form-item><el-form-item label="期望依赖（分号分隔）"><el-input v-model="caseForm.expectedDependencies" placeholder="t1->t2;t2->t3" /><div class="field-help">留空表示任务之间无依赖。评估不执行记忆写入或外部业务调用。</div></el-form-item></div>
       <el-form-item label="参考答案"><el-input v-model="caseForm.referenceAnswer" type="textarea" :rows="2" placeholder="供 LLM Judge 对照的人工确认结论" /></el-form-item>
       <div class="form-inline two"><el-form-item label="关键答案词（分号分隔）"><el-input v-model="caseForm.answerTerms" placeholder="30 分钟;补卡说明" /></el-form-item><el-form-item label="期望文档标题（分号分隔）"><el-input v-model="caseForm.documentTitles" placeholder="考勤制度" /></el-form-item></div>
       <div class="form-inline three"><el-form-item label="是否应拒答"><el-switch v-model="caseForm.refusal" active-text="是" inactive-text="否" /></el-form-item><el-form-item><template #label><span class="field-label">是否 Direct<el-tooltip content="Direct 表示无需知识库检索的直接对话，例如“你好”“谢谢”。选“是”用于检验系统是否正确跳过 RAG 检索。" placement="top"><el-icon class="field-help-icon"><WarningFilled /></el-icon></el-tooltip></span></template><el-switch v-model="caseForm.direct" active-text="是" inactive-text="否" /><div class="field-help">问候等无需检索的问题选“是”。</div></el-form-item><el-form-item><template #label><span class="field-label">是否启用<el-tooltip content="启用的用例会同步到 Langfuse Dataset，并参与后续实验运行；停用后不会进入新一轮评估，但会保留历史运行记录。" placement="top"><el-icon class="field-help-icon"><WarningFilled /></el-icon></el-tooltip></span></template><el-switch v-model="caseForm.enabled" active-text="启用" inactive-text="停用" /><div class="field-help">停用可暂时排除用例，历史结果仍保留。</div></el-form-item></div>

@@ -5,9 +5,7 @@ export interface MineruConfig {
   supportedExtensions: string[];
   timeoutMs: number;
   apiUrl: string;
-  backend?: string;
   method?: string;
-  lang?: string;
 }
 
 export const MINERU_CONFIG_NAMESPACE = 'mineru';
@@ -42,9 +40,7 @@ const mineruConfig = registerAs(MINERU_CONFIG_NAMESPACE, (): MineruConfig => ({
   ]),
   timeoutMs: Number(process.env.MINERU_TIMEOUT_MS ?? 180000),
   apiUrl: process.env.MINERU_API_URL || 'http://localhost:8000',
-  backend: process.env.MINERU_BACKEND || undefined,
   method: process.env.MINERU_METHOD || undefined,
-  lang: process.env.MINERU_LANG || undefined,
 }));
 
 export default mineruConfig;

@@ -130,6 +130,7 @@ export class AnswerGenerationService {
     try {
       const response = await this.llm.invoke(
         await this.buildMessages(query, context, options),
+        { signal: options.abortSignal },
       );
       const answer = this.normalizeAnswer(response);
 
@@ -140,6 +141,7 @@ export class AnswerGenerationService {
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      if (options.abortSignal?.aborted) throw error;
       this.logger.warn(`LLM 回答生成失败，已降级为证据摘要：${message}`);
 
       return this.fallbackResult(
@@ -172,6 +174,7 @@ export class AnswerGenerationService {
     try {
       const response = await this.llm.invoke(
         await this.buildGeneralMessages(query, options),
+        { signal: options.abortSignal },
       );
 
       const answer = this.normalizeAnswer(response);
@@ -181,6 +184,7 @@ export class AnswerGenerationService {
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      if (options.abortSignal?.aborted) throw error;
       this.logger.warn(`通用回答生成失败，已降级为本地回复：${message}`);
       return this.fallbackResult(
         this.generalFallback(query),

@@ -1,3 +1,4 @@
+import { MultiIntentService } from '../intent/multi-intent.service';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { SkillService } from '../skill/skill.service';
@@ -44,10 +45,14 @@ export class DocumentAskService {
     private readonly codeAsk: CodeAskService,
     @Optional() private readonly security?: AgentSecurityService,
     private readonly moduleRef?: ModuleRef,
+    @Optional() private readonly multiIntent?: MultiIntentService,
   ) {}
 
   /** 问答总入口：先复用现有检索链路，再把证据上下文交给生成服务。 */
-  async ask(dto: AskDocumentDto): Promise<AskDocumentResponse> {
+  async ask(
+    dto: AskDocumentDto,
+    execution: { readOnly?: boolean } = {},
+  ): Promise<AskDocumentResponse> {
     await this.applySkill(dto);
     const startedAt = Date.now();
     const inspection = this.security?.inspectAndAssertInput(
@@ -77,13 +82,23 @@ export class DocumentAskService {
         captureOutput: false,
       },
       async () => {
-        const response = this.shouldUseCodeQuestion(dto, originalQuery)
-          ? await this.codeAsk.ask(
-              originalQuery,
-              dto.codeRepositoryId,
-              dto.userId,
-            )
-          : await this.askInternal(dto, originalQuery);
+        const multi = this.multiIntent
+          ? await this.multiIntent.tryRun(dto, {
+              readOnly: execution.readOnly,
+              rewrittenQuery: originalQuery,
+              context: '',
+              signal: AbortSignal.timeout(120000),
+            })
+          : null;
+        const response =
+          multi ??
+          (this.shouldUseCodeQuestion(dto, originalQuery)
+            ? await this.codeAsk.ask(
+                originalQuery,
+                dto.codeRepositoryId,
+                dto.userId,
+              )
+            : await this.askInternal(dto, originalQuery));
         this.attachActiveTrace(response);
         this.recordAskScores(response, startedAt);
         this.security?.secureResponse(response);
@@ -252,6 +267,7 @@ export class DocumentAskService {
     response: Response,
     options: AskUiMessageStreamOptions = {},
   ) {
+    await this.applySkill(dto);
     const { createUIMessageStream, pipeUIMessageStreamToResponse } =
       await this.loadAiSdk();
     const inspection = this.security?.inspectAndAssertInput(
@@ -349,6 +365,127 @@ export class DocumentAskService {
             });
 
             const originalQuery = String(dto.query ?? '').trim();
+            const onContextCompressionStatus = (
+              compression: ConversationContextCompressionStatus,
+            ) => {
+              writer.write({
+                type: 'data-status',
+                id: 'context-compression',
+                data: this.contextCompressionStatusData(compression),
+                transient: true,
+              });
+            };
+            const shortTermMemoryContext = await this.langfuse.span(
+              'memory.short_term.retrieve',
+              {
+                input: {
+                  sessionId: options.sessionId ?? null,
+                  query: originalQuery,
+                },
+                metadata: { limit: 8 },
+                captureOutput: false,
+              },
+              () =>
+                this.buildShortTermMemoryContext(
+                  options.sessionId,
+                  originalQuery,
+                ),
+              'retriever',
+            );
+            const conversation = await this.conversationContext.prepareForTurn(
+              options.sessionId,
+              originalQuery,
+              {
+                onCompressionStatus: onContextCompressionStatus,
+                additionalQueryContext: shortTermMemoryContext,
+              },
+            );
+            const routingQuery = conversation.standaloneQuery || originalQuery;
+            const mcpInputRequests: Array<
+              Record<string, unknown> & { requestId: string }
+            > = [];
+            const memoryContext = await this.langfuse.span(
+              'memory.retrieve',
+              {
+                input: { query: originalQuery, userId: dto.userId ?? null },
+                metadata: { limit: 5 },
+              },
+              () => this.buildMemoryContext(dto, routingQuery),
+              'retriever',
+            );
+            if (this.multiIntent) {
+              const multiResponse = await this.multiIntent.tryRun(dto, {
+                sessionId: options.sessionId,
+                pendingQuestionId: options.pendingQuestionId,
+                rewrittenQuery: routingQuery,
+                context: [conversation.text, shortTermMemoryContext]
+                  .filter(Boolean)
+                  .join('\n'),
+                memoryContext,
+                signal: options.abortSignal,
+                onEvent: (event) =>
+                  writer.write({
+                    type: 'data-intent-task',
+                    id: `intent-${event.taskId ?? 'run'}`,
+                    data: event,
+                  }),
+                onMcpToolCall: (event) =>
+                  writer.write({
+                    type: 'data-mcp-call',
+                    id: `mcp-call-${event.id}`,
+                    data: event,
+                  }),
+                onMcpInputRequired: async (request) => {
+                  const created = await options.onMcpInputRequired?.(request);
+                  if (created) {
+                    mcpInputRequests.push(created);
+                    writer.write({
+                      type: 'data-mcp-input-request',
+                      id: created.requestId,
+                      data: created,
+                    });
+                  }
+                  return created;
+                },
+              });
+              if (multiResponse) {
+                this.security?.secureResponse(multiResponse);
+                this.throwIfAborted(options.abortSignal);
+                this.attachActiveTrace(multiResponse);
+                this.recordAskScores(multiResponse, startedAt);
+                writer.write({
+                  type: 'data-citations',
+                  id: 'citations',
+                  data: {
+                    citations: multiResponse.citations,
+                    insufficient: multiResponse.insufficientEvidence,
+                    insufficientReason: null,
+                  },
+                });
+                writer.write({ type: 'text-start', id: textId });
+                writer.write({
+                  type: 'text-delta',
+                  id: textId,
+                  delta: multiResponse.answer,
+                });
+                writer.write({ type: 'text-end', id: textId });
+                const persisted = await options.onFinish?.(multiResponse, {
+                  onContextCompressionStatus,
+                });
+                if (persisted?.qaRecordId)
+                  multiResponse.observability = {
+                    ...multiResponse.observability,
+                    qaRecordId: persisted.qaRecordId,
+                  };
+                writer.write({
+                  type: 'data-done',
+                  id: 'done',
+                  data: multiResponse,
+                });
+                writer.write({ type: 'finish', finishReason: 'stop' });
+                return;
+              }
+            }
             // 代码问答是独立证据域：不进入文档 Router，也不把源码片段混入知识库引用。
             if (this.shouldUseCodeQuestion(dto, originalQuery)) {
               writer.write({
@@ -580,54 +717,6 @@ export class DocumentAskService {
               });
               return;
             }
-            const onContextCompressionStatus = (
-              compression: ConversationContextCompressionStatus,
-            ) => {
-              writer.write({
-                type: 'data-status',
-                id: 'context-compression',
-                data: this.contextCompressionStatusData(compression),
-                transient: true,
-              });
-            };
-            const shortTermMemoryContext = await this.langfuse.span(
-              'memory.short_term.retrieve',
-              {
-                input: {
-                  sessionId: options.sessionId ?? null,
-                  query: originalQuery,
-                },
-                metadata: { limit: 8 },
-                captureOutput: false,
-              },
-              () =>
-                this.buildShortTermMemoryContext(
-                  options.sessionId,
-                  originalQuery,
-                ),
-              'retriever',
-            );
-            const conversation = await this.conversationContext.prepareForTurn(
-              options.sessionId,
-              originalQuery,
-              {
-                onCompressionStatus: onContextCompressionStatus,
-                additionalQueryContext: shortTermMemoryContext,
-              },
-            );
-            const routingQuery = conversation.standaloneQuery || originalQuery;
-            const mcpInputRequests: Array<
-              Record<string, unknown> & { requestId: string }
-            > = [];
-            const memoryContext = await this.langfuse.span(
-              'memory.retrieve',
-              {
-                input: { query: originalQuery, userId: dto.userId ?? null },
-                metadata: { limit: 5 },
-              },
-              () => this.buildMemoryContext(dto, routingQuery),
-              'retriever',
-            );
             const intent = await this.langfuse.span(
               'query.intent',
               {
@@ -785,15 +874,17 @@ export class DocumentAskService {
                       return created;
                     },
                   },
-              ),
+                ),
               'retriever',
             );
             if (mcpInputRequests.length) {
-              const toolNames = [...new Set(
-                mcpInputRequests.map((request) =>
-                  String(request.tool || 'MCP 工具'),
+              const toolNames = [
+                ...new Set(
+                  mcpInputRequests.map((request) =>
+                    String(request.tool || 'MCP 工具'),
+                  ),
                 ),
-              )];
+              ];
               const answer = `为继续调用 ${toolNames.join('、')}，请在下方补充并确认参数。`;
               const answerRetrieval = this.withAnswerQuery(
                 retrieval,
@@ -866,7 +957,8 @@ export class DocumentAskService {
                 onContextCompressionStatus,
               });
               void Promise.resolve(persistMcpInputPrompt).catch((error) => {
-                const message = error instanceof Error ? error.message : String(error);
+                const message =
+                  error instanceof Error ? error.message : String(error);
                 this.logger.warn(`MCP 补参提示持久化失败：${message}`);
               });
               return;
@@ -1421,6 +1513,28 @@ export class DocumentAskService {
     };
   }
 
+  async assertMultiIntentResumeAccess(requestId: string, userId: string) {
+    await this.multiIntent?.assertCanResume(requestId, userId, (dto) =>
+      this.applySkill(dto),
+    );
+  }
+
+  /** @description 补参后重新解析 Skill 范围并继续原多意图任务。 */
+  async resumeMultiIntent(
+    requestId: string,
+    userId: string,
+    completed: { text: string; valid: boolean },
+  ) {
+    const resumed = await this.multiIntent?.resumeConfirmed(
+      requestId,
+      userId,
+      completed,
+      (dto) => this.applySkill(dto),
+    );
+    if (resumed) this.security?.secureResponse(resumed.response);
+    return resumed ?? null;
+  }
+
   private async applySkill(dto: AskDocumentDto) {
     // 请求体中的运行时范围字段一律清除；只有 resolve() 的结果可以写回。
     dto.documentIds = undefined;
@@ -1571,6 +1685,7 @@ type KnowledgeAskUiMessage = UIMessage<
     };
     code: AskDocumentResponse['code'] | null;
     done: AskDocumentResponse;
+    'intent-task': import('../intent/intent.types').IntentEvent;
     'mcp-call': import('./agentic/agentic.types').McpToolCallEvent;
     'mcp-input-request': Record<string, unknown> & { requestId: string };
     'pending-question': { sessionId: string; messageId: string };

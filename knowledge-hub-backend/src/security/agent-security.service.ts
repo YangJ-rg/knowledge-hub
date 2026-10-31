@@ -230,6 +230,21 @@ export class AgentSecurityService {
 
   secureResponse<T extends AskDocumentResponse>(response: T): T {
     response.answer = this.redactSecrets(response.answer);
+    if (response.multiIntent) {
+      for (const result of response.multiIntent.results) {
+        result.text = this.redactSecrets(result.text);
+        delete result.error;
+        result.citations = result.citations.map((c) => ({
+          ...c,
+          content: this.redactSecrets(c.content),
+        }));
+        if (result.code)
+          result.code.citations = result.code.citations.map((c) => ({
+            ...c,
+            content: this.redactSecrets(c.content),
+          }));
+      }
+    }
     if (response.code?.citations) {
       response.code.citations = response.code.citations.map((citation) => ({
         ...citation,

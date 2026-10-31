@@ -1,3 +1,4 @@
+import { IntentRunEntity } from '../intent/entities/intent-run.entity';
 import 'reflect-metadata';
 import { join } from 'node:path';
 import { DataSource } from 'typeorm';
@@ -45,6 +46,7 @@ export default new DataSource({
   password: process.env.POSTGRES_PASSWORD ?? '',
   database: process.env.POSTGRES_DB ?? 'knowledge_hub',
   entities: [
+    IntentRunEntity,
     DocumentEntity,
     DocumentUploadTaskEntity,
     MqOutboxEntity,

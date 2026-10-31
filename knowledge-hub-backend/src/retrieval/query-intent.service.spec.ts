@@ -35,6 +35,20 @@ describe('QueryIntentService', () => {
     jest.restoreAllMocks();
   });
 
+  it.each(['测试甲是谁？', '测试甲是干啥的?', '测试乙是哪个公司的?'])(
+    'retrieves named identity facts without asking the model to guess ambiguity: %s',
+    async (query) => {
+      const router = jest.spyOn(ChatOpenAI.prototype, 'withStructuredOutput');
+      expect(await createService({ apiKey: 'test-key' }).judge(query)).toEqual({
+        needsRetrieval: true,
+        intent: 'knowledge_lookup',
+        reason: 'explicit_named_entity_lookup',
+        rewrittenQuery: query,
+      });
+      expect(router).not.toHaveBeenCalled();
+    },
+  );
+
   it('answers greetings directly without calling LLM router', async () => {
     const withStructuredOutput = jest.spyOn(
       ChatOpenAI.prototype,
@@ -133,14 +147,14 @@ describe('QueryIntentService', () => {
     mockStructuredOutput({ invalid: true });
 
     const intent = await createService({ apiKey: 'test-key' }).judge(
-      '杨家是干什么的？',
+      '测试乙是干什么的？',
     );
 
     expect(intent).toEqual(
       expect.objectContaining({
         needsRetrieval: true,
         intent: 'ambiguous',
-        rewrittenQuery: '杨家是干什么的？',
+        rewrittenQuery: '测试乙是干什么的？',
       }),
     );
   });

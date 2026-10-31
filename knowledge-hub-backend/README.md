@@ -91,13 +91,15 @@ pnpm run stop
 
 ## MinerU 4.x 解析流程
 
-MinerU 4.x 不再支持旧版 `POST /file_parse`。解析器会探测 `/v1/health`，检测到 4.x 后执行以下异步流程：
+本项目仅支持 MinerU 4.x API，Docker 构建依赖限定为 `>=4,<5`。解析器直接执行以下异步流程，不再探测版本或调用旧版接口：
 
 1. `POST /v1/uploads` 创建上传资源，按 SHA-256 处理重复文件。
 2. 新上传执行 `PUT /v1/uploads/{upload_id}/content` 和 `POST /v1/uploads/{upload_id}/complete`。
 3. 从完成上传响应的 `file.id` 创建 `POST /v1/parse/jobs` 任务。
 4. 轮询任务状态，并下载 Markdown、`middle_json`、`structured_content`。
-5. 将 4.x 的 `pages[].blocks[]` 归一化为项目的文档块模型。
+5. 将 4.x 的 `pages[].blocks[]` 归一化为项目的文档块模型，并将内嵌图片转存为对象存储 URL。
+
+MinerU 不可用或解析失败时，保留 FileParserService 的内置解析器降级。已有文档不受 API 适配清理影响；使用外部 MinerU 服务的部署也必须提供 4.x API。
 
 同一文件再次提交时 MinerU 可能直接返回已完成上传；后端会复用其 `file.id`，不会重复上传。首次解析还可能下载模型，耗时显著高于后续热启动解析。若任务失败，错误中会包含 MinerU 返回的文件级摘要；可使用 `docker logs --tail 200 knowledge_hub_mineru` 查看服务端详情。
 
@@ -153,3 +155,5 @@ pnpm test -- document/parser/mineru-parser.service.spec.ts --runInBand
 - `volumes/` 保存数据库、对象存储、模型缓存和代码仓库数据，已被 Git 忽略。不要为了排障直接删除该目录。
 - 数据库、队列、缓存、搜索和管理端口默认仅应绑定本机。生产环境使用 HTTPS 反向代理，并将基础设施置于受限私网。
 - 首次部署后，可由已授权维护者执行 `pnpm rbac:grant-admin -- <用户名>` 授予平台管理员；该操作应有明确审核记录。
+
+多意图聊天的执行流程、配置、恢复机制和评估说明见 [多意图任务编排](docs/multi-intent-design.md)。

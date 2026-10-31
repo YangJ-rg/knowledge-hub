@@ -1,4 +1,4 @@
-import * as path from 'node:path';
+import { externalizeInlineImages } from './utils/inline-image.util';
 import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -8,7 +8,6 @@ import {
 } from '../../config/mineru.config';
 import { extensionToContentType, type ImageUploader } from './utils/image.util';
 import {
-  ParsedAsset,
   ParsedBlock,
   ParsedBlockType,
   ParseInput,
@@ -54,100 +53,29 @@ export class MineruParserService {
     const timeout = setTimeout(() => controller.abort(), this.config.timeoutMs);
 
     try {
-      if (await this.supportsV4(controller.signal)) {
-        return await this.parseV4(file, extension, start, controller.signal);
-      }
-
-      return await this.parseLegacy(
+      const result = await this.parseV4(
         file,
         extension,
         start,
         controller.signal,
-        uploadImage,
       );
+      if (uploadImage) {
+        const inline = await externalizeInlineImages(
+          result.markdown,
+          result.blocks ?? [],
+          uploadImage,
+        );
+        result.markdown = inline.markdown;
+        result.blocks = inline.blocks;
+        result.assets = [...(result.assets ?? []), ...inline.assets];
+      }
+      return result;
     } finally {
       clearTimeout(timeout);
     }
   }
 
-  private async parseLegacy(
-    file: ParseInput,
-    extension: string,
-    start: number,
-    signal: AbortSignal,
-    uploadImage?: ImageUploader,
-  ): Promise<ParseResult> {
-    const formData = new FormData();
-    formData.append(
-      'files',
-      new Blob([new Uint8Array(file.buffer)], {
-        type: this.contentTypeForExtension(extension),
-      }),
-      file.originalname,
-    );
-    formData.append('lang_list', this.config.lang ?? 'ch');
-    formData.append('backend', this.config.backend ?? 'pipeline');
-    formData.append('parse_method', this.config.method ?? 'auto');
-    formData.append('formula_enable', 'true');
-    formData.append('table_enable', 'true');
-    formData.append('return_md', 'true');
-    formData.append('return_middle_json', 'true');
-    formData.append('return_model_output', 'false');
-    formData.append('return_content_list', 'true');
-    formData.append('return_images', uploadImage ? 'true' : 'false');
-    formData.append('response_format_zip', 'false');
-
-    const response = await fetch(this.buildApiUrl('/file_parse'), {
-      method: 'POST',
-      body: formData,
-      signal,
-    });
-
-    if (!response.ok) {
-      const body = await response.text();
-      throw new Error(
-        `MinerU API 返回 ${response.status}: ${body.slice(0, 500)}`,
-      );
-    }
-
-    const payload = await response.json();
-    const result = this.pickApiResult(payload, file.originalname);
-    const middleJson = this.pickMiddleJson(result);
-    let markdown = this.pickMarkdown(result);
-
-    if (!markdown?.trim()) {
-      throw new Error('MinerU API 响应中未找到 md_content');
-    }
-
-    const blocks = this.normalizeApiContentList(result);
-    const assets = uploadImage
-      ? await this.uploadApiImages(result, uploadImage)
-      : [];
-    markdown = this.rewriteApiImageReferences(markdown, assets);
-
-    return {
-      markdown,
-      provider: 'mineru',
-      blocks,
-      assets,
-      meta: {
-        elapsedMs: Date.now() - start,
-        mode: 'api',
-        apiUrl: this.config.apiUrl,
-        backend: this.config.backend ?? 'pipeline',
-        method: this.config.method ?? 'auto',
-        lang: this.config.lang ?? 'ch',
-        blockStats: this.countBlockTypes(blocks),
-        task: this.pickTaskMeta(payload),
-        resultKeys: Object.keys(result).slice(0, 20),
-        middleJsonKeys: Object.keys(middleJson).slice(0, 20),
-        pageCount: this.countPages(blocks, middleJson),
-        responseKeys: Object.keys(result).slice(0, 20),
-      },
-    };
-  }
-
-  /** MinerU 4.x 使用上传资源和异步任务，不再提供旧版 /file_parse。 */
+  /** MinerU 4.x 上传资源、创建异步任务并下载解析结果。 */
   private async parseV4(
     file: ParseInput,
     extension: string,
@@ -245,9 +173,7 @@ export class MineruParserService {
         elapsedMs: Date.now() - start,
         mode: 'api-v4',
         apiUrl: this.config.apiUrl,
-        backend: this.config.backend ?? 'pipeline',
         method: this.config.method ?? 'auto',
-        lang: this.config.lang ?? 'ch',
         blockStats: this.countBlockTypes(blocks),
         task: {
           taskId: completedJob.job_id ?? null,
@@ -263,15 +189,6 @@ export class MineruParserService {
         responseKeys: Object.keys(completedJob).slice(0, 20),
       },
     };
-  }
-
-  private async supportsV4(signal: AbortSignal) {
-    try {
-      const response = await fetch(this.buildApiUrl('/v1/health'), { signal });
-      return response.ok;
-    } catch {
-      return false;
-    }
   }
 
   private async uploadAndCompleteV4(
@@ -433,44 +350,6 @@ export class MineruParserService {
     return extensionToContentType(extension);
   }
 
-  private pickApiResult(
-    payload: any,
-    originalname: string,
-  ): Record<string, any> {
-    if (payload?.results && typeof payload.results === 'object') {
-      const normalizedName = path.basename(
-        originalname,
-        path.extname(originalname),
-      );
-      /*
-       * MinerU 3.4.4 实测 results 的 key 是“去扩展名文件名”，例如：
-       * - 上传 李先生_28岁_76761.pdf
-       * - 返回 results["李先生_28岁_76761"]
-       *
-       * 这里仍保留 originalname 和 Object.values 兜底，兼容未来版本或多文件响应。
-       */
-      return (payload.results[originalname] ??
-        payload.results[normalizedName] ??
-        Object.values(payload.results)[0] ??
-        {}) as Record<string, any>;
-    }
-
-    return payload && typeof payload === 'object' ? payload : {};
-  }
-
-  private pickMarkdown(result: Record<string, any>): string {
-    return String(result.md_content ?? result.markdown ?? result.md ?? '');
-  }
-
-  private pickMiddleJson(result: Record<string, any>): Record<string, any> {
-    const raw = result.middle_json ?? result.middleJson;
-    const value = typeof raw === 'string' ? this.safeJsonParse(raw) : raw;
-
-    return value && typeof value === 'object' && !Array.isArray(value)
-      ? value
-      : {};
-  }
-
   private normalizeApiContentList(result: Record<string, any>): ParsedBlock[] {
     const raw = result.content_list ?? result.contentList;
     const value = typeof raw === 'string' ? this.safeJsonParse(raw) : raw;
@@ -499,46 +378,6 @@ export class MineruParserService {
           typeof block?.page_idx === 'number' ? block.page_idx : page.page_idx,
       }));
     });
-  }
-
-  private async uploadApiImages(
-    result: Record<string, any>,
-    uploadImage: ImageUploader,
-  ): Promise<ParsedAsset[]> {
-    const images = result.images;
-    if (!images || typeof images !== 'object') return [];
-
-    const assets: ParsedAsset[] = [];
-    for (const [name, value] of Object.entries(images)) {
-      if (typeof value !== 'string') continue;
-
-      const match = value.match(/^data:([^;]+);base64,(.+)$/);
-      const contentType =
-        match?.[1] ?? extensionToContentType(path.extname(name));
-      const base64 = match?.[2] ?? value;
-      const bytes = Buffer.from(base64, 'base64');
-      if (!bytes.length) continue;
-
-      const url = await uploadImage(bytes, path.basename(name), contentType);
-      assets.push({
-        type: 'image',
-        path: name,
-        url,
-        contentType,
-      });
-    }
-
-    return assets;
-  }
-
-  private rewriteApiImageReferences(
-    markdown: string,
-    assets: ParsedAsset[],
-  ): string {
-    return assets.reduce((rewritten, asset) => {
-      if (!asset.path || !asset.url) return rewritten;
-      return rewritten.replaceAll(asset.path, asset.url);
-    }, markdown);
   }
 
   private safeJsonParse(value: string): any {
@@ -598,7 +437,7 @@ export class MineruParserService {
 
   private pickBlockContent(item: Record<string, any>): string | undefined {
     /*
-     * MinerU 3.4.4 实测：
+     * 结构块字段归一化：
      * - text/header/footer 使用 text；
      * - table 使用 table_body（HTML table）；
      * - image 通常只有 img_path，caption 可能是数组。
@@ -678,22 +517,5 @@ export class MineruParserService {
     return Array.isArray(middleJson.pdf_info)
       ? middleJson.pdf_info.length
       : null;
-  }
-
-  private pickTaskMeta(payload: any): Record<string, unknown> | null {
-    if (!payload || typeof payload !== 'object') return null;
-
-    return {
-      taskId: payload.task_id ?? null,
-      status: payload.status ?? null,
-      backend: payload.backend ?? null,
-      fileNames: Array.isArray(payload.file_names) ? payload.file_names : [],
-      createdAt: payload.created_at ?? null,
-      startedAt: payload.started_at ?? null,
-      completedAt: payload.completed_at ?? null,
-      statusUrl: payload.status_url ?? null,
-      resultUrl: payload.result_url ?? null,
-      version: payload.version ?? null,
-    };
   }
 }

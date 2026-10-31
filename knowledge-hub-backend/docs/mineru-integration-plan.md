@@ -14,7 +14,7 @@ MinerU 在本项目中定位为“文档理解增强层”，放在上传解析�
   -> 分块 / embedding / ES kh_chunk
 ```
 
-当前版本对 `pdf / docx / pptx / xlsx` 优先使用 MinerU。
+当前版本仅支持 MinerU 4.x API，对 `pdf / docx / pptx / xlsx` 优先使用 MinerU。
 `txt / md` 仍然直接按 UTF-8 读取，因为它们已经是纯文本/Markdown，不需要 OCR 或版面理解。
 MinerU 统一通过项目根目录 `docker-compose.yml` 引入的 `mineru` 服务接入，后端通过 `MINERU_API_URL` 调用 MinerU API。
 
@@ -31,9 +31,7 @@ MINERU_TIMEOUT_MS=180000
 可选参数：
 
 ```bash
-MINERU_BACKEND=pipeline
-MINERU_METHOD=auto
-MINERU_LANG=ch
+MINERU_METHOD=auto # auto 或 ocr，对应 4.x ocr_mode
 ```
 
 说明：
@@ -50,7 +48,7 @@ flowchart TD
     B -- "否" --> C["抛 BadRequestException"]
     B -- "是" --> D{"MinerU 是否开启且支持该扩展名"}
     D -- "否" --> H["内置 parser"]
-    D -- "是" --> E["调用 Docker mineru-api<br/>POST /file_parse"]
+    D -- "是" --> E["调用 Docker mineru-api<br/>4.x 上传、异步任务及结果下载"]
     E --> F{"MinerU 成功且输出 Markdown"}
     F -- "是" --> G["返回 provider=mineru<br/>markdown + blocks + assets + meta"]
     F -- "否" --> I["记录 warn 和 fallback reason"]

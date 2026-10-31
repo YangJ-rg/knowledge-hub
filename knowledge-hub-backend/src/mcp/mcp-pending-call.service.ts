@@ -159,6 +159,7 @@ export class McpPendingCallService implements OnModuleInit, OnModuleDestroy {
         requestId: row.id,
         status: row.status,
         result: this.parseResult(row.resultPreview),
+        outputAccepted: row.bindingReport?.__outputAccepted !== false,
         answer: row.answerPreview ?? null,
         sessionId: row.sessionId,
       };
@@ -202,6 +203,7 @@ export class McpPendingCallService implements OnModuleInit, OnModuleDestroy {
           requestId: current.id,
           status: current.status,
           result: this.parseResult(current.resultPreview),
+          outputAccepted: current.bindingReport?.__outputAccepted !== false,
           answer: current.answerPreview ?? null,
           sessionId: current.sessionId,
         };
@@ -220,6 +222,10 @@ export class McpPendingCallService implements OnModuleInit, OnModuleDestroy {
         maxChars: 12000,
       });
       row.status = 'completed';
+      row.bindingReport = {
+        ...row.bindingReport,
+        __outputAccepted: !inspected.discarded,
+      };
       row.completedAt = new Date();
       row.boundArguments = merged;
       row.resultPreview = inspected.content;
@@ -231,6 +237,7 @@ export class McpPendingCallService implements OnModuleInit, OnModuleDestroy {
         requestId: row.id,
         status: row.status,
         result: inspected.content,
+        outputAccepted: !inspected.discarded,
         answer: row.answerPreview,
         sessionId: row.sessionId,
       };

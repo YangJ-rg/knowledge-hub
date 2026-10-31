@@ -69,9 +69,12 @@ export class AgenticRetrievalService {
     let toolCallCount = 0;
     let mcpToolCallCount = 0;
     const mcpCallsByAlias = new Map<string, number>();
-    const allAvailableMcpTools = this.mcpAgent
-      ? await this.mcpAgent.listAvailableTools(options.user, query)
-      : (options.mcpTools ?? []);
+    const allAvailableMcpTools =
+      options.toolScope === 'internal'
+        ? []
+        : this.mcpAgent
+          ? await this.mcpAgent.listAvailableTools(options.user, query)
+          : (options.mcpTools ?? []);
     // Skill 只会进一步收缩已有的服务级工具许可，绝不扩大调用面。
     const availableMcpTools = options.mcpToolBindings
       ? allAvailableMcpTools.filter((tool) =>
@@ -84,6 +87,7 @@ export class AgenticRetrievalService {
       : allAvailableMcpTools;
 
     for (let round = 1; round <= this.maxRounds; round++) {
+      options.abortSignal?.throwIfAborted();
       const mcpTools = availableMcpTools;
       const plan = await this.planner.plan({
         query,
@@ -95,8 +99,23 @@ export class AgenticRetrievalService {
       const maxToolCalls = this.security?.limits.maxToolCalls ?? 6;
       const remainingBudget = Math.max(0, maxToolCalls - toolCallCount);
       const steps = this.limitSingleMcpStep(plan.steps, mcpTools)
+        .filter(
+          (step) =>
+            options.toolScope !== 'mcp' ||
+            mcpTools.some((tool) => tool.alias === step.tool),
+        )
+        .slice(0, remainingBudget)
         .filter((step) => {
           const mcpTool = mcpTools.find((tool) => tool.alias === step.tool);
+          if (options.toolScope === 'mcp' && !mcpTool) return false;
+          if (options.budget) {
+            if (
+              options.budget.toolCalls >=
+              Math.min(options.budget.maxToolCalls, maxToolCalls)
+            )
+              return false;
+            if (mcpTool && options.budget.mcpCalls >= 1) return false;
+          }
           const signature = this.toolCallSignature(step);
           // 外部 MCP 调用始终去重；否则未注入 AgentSecurity 时，多轮 Planner
           // 可能对同一工具、同一入参重复发起真实请求。
@@ -113,6 +132,10 @@ export class AgenticRetrievalService {
             mcpToolCallCount += 1;
             mcpCallsByAlias.set(mcpTool.alias, current + 1);
           }
+          if (options.budget) {
+            options.budget.toolCalls += 1;
+            if (mcpTool) options.budget.mcpCalls += 1;
+          }
           return true;
         })
         .slice(0, remainingBudget);
@@ -127,6 +150,8 @@ export class AgenticRetrievalService {
         });
         break;
       }
+      if (options.onBudgetChange) await options.onBudgetChange();
+      options.abortSignal?.throwIfAborted();
       toolCallCount += steps.length;
 
       /*

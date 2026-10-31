@@ -301,6 +301,71 @@ export class ShortTermMemoryService {
     return operations;
   }
 
+  /** @description 显式记忆任务使用稳定 key 写入，并回读确认，避免 Redis fail-open 时误报成功。 */
+  async applyExplicitOperation(
+    sessionId: string,
+    task: import('../intent/intent.types').IntentTask & {
+      type: 'memory_update';
+    },
+    content: string,
+  ) {
+    if (!this.config.enabled) throw new Error('短时记忆未开启');
+    if (this.security && !this.security.isSafeMemoryContent(content))
+      throw new Error('记忆内容未通过安全校验');
+    const existing = await this.listSession(sessionId);
+    const key = this.normalizeKey(
+      task.parameters.key ?? this.ruleKey('constraint', content),
+      'constraint',
+      content,
+    );
+    const action = task.parameters.action;
+    if (action === 'clear') {
+      const cleared = await this.redis.run(async (client) => {
+        await client.del(this.sessionKey(sessionId));
+        return true;
+      }, false);
+      if (!cleared) throw new Error('Redis 不可用，清除记忆失败');
+      if ((await this.listSession(sessionId)).length)
+        throw new Error('清除记忆失败');
+      return;
+    }
+    await this.applyOperations(
+      {
+        sessionId,
+        question: content,
+        answer: '明确记忆操作',
+        sourceSequence:
+          Math.max(0, ...existing.map((item) => item.sourceSequence)) + 1,
+      },
+      [
+        {
+          action,
+          key,
+          type: 'constraint',
+          content,
+          keywords: this.extractTerms(content),
+          importance: 0.9,
+          confidence: 1,
+        },
+      ],
+    );
+    const reachable = await this.redis.run(
+      async (client) => (await client.ping()) === 'PONG',
+      false,
+    );
+    if (!reachable) throw new Error('Redis 不可用，记忆操作未确认');
+    const saved = await this.listSession(sessionId);
+    if (
+      action === 'upsert' &&
+      !saved.some(
+        (item) => item.key === key && item.content === content.slice(0, 1000),
+      )
+    )
+      throw new Error('短时记忆未成功写入');
+    if (action === 'delete' && saved.some((item) => item.key === key))
+      throw new Error('短时记忆未成功删除');
+  }
+
   /** 删除一个会话的全部短时记忆；Redis 不可用时按 fail-open 配置降级。 */
   async clearSession(sessionId: string) {
     if (!sessionId.trim()) return false;
