@@ -422,6 +422,17 @@ export class DocumentAskService {
                   .filter(Boolean)
                   .join('\n'),
                 memoryContext,
+                compactConversation: options.sessionId
+                  ? (target) =>
+                      this.conversationContext.compactForPrompt(
+                        options.sessionId!,
+                        target,
+                        {
+                          onCompressionStatus: onContextCompressionStatus,
+                          signal: options.abortSignal,
+                        },
+                      )
+                  : undefined,
                 signal: options.abortSignal,
                 onEvent: (event) =>
                   writer.write({
@@ -774,6 +785,17 @@ export class DocumentAskService {
                     memoryContext,
                     shortTermMemoryContext,
                     conversationContext: conversation.text,
+                    compactConversation: options.sessionId
+                      ? (target) =>
+                          this.conversationContext.compactForPrompt(
+                            options.sessionId!,
+                            target,
+                            {
+                              onCompressionStatus: onContextCompressionStatus,
+                              signal: options.abortSignal,
+                            },
+                          )
+                      : undefined,
                     abortSignal: options.abortSignal,
                   }),
                 (delta) => {
@@ -1027,6 +1049,17 @@ export class DocumentAskService {
                   memoryContext,
                   shortTermMemoryContext,
                   conversationContext: conversation.text,
+                  compactConversation: options.sessionId
+                    ? (target) =>
+                        this.conversationContext.compactForPrompt(
+                          options.sessionId!,
+                          target,
+                          {
+                            onCompressionStatus: onContextCompressionStatus,
+                            signal: options.abortSignal,
+                          },
+                        )
+                    : undefined,
                   abortSignal: options.abortSignal,
                 }),
               (delta) => {
@@ -1613,10 +1646,7 @@ export class DocumentAskService {
     if (compression.phase === 'started') {
       return {
         stage: 'context_compressing',
-        message:
-          compression.reason === 'soft_threshold'
-            ? '正在压缩较早的对话，以便继续保留上下文'
-            : '对话较长，正在压缩上下文',
+        message: '本次模型输入较长，正在压缩上下文',
         compression,
       };
     }

@@ -1,3 +1,4 @@
+import { PromptTokenBudget } from '../prompts/token-budget';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ModelConfigService } from '../rbac/model-config.service';
@@ -47,10 +48,12 @@ export class MultiIntentParserService {
       }
       return null;
     }
+    const budget = PromptTokenBudget.fromConfig(this.config);
     const llm = new ChatOpenAI({
       apiKey: cfg.apiKey,
       model: cfg.model,
       temperature: 0,
+      maxTokens: budget.outputTokens,
       configuration: { baseURL: cfg.baseUrl },
     });
     const prompt = ChatPromptTemplate.fromMessages([
@@ -77,17 +80,25 @@ export class MultiIntentParserService {
     ]);
     try {
       const schema = z.toJSONSchema(planSchema) as Record<string, unknown>;
+      const input = { original, rewritten, context: context.slice(0, 12000) };
+      const overhead = budget.countMessages(
+        await prompt.formatMessages({ ...input, context: '' }),
+        schema,
+      );
+      input.context = budget.truncate(
+        input.context,
+        budget.inputLimit - overhead - 128,
+        true,
+      );
+      budget.assertMessages(await prompt.formatMessages(input), schema);
       const parsed = await prompt
         .pipe(llm.withStructuredOutput(schema, { name: 'multi_intent_plan' }))
-        .invoke(
-          { original, rewritten, context: context.slice(0, 12000) },
-          {
-            signal: AbortSignal.any([
-              ...(signal ? [signal] : []),
-              AbortSignal.timeout(15000),
-            ]),
-          },
-        );
+        .invoke(input, {
+          signal: AbortSignal.any([
+            ...(signal ? [signal] : []),
+            AbortSignal.timeout(15000),
+          ]),
+        });
       const plan = applyIntentRetrievalPolicy(validateIntentPlan(parsed));
       if (plan.tasks.some((task) => !original.includes(task.sourceText)))
         throw new Error('任务来源与用户原文不匹配');

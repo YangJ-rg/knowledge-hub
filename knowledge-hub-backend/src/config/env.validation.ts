@@ -192,23 +192,17 @@ export function validateEnv(config: Env): Env {
   validateInt(config, 'LANGFUSE_FLUSH_INTERVAL', { min: 1 });
   validateInt(config, 'LANGFUSE_TIMEOUT', { min: 1 });
   validateInt(config, 'CHAT_CONTEXT_MODEL_WINDOW_TOKENS', { min: 4096 });
-  validateInt(config, 'CHAT_CONTEXT_OUTPUT_RESERVE_TOKENS', { min: 0 });
-  validateInt(config, 'CHAT_CONTEXT_SYSTEM_RESERVE_TOKENS', { min: 0 });
-  validateInt(config, 'CHAT_CONTEXT_RAG_RESERVE_TOKENS', { min: 0 });
+  validateInt(config, 'CHAT_CONTEXT_OUTPUT_RESERVE_TOKENS', { min: 1 });
   validateInt(config, 'CHAT_CONTEXT_SAFETY_MARGIN_TOKENS', { min: 0 });
+  const contextInputBudget =
+    Number(stringValue(config, 'CHAT_CONTEXT_MODEL_WINDOW_TOKENS') || 32768) -
+    Number(stringValue(config, 'CHAT_CONTEXT_OUTPUT_RESERVE_TOKENS') || 4096) -
+    Number(stringValue(config, 'CHAT_CONTEXT_SAFETY_MARGIN_TOKENS') || 2048);
+  if (contextInputBudget < 256)
+    throw new Error(
+      'CHAT_CONTEXT Token budget must leave at least 256 input tokens',
+    );
   validateInt(config, 'CHAT_CONTEXT_RECENT_TURNS', { min: 1, max: 20 });
-  validateNumber(config, 'CHAT_CONTEXT_SOFT_THRESHOLD_RATIO', {
-    min: 0.1,
-    max: 0.95,
-  });
-  validateNumber(config, 'CHAT_CONTEXT_HARD_THRESHOLD_RATIO', {
-    min: 0.2,
-    max: 0.99,
-  });
-  validateNumber(config, 'CHAT_CONTEXT_TARGET_RATIO', {
-    min: 0.05,
-    max: 0.8,
-  });
   validateInt(config, 'SHORT_TERM_MEMORY_TTL_SECONDS', { min: 60 });
   validateInt(config, 'SHORT_TERM_MEMORY_MAX_ITEMS', { min: 1, max: 200 });
   validateInt(config, 'SHORT_TERM_MEMORY_RETRIEVAL_LIMIT', {

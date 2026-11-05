@@ -4,41 +4,9 @@
 
 ## 总体执行顺序 {#overview}
 
-```mermaid
-flowchart TD
-    A["1. 召回会话短时记忆"] --> B["2. 加载摘要与最近消息"]
-    B --> C{"3. 达到回答前硬阈值？"}
-    C -- "是" --> D["4. 压缩旧对话"]
-    C -- "否" --> E["5. 组装预算内上下文"]
-    D --> E
-    E --> F["6. 将追问改写为独立问题"]
-    F --> G["7. 召回用户长期记忆"]
-    G --> Q["8. 形成独立检索问题"]
-    Q --> H["9. 注入通用回答或检索增强提示词"]
-    H --> S["10. 发送非敏感上下文统计"]
-    S --> I["11. 生成并保存回答"]
-    I --> J["12. 更新短时记忆"]
-    J --> K{"13. 达到回答后软阈值？"}
-    K -- "是" --> L["14. 更新滚动摘要"]
-    K -- "否" --> M["15. 异步抽取长期记忆"]
-    L --> M
+加载短时记忆与会话历史 → 改写问题 → 召回长期记忆 → 解析意图、检索与工具调用 → 组装完整回答输入 → 检查预算（超限时压缩并复算）→ 生成保存回答 → 更新短时与长期记忆。
 
-    %% @link A #/docs/ask-context-memory?section=short-term-memory "查看短时记忆召回与抽取"
-    %% @link B #/docs/ask-context-memory?section=before-answer "查看回答前上下文加载"
-    %% @link C #/docs/ask-context-memory?section=context-compression "查看上下文压缩条件"
-    %% @link D #/docs/ask-context-memory?section=context-compression "查看滚动摘要实现"
-    %% @link E #/docs/ask-context-memory?section=before-answer "查看 Token 预算组装"
-    %% @link F #/docs/ask-context-memory?section=query-rewrite "查看多轮问题改写"
-    %% @link G #/docs/ask-context-memory?section=long-term-memory "查看长期记忆召回与抽取"
-    %% @link Q #/docs/ask-context-memory?section=query-forms "查看独立问题与独立检索问题"
-    %% @link H #/docs/ask-context-memory?section=prompt-injection "查看回答提示词注入"
-    %% @link S #/docs/ask-context-memory?section=context-stats "查看非敏感上下文统计"
-    %% @link I #/docs/ask-context-memory?section=after-answer "查看回答后更新顺序"
-    %% @link J #/docs/ask-context-memory?section=short-term-memory "查看短时记忆更新"
-    %% @link K #/docs/ask-context-memory?section=after-answer "查看软阈值处理"
-    %% @link L #/docs/ask-context-memory?section=context-compression "查看回答后压缩"
-    %% @link M #/docs/ask-context-memory?section=long-term-memory "查看长期记忆抽取"
-```
+完整预算规则见[会话上下文与按需压缩](./conversation-context-compression.md#token-budget)。
 
 四类信息的边界不同：
 
@@ -56,8 +24,8 @@ flowchart TD
 1. 使用 session ID 从 Redis 召回短时记忆，默认最多 8 条、3000 字符。
 2. `ConversationContextService.prepareForTurn()` 读取最新 `chat_context_snapshot`。
 3. 读取 `coveredThroughSequence` 之后、尚未进入摘要的消息。
-4. 使用 `cl100k_base` 估算摘要、最近消息和当前问题的 Token。
-5. 达到硬阈值时先同步压缩，否则直接组装预算内上下文。
+4. 保留完整回答历史；加载阶段不执行最终输入预算检查。
+5. 在检索及工具结果确定后，检查完整回答消息，超限才压缩并复算。
 6. 把会话上下文和短时记忆共同交给问题改写器。
 7. 使用独立问题和 user ID 召回最多 5 条用户长期记忆。
 
@@ -67,12 +35,10 @@ flowchart TD
 conversationBudget =
   modelWindowTokens
   - outputReserveTokens
-  - systemReserveTokens
-  - ragReserveTokens
   - safetyMarginTokens
 ```
 
-默认模型窗口为 32768 Token，并分别为输出、系统提示词、RAG 证据和安全余量预留 4096、2048、4096 和 2048 Token。摘要超过可用预算的 60% 时先截断摘要，再从最新消息开始向前选择能够完整放入预算的原文。
+默认窗口 32768 Token，输出上限 4096，安全余量 2048。系统提示词、检索资料和工具结果按实际内容计数。
 
 返回给问答主链路的 `PreparedConversationContext` 包含：
 
@@ -83,7 +49,7 @@ conversationBudget =
 | `snapshotVersion` | 当前摘要快照版本 |
 | `coveredThroughSequence` | 摘要已经覆盖到的消息序号 |
 | `recentMessageCount` | 本轮保留的原始消息数 |
-| `estimatedTokens`、`budgetTokens` | 实际估算用量和可用预算 |
+| `estimatedTokens`、`budgetTokens` | 加载阶段未检查最终预算，estimatedTokens=0；budgetTokens 为输入上限 |
 | `compacted`、`truncated` | 本轮是否压缩、是否发生预算截断 |
 | `queryRewritten` | 当前问题是否被实际改写 |
 
@@ -101,9 +67,9 @@ conversationBudget =
 | `snapshotVersion` | number | 本轮读取到的最新滚动摘要版本；没有快照时为 0 | 不是会话版本，也不是消息总数 |
 | `coveredThroughSequence` | number | 当前摘要已经覆盖到的最后一条消息序号；后续只加载更大的 sequence | 不表示消息被删除，原始消息仍保留在数据库 |
 | `recentMessageCount` | number | 经过 Token 预算选择后，本轮实际放进会话上下文的原始消息条数 | 是消息条数，不是对话轮数，也不是数据库中的全部消息数 |
-| `estimatedTokens` | number | `text` 中滚动摘要和最近消息的估算 Token 数 | 不包含系统提示词、RAG 证据、用户当前问题和模型输出的总 Token |
+| `estimatedTokens` | number | 加载阶段为 0，尚未统计完整回答输入 | 不包含系统提示词、RAG 证据、用户当前问题和模型输出的总 Token |
 | `budgetTokens` | number | 模型窗口扣除输出、系统提示词、RAG 和安全预留后的会话可用预算 | 不是模型完整上下文窗口大小 |
-| `compacted` | boolean | 本轮回答开始前是否因硬阈值成功生成了新摘要快照 | 不反映回答完成后的软阈值压缩 |
+| `compacted` | boolean | 加载阶段固定为 false | 最终输入超限后的压缩通过 SSE 独立反馈 |
 | `truncated` | boolean | 组装本轮上下文时是否因预算截断了摘要或消息 | 不表示数据库原文被修改，也不表示模型回答被截断 |
 | `queryRewritten` | boolean | 问题改写器返回 changed=true，且 `standaloneQuery` 与原问题确实不同 | 不表示 LLM Router 又生成了 `rewrittenQuery` |
 
@@ -115,7 +81,7 @@ conversationBudget =
   "snapshotVersion": 2,
   "coveredThroughSequence": 24,
   "recentMessageCount": 12,
-  "estimatedTokens": 4320,
+  "estimatedTokens": 0,
   "budgetTokens": 20480,
   "compacted": false,
   "truncated": false,
@@ -129,7 +95,7 @@ conversationBudget =
 
 ## 会话上下文压缩器 {#context-compression}
 
-`ConversationContextService.compactState()` 只有在模型可用、未摘要消息数超过保留轮数，并达到 Token 阈值时才调用模型。默认软阈值为会话预算的 `70%`，硬阈值为 `90%`，压缩后仍保留最近 `6` 轮原文。
+`ConversationContextService.compactForPrompt()` 仅在最终输入超限时尝试摘要，保留最近 6 轮原文；压缩后重新检查完整输入，不再使用比例阈值。
 
 当前系统提示词：
 
@@ -297,7 +263,7 @@ LLM Router 输入：
 
 这里长期记忆可能为最终回答补充“用户喜欢直接给出金额”等偏好，但不会影响 Router 的 `needsRetrieval` 判断。Router 可选生成的 `rewrittenQuery` 只用于查找知识库候选，例如“深圳 分公司 差旅 住宿 标准 上限”。
 
-还需要区分回答后的用户长期记忆抽取：它在消息事务提交后以非阻塞方式启动，与这里的回答前长期记忆召回不是同一个动作。回答前召回遵循上述串行顺序；回答后抽取与短时记忆持久化、软阈值摘要检查可能并行完成。
+还需要区分回答后的用户长期记忆抽取：它在消息事务提交后以非阻塞方式启动，与这里的回答前长期记忆召回不是同一个动作。回答前召回遵循上述串行顺序；回答后抽取与短时记忆持久化可能并行完成。
 
 ## 会话短时记忆 {#short-term-memory}
 
@@ -530,84 +496,15 @@ Direct 分支允许基于三类上下文自然回答，但不得编造企业内�
 
 回答完成后的顺序如下：
 
-```mermaid
-flowchart TD
-    A["助手完整回答生成完成"] --> B["开启数据库事务（PostgreSQL）"]
-    B --> C["保存用户消息、助手消息和问答记录"]
-    C --> D["更新会话标题、预览、计数和最后活动时间"]
-    D --> E{"事务是否成功？"}
-
-    E -- "否" --> F["回滚消息与问答记录"]
-    F --> G["本轮持久化失败，不执行后续更新"]
-
-    E -- "是" --> H["提交事务"]
-    H --> I["异步启动用户长期记忆抽取"]
-    I --> J["主链路不等待长期记忆结果"]
-    I -. "异步执行" .-> K{"是否存在用户 ID 和长期记忆信号？"}
-    K -- "否" --> L["跳过长期记忆写入"]
-    K -- "是" --> M["使用模型或规则抽取、去重和强化记忆"]
-    M --> N["写入用户长期记忆表（PostgreSQL）"]
-    M -. "失败" .-> O["记录警告，不影响本轮回答"]
-
-    J --> P["预判当前会话短时记忆信号"]
-    P --> Q["命中后 LLM 优先，失败/空结果规则兜底"]
-    Q --> R["合并操作并原子写入 Redis"]
-    P -. "失败" .-> S["记录警告，继续主链路"]
-    R --> T["检查回答后软压缩阈值"]
-    S --> T
-
-    T --> U{"上下文是否达到默认 70%？"}
-    U -- "否" --> V["无需生成新摘要快照"]
-    U -- "是" --> W["发送“正在压缩上下文”状态"]
-    W --> X["根据旧快照和可压缩消息生成新滚动摘要"]
-    X --> Y["保存新版会话上下文快照"]
-    X -. "失败" .-> Z["记录警告，下一轮继续尝试"]
-    Y --> AA["发送“上下文已就绪”状态"]
-    Z --> AA
-
-    L -. "完成时间不固定" .-> AB["本轮回答后处理结束"]
-    N -. "完成时间不固定" .-> AB
-    O -. "完成时间不固定" .-> AB
-    V --> AB
-    AA --> AB
-
-    %% @link A #/docs/ask-context-memory?section=after-answer "查看回答后处理入口"
-    %% @link B #/docs/ask-context-memory?section=after-answer "查看消息事务"
-    %% @link C #/docs/ask-context-memory?section=after-answer "查看消息与 QA 保存"
-    %% @link D #/docs/ask-context-memory?section=after-answer "查看会话元数据更新"
-    %% @link E #/docs/ask-context-memory?section=after-answer "查看事务成功与失败分支"
-    %% @link F #/docs/ask-context-memory?section=after-answer "查看事务回滚"
-    %% @link G #/docs/ask-context-memory?section=fallback "查看持久化失败边界"
-    %% @link H #/docs/ask-context-memory?section=after-answer "查看事务提交"
-    %% @link I #/docs/ask-context-memory?section=long-term-memory "查看长期记忆异步抽取时机"
-    %% @link J #/docs/ask-context-memory?section=long-term-memory "查看长期记忆为何不阻塞主链路"
-    %% @link K #/docs/ask-context-memory?section=long-term-memory "查看用户长期记忆抽取"
-    %% @link L #/docs/ask-context-memory?section=long-term-memory "查看长期记忆跳过条件"
-    %% @link M #/docs/ask-context-memory?section=long-term-memory "查看 LLM 与规则抽取、去重和强化"
-    %% @link N #/docs/ask-context-memory?section=long-term-memory "查看长期记忆持久化"
-    %% @link O #/docs/ask-context-memory?section=fallback "查看长期记忆失败降级"
-    %% @link P #/docs/ask-context-memory?section=short-term-memory "查看短时记忆抽取"
-    %% @link Q #/docs/ask-context-memory?section=short-term-memory "查看规则抽取与 LLM 增强"
-    %% @link R #/docs/ask-context-memory?section=short-term-memory "查看 Redis 原子更新"
-    %% @link S #/docs/ask-context-memory?section=fallback "查看短时记忆失败降级"
-    %% @link T #/docs/ask-context-memory?section=context-compression "查看回答后软阈值检查"
-    %% @link U #/docs/ask-context-memory?section=context-compression "查看软阈值判断"
-    %% @link V #/docs/ask-context-memory?section=context-compression "查看未达到阈值时的行为"
-    %% @link W #/docs/ask-context-memory?section=sse-observability "查看压缩中的 SSE 状态"
-    %% @link X #/docs/ask-context-memory?section=context-compression "查看滚动摘要压缩"
-    %% @link Y #/docs/ask-context-memory?section=context-compression "查看摘要快照保存"
-    %% @link Z #/docs/ask-context-memory?section=fallback "查看摘要失败降级"
-    %% @link AA #/docs/ask-context-memory?section=sse-observability "查看上下文就绪 SSE 状态"
-    %% @link AB #/docs/ask-context-memory?section=after-answer "查看回答后处理完成条件"
-```
+消息与 QA 事务提交后，启动长期记忆抽取并更新短时记忆。回答后不执行摘要压缩。
 
 1. 在同一数据库事务中保存用户消息、助手消息和 QA 记录。
 2. 更新会话标题、预览和最后活动时间。
 3. 异步启动长期记忆抽取，不等待结果。
 4. 从本轮问题和回答抽取短时记忆，并原子写入 Redis。
-5. 检查软阈值；达到 `70%` 时生成下一版滚动摘要。
+5. 回答后不检查上下文阈值、不调用摘要模型。
 
-长期记忆抽取与后续步骤可能并行执行，完成顺序不固定。消息与 QA 记录失败会回滚事务；短时记忆、上下文软压缩和长期记忆失败只记录告警，不回滚已经完成的回答。
+长期记忆抽取与后续步骤可能并行执行，完成顺序不固定。消息与 QA 记录失败会回滚事务；短时记忆和长期记忆失败只记录告警，不回滚已经完成的回答。
 
 ## SSE 状态与观测 {#sse-observability}
 
@@ -618,7 +515,7 @@ flowchart TD
 | `stage` | `context_compressing` | 正在压缩较早对话 |
 | `stage` | `context_ready` | 压缩完成或已降级并继续回答 |
 | `compression.phase` | `started`、`completed`、`failed` | 本次压缩结果 |
-| `compression.reason` | `hard_threshold`、`soft_threshold` | 回答前同步压缩或回答后压缩 |
+| `compression.reason` | `prompt_budget` | 完整回答输入超限时按需压缩 |
 
 这些状态带 `transient=true`，不会保存进会话历史。`data-retrieval.context` 只返回版本、Token、消息数、是否压缩和是否改写等非敏感统计。
 

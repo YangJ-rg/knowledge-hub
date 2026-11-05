@@ -1,3 +1,4 @@
+import { PromptBudgetExceededError } from '../prompts/token-budget';
 import {
   BadRequestException,
   Injectable,
@@ -274,6 +275,9 @@ export class IntentOrchestratorService implements OnModuleDestroy {
                   taskId: id,
                   status: 'failed',
                   text: '任务执行失败',
+                  ...(error instanceof PromptBudgetExceededError
+                    ? { failureReason: 'context_budget_exceeded' as const }
+                    : {}),
                   citations: [],
                   error: error instanceof Error ? error.message : String(error),
                 };

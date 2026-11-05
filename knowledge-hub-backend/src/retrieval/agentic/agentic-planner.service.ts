@@ -1,3 +1,7 @@
+import {
+  PromptTokenBudget,
+  registerPromptBudget,
+} from '../../prompts/token-budget';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ChatOpenAI } from '@langchain/openai';
@@ -33,6 +37,8 @@ export class AgenticPlannerService {
   private consecutiveFailures = 0;
   private circuitOpenUntil = 0;
 
+  private readonly promptBudget: PromptTokenBudget;
+
   constructor(
     configService: ConfigService,
     private readonly argumentBinder: McpArgumentBinderService,
@@ -45,6 +51,7 @@ export class AgenticPlannerService {
     }
 
     this.config = retrievalConfig.agentic;
+    this.promptBudget = PromptTokenBudget.fromConfig(configService);
     this.llm = this.createLlm();
   }
 
@@ -169,14 +176,18 @@ export class AgenticPlannerService {
       return null;
     }
 
-    return new ChatOpenAI({
-      apiKey: this.config.apiKey,
-      model: this.config.model,
-      temperature: this.config.temperature,
-      configuration: {
-        baseURL: this.config.baseUrl,
-      },
-    });
+    return registerPromptBudget(
+      new ChatOpenAI({
+        apiKey: this.config.apiKey,
+        model: this.config.model,
+        maxTokens: this.promptBudget.outputTokens,
+        temperature: this.config.temperature,
+        configuration: {
+          baseURL: this.config.baseUrl,
+        },
+      }),
+      this.promptBudget,
+    );
   }
 
   private canUseLlm() {

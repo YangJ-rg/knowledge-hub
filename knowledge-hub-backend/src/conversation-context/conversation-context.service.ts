@@ -3,7 +3,6 @@ import { ConfigService } from '@nestjs/config';
 import { InjectEntityManager } from '@nestjs/typeorm';
 import { ChatOpenAI } from '@langchain/openai';
 import { randomUUID } from 'node:crypto';
-import { getEncoding, type Tiktoken } from 'js-tiktoken';
 import { EntityManager, MoreThan } from 'typeorm';
 import {
   CONVERSATION_CONTEXT_CONFIG_NAMESPACE,
@@ -31,12 +30,17 @@ import {
   type ConversationSummaryStructuredOutput,
 } from '../prompts/conversation-context.prompt';
 import { invokeStructuredPrompt } from '../prompts/structured-output';
+import {
+  PromptTokenBudget,
+  registerPromptBudget,
+} from '../prompts/token-budget';
 
 export interface PreparedConversationContext {
   text: string;
   standaloneQuery: string;
   stats: {
     enabled: boolean;
+    budgetChecked?: boolean;
     snapshotVersion: number;
     coveredThroughSequence: number;
     recentMessageCount: number;
@@ -48,8 +52,7 @@ export interface PreparedConversationContext {
   };
 }
 
-export type ConversationContextCompressionReason =
-  'hard_threshold' | 'soft_threshold';
+export type ConversationContextCompressionReason = 'prompt_budget';
 
 export interface ConversationContextCompressionStatus {
   phase: 'started' | 'completed' | 'failed';
@@ -59,6 +62,7 @@ export interface ConversationContextCompressionStatus {
 export interface ConversationContextLifecycleOptions {
   onCompressionStatus?: (status: ConversationContextCompressionStatus) => void;
   additionalQueryContext?: string;
+  signal?: AbortSignal;
 }
 
 interface ContextState {
@@ -72,7 +76,7 @@ export class ConversationContextService {
   private readonly logger = new Logger(ConversationContextService.name);
   private readonly config: ConversationContextConfig;
   private readonly llm: ChatOpenAI | null;
-  private readonly encoding: Tiktoken = getEncoding('cl100k_base');
+  private readonly budget: PromptTokenBudget;
 
   constructor(
     @InjectEntityManager()
@@ -89,6 +93,7 @@ export class ConversationContextService {
     if (!contextConfig) throw new Error('会话上下文配置未加载');
 
     this.config = this.normalizeConfig(contextConfig);
+    this.budget = new PromptTokenBudget(this.config);
     this.llm = this.createLlm(retrievalConfig?.answer);
   }
 
@@ -102,38 +107,12 @@ export class ConversationContextService {
       return this.emptyPreparedContext(normalizedQuery);
     }
 
-    let state = await this.langfuse.span(
+    const state = await this.langfuse.span(
       'conversation.context.load',
       { input: { sessionId, query: normalizedQuery } },
       () => this.loadState(sessionId),
       'retriever',
     );
-    let compacted = false;
-    if (this.shouldCompact(state, this.config.hardThresholdRatio)) {
-      this.notifyCompression(lifecycle, {
-        phase: 'started',
-        reason: 'hard_threshold',
-      });
-      compacted = await this.langfuse.span(
-        'conversation.context.compact',
-        {
-          input: {
-            sessionId,
-            reason: 'hard_threshold',
-            estimatedTokens: state.estimatedTokens,
-            budgetTokens: this.conversationBudget,
-          },
-        },
-        () => this.compactState(sessionId, state),
-        'chain',
-      );
-      this.notifyCompression(lifecycle, {
-        phase: compacted ? 'completed' : 'failed',
-        reason: 'hard_threshold',
-      });
-      if (compacted) state = await this.loadState(sessionId);
-    }
-
     const assembled = this.assembleContext(state, normalizedQuery);
     const rewriteContext = [
       assembled.text,
@@ -162,65 +141,53 @@ export class ConversationContextService {
       standaloneQuery: rewritten.query,
       stats: {
         enabled: true,
+        budgetChecked: false,
         snapshotVersion: state.snapshot?.version ?? 0,
         coveredThroughSequence: state.snapshot?.coveredThroughSequence ?? 0,
         recentMessageCount: assembled.messageCount,
         estimatedTokens: assembled.estimatedTokens,
         budgetTokens: this.conversationBudget,
-        compacted,
+        compacted: false,
         truncated: assembled.truncated,
         queryRewritten: rewritten.changed,
       },
     };
   }
 
-  async compactIfNeeded(
+  /** Called only after the actual final prompt exceeds its input allowance. */
+  async compactForPrompt(
     sessionId: string,
+    maxHistoryTokens: number,
     lifecycle: ConversationContextLifecycleOptions = {},
-  ): Promise<boolean> {
-    if (!this.config.enabled) return false;
-
-    let compressionStarted = false;
-    try {
-      const state = await this.loadState(sessionId);
-      if (!this.shouldCompact(state, this.config.softThresholdRatio)) {
-        return false;
-      }
-
+  ): Promise<string> {
+    if (!this.config.enabled) return '';
+    let state = await this.loadState(sessionId);
+    if (this.llm && state.messages.length > this.recentMessageLimit) {
       this.notifyCompression(lifecycle, {
         phase: 'started',
-        reason: 'soft_threshold',
+        reason: 'prompt_budget',
       });
-      compressionStarted = true;
       const compacted = await this.langfuse.span(
         'conversation.context.compact',
         {
-          input: {
-            sessionId,
-            reason: 'soft_threshold',
-            estimatedTokens: state.estimatedTokens,
-            budgetTokens: this.conversationBudget,
-          },
+          input: { sessionId, reason: 'prompt_budget', maxHistoryTokens },
         },
-        () => this.compactState(sessionId, state),
+        () =>
+          this.compactState(
+            sessionId,
+            state,
+            maxHistoryTokens,
+            lifecycle.signal,
+          ),
         'chain',
       );
       this.notifyCompression(lifecycle, {
         phase: compacted ? 'completed' : 'failed',
-        reason: 'soft_threshold',
+        reason: 'prompt_budget',
       });
-      return compacted;
-    } catch (error) {
-      if (compressionStarted) {
-        this.notifyCompression(lifecycle, {
-          phase: 'failed',
-          reason: 'soft_threshold',
-        });
-      }
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger.warn(`会话上下文回答后压缩失败，已跳过：${message}`);
-      return false;
+      if (compacted) state = await this.loadState(sessionId);
     }
+    return this.assembleContext(state, '', maxHistoryTokens).text;
   }
 
   private async loadState(sessionId: string): Promise<ContextState> {
@@ -236,13 +203,7 @@ export class ConversationContextService {
       },
       order: { sequenceNo: 'ASC' },
     });
-    const estimatedTokens = this.countTokens(
-      [this.formatSnapshot(snapshot), this.formatMessages(messages)]
-        .filter(Boolean)
-        .join('\n\n'),
-    );
-
-    return { snapshot, messages, estimatedTokens };
+    return { snapshot, messages, estimatedTokens: 0 };
   }
 
   private notifyCompression(
@@ -257,35 +218,62 @@ export class ConversationContextService {
     }
   }
 
-  private shouldCompact(state: ContextState, ratio: number) {
-    return (
-      Boolean(this.llm) &&
-      state.messages.length > this.recentMessageLimit &&
-      state.estimatedTokens >= Math.floor(this.conversationBudget * ratio)
-    );
-  }
-
-  private async compactState(sessionId: string, state: ContextState) {
+  private async compactState(
+    sessionId: string,
+    state: ContextState,
+    targetTokens: number,
+    signal?: AbortSignal,
+  ) {
     if (!this.llm) return false;
     const compactable = state.messages.slice(0, -this.recentMessageLimit);
     const lastMessage = compactable.at(-1);
     if (!lastMessage) return false;
 
     try {
-      const previousContext =
+      let previousContext =
         this.formatSnapshot(state.snapshot) || '（无已有摘要）';
       const messages = this.formatMessages(compactable);
-      const parsed =
-        await invokeStructuredPrompt<ConversationSummaryStructuredOutput>(
-          this.llm,
-          CONVERSATION_SUMMARY_PROMPT,
-          CONVERSATION_SUMMARY_SCHEMA,
-          'conversation_context_summary',
-          { previousContext, messages },
+      let pending = messages;
+      let normalized:
+        ReturnType<ConversationContextService['normalizeSummary']> | undefined;
+      // Long old histories are summarized in bounded chunks; never submit an oversized summarizer request.
+      for (let batch = 0; pending && batch < 32; batch++) {
+        previousContext = this.budget.truncate(
+          previousContext,
+          Math.floor(this.budget.inputLimit / 4),
         );
-      const normalized = this.normalizeSummary(parsed);
+        const overhead = this.budget.countMessages(
+          await CONVERSATION_SUMMARY_PROMPT.formatMessages({
+            previousContext,
+            messages: '',
+          }),
+          CONVERSATION_SUMMARY_SCHEMA,
+        );
+        const chunk = this.budget.truncate(
+          pending,
+          this.budget.inputLimit - overhead - 128,
+        );
+        if (!chunk) return false;
+        const parsed =
+          await invokeStructuredPrompt<ConversationSummaryStructuredOutput>(
+            this.llm,
+            CONVERSATION_SUMMARY_PROMPT,
+            CONVERSATION_SUMMARY_SCHEMA,
+            'conversation_context_summary',
+            { previousContext, messages: chunk },
+            { signal },
+          );
+        normalized = this.normalizeSummary(parsed, targetTokens);
+        previousContext = this.formatSummary(
+          normalized.summaryText,
+          normalized.structuredContext,
+        );
+        pending = pending.slice(chunk.length);
+      }
+      if (pending || !normalized) return false;
       if (!normalized.summaryText) return false;
 
+      signal?.throwIfAborted();
       const snapshot = this.em.create(ChatContextSnapshotEntity, {
         id: randomUUID(),
         sessionId,
@@ -318,12 +306,30 @@ export class ConversationContextService {
     }
   }
 
-  private assembleContext(state: ContextState, query: string) {
-    const queryTokens = this.countTokens(query);
-    const availableTokens = Math.max(
-      this.conversationBudget - queryTokens - 128,
-      512,
-    );
+  private assembleContext(
+    state: ContextState,
+    _query: string,
+    maxTokens?: number,
+  ) {
+    if (maxTokens === undefined) {
+      const text = [
+        state.snapshot
+          ? `会话滚动摘要：\n${this.formatSnapshot(state.snapshot)}`
+          : '',
+        state.messages.length
+          ? `最近对话原文：\n${this.formatMessages(state.messages)}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+      return {
+        text,
+        messageCount: state.messages.length,
+        estimatedTokens: 0,
+        truncated: false,
+      };
+    }
+    const availableTokens = Math.max(0, maxTokens - 32);
     let summary = this.formatSnapshot(state.snapshot);
     let truncated = false;
     if (this.countTokens(summary) > Math.floor(availableTokens * 0.6)) {
@@ -363,7 +369,7 @@ export class ConversationContextService {
       .join('\n\n');
 
     return {
-      text,
+      text: this.budget.truncate(text, maxTokens ?? availableTokens),
       messageCount: selected.length,
       estimatedTokens: this.countTokens(text),
       truncated,
@@ -376,13 +382,25 @@ export class ConversationContextService {
     }
 
     try {
+      const overhead = this.budget.countMessages(
+        await CONVERSATION_QUERY_REWRITE_PROMPT.formatMessages({
+          conversationContext: '',
+          query,
+        }),
+        CONVERSATION_QUERY_REWRITE_SCHEMA,
+      );
+      const boundedContext = this.budget.truncate(
+        conversationContext,
+        this.budget.inputLimit - overhead - 128,
+        true,
+      );
       const parsed =
         await invokeStructuredPrompt<ConversationQueryRewriteStructuredOutput>(
           this.llm,
           CONVERSATION_QUERY_REWRITE_PROMPT,
           CONVERSATION_QUERY_REWRITE_SCHEMA,
           'conversation_query_rewrite',
-          { conversationContext, query },
+          { conversationContext: boundedContext, query },
         );
       const standaloneQuery = this.limitText(parsed.standaloneQuery, 2000);
       if (!standaloneQuery) return { query, changed: false };
@@ -397,9 +415,12 @@ export class ConversationContextService {
     }
   }
 
-  private normalizeSummary(parsed: ConversationSummaryStructuredOutput) {
+  private normalizeSummary(
+    parsed: ConversationSummaryStructuredOutput,
+    targetTokens: number,
+  ) {
     const maxSummaryTokens = Math.max(
-      Math.floor(this.conversationBudget * this.config.targetRatio * 0.5),
+      Math.floor(Math.min(targetTokens, this.budget.outputTokens) * 0.4),
       256,
     );
     const summaryText = this.truncateToTokens(
@@ -463,22 +484,11 @@ export class ConversationContextService {
   }
 
   private countTokens(value: string) {
-    return value ? this.encoding.encode(value).length : 0;
+    return this.budget.count(value);
   }
 
   private truncateToTokens(value: string, maxTokens: number) {
-    if (!value || this.countTokens(value) <= maxTokens) return value;
-    let low = 0;
-    let high = value.length;
-    while (low < high) {
-      const middle = Math.ceil((low + high) / 2);
-      if (this.countTokens(value.slice(0, middle)) <= maxTokens) {
-        low = middle;
-      } else {
-        high = middle - 1;
-      }
-    }
-    return `${value.slice(0, low).trimEnd()}...`;
+    return this.budget.truncate(value, maxTokens);
   }
 
   private limitText(value: unknown, maxLength: number) {
@@ -487,49 +497,29 @@ export class ConversationContextService {
 
   private createLlm(config?: RetrievalConfig['answer']) {
     if (!config?.enabled || !config.apiKey) return null;
-    return new ChatOpenAI({
-      apiKey: config.apiKey,
-      model: config.model,
-      temperature: 0,
-      configuration: { baseURL: config.baseUrl },
-    });
+    return registerPromptBudget(
+      new ChatOpenAI({
+        apiKey: config.apiKey,
+        model: config.model,
+        temperature: 0,
+        maxTokens: this.budget.outputTokens,
+        configuration: { baseURL: config.baseUrl },
+      }),
+      this.budget,
+    );
   }
 
   private normalizeConfig(
     config: ConversationContextConfig,
   ): ConversationContextConfig {
-    const targetRatio = Math.min(Math.max(config.targetRatio, 0.1), 0.6);
-    const softThresholdRatio = Math.min(
-      Math.max(config.softThresholdRatio, targetRatio + 0.05),
-      0.85,
-    );
-    const hardThresholdRatio = Math.min(
-      Math.max(config.hardThresholdRatio, softThresholdRatio + 0.05),
-      0.98,
-    );
     return {
       ...config,
-      modelWindowTokens: Math.max(config.modelWindowTokens, 4096),
-      outputReserveTokens: Math.max(config.outputReserveTokens, 0),
-      systemReserveTokens: Math.max(config.systemReserveTokens, 0),
-      ragReserveTokens: Math.max(config.ragReserveTokens, 0),
-      safetyMarginTokens: Math.max(config.safetyMarginTokens, 0),
       recentTurns: Math.min(Math.max(config.recentTurns, 1), 20),
-      targetRatio,
-      softThresholdRatio,
-      hardThresholdRatio,
     };
   }
 
   private get conversationBudget() {
-    return Math.max(
-      this.config.modelWindowTokens -
-        this.config.outputReserveTokens -
-        this.config.systemReserveTokens -
-        this.config.ragReserveTokens -
-        this.config.safetyMarginTokens,
-      1024,
-    );
+    return this.budget.inputLimit;
   }
 
   private get recentMessageLimit() {

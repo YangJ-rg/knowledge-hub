@@ -536,7 +536,7 @@ await this.em.transaction(async (manager) => {
 
 ### 记忆更新 {#memory-update}
 
-**处理说明：** 按回答结果更新 Redis 短时记忆，达到软阈值时生成滚动摘要，同时异步抽取长期记忆。两类记忆均遵循“信号预判 → LLM 结构化抽取 → 规则兜底 → 安全校验 → 持久化”的流程，但分别使用 Redis 会话存储和 PostgreSQL 用户存储；记忆服务失败通常 fail-open，不回滚已经保存的回答。详见[短时记忆与长期记忆的统一提取流程](./ask-context-memory.md#memory-extraction-flow)。
+**处理说明：** 按回答结果更新 Redis 短时记忆，同时异步抽取长期记忆；滚动摘要仅在最终回答输入超限时按需生成。两类记忆均遵循“信号预判 → LLM 结构化抽取 → 规则兜底 → 安全校验 → 持久化”的流程，但分别使用 Redis 会话存储和 PostgreSQL 用户存储；记忆服务失败通常 fail-open，不回滚已经保存的回答。详见[短时记忆与长期记忆的统一提取流程](./ask-context-memory.md#memory-extraction-flow)。
 
 **示例：** 用户连续追问“这个按钮”“那失败时呢”，短时记忆保留本轮业务实体；历史过长时，滚动摘要保留关键结论和实体关系。
 
@@ -548,7 +548,7 @@ await this.shortTermMemory.extractAndSaveFromQa({
   question,
   answer,
 });
-await this.conversationContext.compactIfNeeded(sessionId);
+// 回答保存后不再触发上下文压缩。
 ```
 
 ### 观测数据写入 {#observability-write}

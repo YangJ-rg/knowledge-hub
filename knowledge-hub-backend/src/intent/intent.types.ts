@@ -112,6 +112,7 @@ export interface IntentResult {
   citations: AnswerCitation[];
   requestId?: string;
   error?: string;
+  failureReason?: 'context_budget_exceeded';
   response?: AskDocumentResponse;
   code?: AskDocumentResponse['code'];
   durationMs?: number;

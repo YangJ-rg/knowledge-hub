@@ -574,10 +574,6 @@ export class ChatService {
       this.logger.warn(`短时记忆保存失败，已跳过：${message}`);
     }
 
-    await this.conversationContext.compactIfNeeded(args.sessionId, {
-      onCompressionStatus: args.onContextCompressionStatus,
-    });
-
     return { qaRecordId };
   }
 
@@ -642,7 +638,6 @@ export class ChatService {
         updatedAt: new Date(),
       });
     });
-    await this.conversationContext.compactIfNeeded(sessionId);
   }
 
   async ensureMcpContinuation(args: {

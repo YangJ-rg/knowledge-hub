@@ -96,11 +96,10 @@ export const enumerationGroups = [
     'compression-reason',
     '上下文压缩触发原因',
     'compression.reason',
-    '说明本次压缩由回答前硬阈值还是回答后软阈值触发。',
+    '说明本次压缩由完整模型输入预算超限触发。',
     'knowledge-hub-backend/src/conversation-context/conversation-context.service.ts',
     [
-      value('hard_threshold', '达到硬阈值', '回答开始前上下文已经接近模型窗口上限。', '同步压缩后再继续检索和回答，优先保证请求不会超过 Token 预算。'),
-      value('soft_threshold', '达到软阈值', '本轮回答保存后，会话上下文超过提前整理阈值。', '在回答结束阶段生成下一版摘要，为后续轮次预留空间。'),
+      value('prompt_budget', '实际输入超限', '检索和工具执行后，完整模型输入超过预算。', '压缩历史并重新检查预算后再回答。'),
     ],
   ),
   group(

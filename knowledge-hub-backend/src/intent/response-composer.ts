@@ -23,7 +23,7 @@ export function composeIntentResponse(
     if (!result) continue;
     if (result.status !== 'succeeded') {
       sections.push(
-        `${task.instruction}：${result.status === 'waiting_input' ? '请补充并确认工具参数后继续。' : result.status === 'insufficient_evidence' ? '证据不足，无法可靠完成。' : result.status === 'skipped' ? '前置任务未成功，已跳过。' : '执行失败，请重试。'}`,
+        `${task.instruction}：${result.failureReason === 'context_budget_exceeded' ? '必要内容超过模型上下文预算，请缩短问题或拆分任务后重试。' : result.status === 'waiting_input' ? '请补充并确认工具参数后继续。' : result.status === 'insufficient_evidence' ? '证据不足，无法可靠完成。' : result.status === 'skipped' ? '前置任务未成功，已跳过。' : '执行失败，请重试。'}`,
       );
       continue;
     }

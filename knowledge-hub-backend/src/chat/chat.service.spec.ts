@@ -198,7 +198,7 @@ describe('ChatService evaluation feedback', () => {
     ).rejects.toThrow('Chat session session-1 not found');
   });
 
-  it('assigns stable message sequences and schedules context compaction', async () => {
+  it('assigns stable message sequences without post-answer compaction', async () => {
     const session = {
       id: 'session-1',
       userId: 'user-a',
@@ -220,23 +220,7 @@ describe('ChatService evaluation feedback', () => {
     };
     const onContextCompressionStatus = jest.fn();
     const context = {
-      compactIfNeeded: jest.fn(
-        async (
-          _sessionId: string,
-          lifecycle?: {
-            onCompressionStatus?: (status: {
-              phase: string;
-              reason: string;
-            }) => void;
-          },
-        ) => {
-          lifecycle?.onCompressionStatus?.({
-            phase: 'started',
-            reason: 'soft_threshold',
-          });
-          return true;
-        },
-      ),
+      compactIfNeeded: jest.fn().mockResolvedValue(true),
     };
     const shortTermMemory = {
       extractAndSaveFromQa: jest.fn().mockResolvedValue([]),
@@ -283,13 +267,8 @@ describe('ChatService evaluation feedback', () => {
       .filter((value) => value.role === 'user' || value.role === 'assistant');
     expect(messageCreates.map((value) => value.sequenceNo)).toEqual([7, 8]);
     expect(messageCreates[0].turnId).toBe(messageCreates[1].turnId);
-    expect(context.compactIfNeeded).toHaveBeenCalledWith('session-1', {
-      onCompressionStatus: onContextCompressionStatus,
-    });
-    expect(onContextCompressionStatus).toHaveBeenCalledWith({
-      phase: 'started',
-      reason: 'soft_threshold',
-    });
+    expect(context.compactIfNeeded).not.toHaveBeenCalled();
+    expect(onContextCompressionStatus).not.toHaveBeenCalled();
     expect(shortTermMemory.extractAndSaveFromQa).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionId: 'session-1',

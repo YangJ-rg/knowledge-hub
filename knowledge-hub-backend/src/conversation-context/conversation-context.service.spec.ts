@@ -45,12 +45,7 @@ describe('ConversationContextService', () => {
             enabled: options.enabled ?? true,
             modelWindowTokens: 4096,
             outputReserveTokens: 2500,
-            systemReserveTokens: 500,
-            ragReserveTokens: 0,
             safetyMarginTokens: 0,
-            softThresholdRatio: 0.2,
-            hardThresholdRatio: 0.3,
-            targetRatio: 0.1,
             recentTurns: 1,
           };
         }
@@ -141,7 +136,7 @@ describe('ConversationContextService', () => {
     );
   });
 
-  it('compacts the old prefix and rewrites a history-dependent query', async () => {
+  it('defers compaction until the final prompt asks for it, then saves only the old prefix', async () => {
     const longText = '需要保留的项目约束和数字。'.repeat(120);
     const messages = [1, 2, 3, 4].map((sequenceNo) => ({
       id: `m${sequenceNo}`,
@@ -181,6 +176,11 @@ describe('ConversationContextService', () => {
       onCompressionStatus,
     });
 
+    expect(em.save).not.toHaveBeenCalled();
+    expect(result.stats.compacted).toBe(false);
+    const finalContext = await service.compactForPrompt('session-1', 600, {
+      onCompressionStatus,
+    });
     expect(em.save).toHaveBeenCalledTimes(1);
     expect(getSnapshot()).toEqual(
       expect.objectContaining({
@@ -190,12 +190,10 @@ describe('ConversationContextService', () => {
       }),
     );
     expect(result.standaloneQuery).toBe('深圳分公司的差旅住宿上限是多少？');
-    expect(result.stats.compacted).toBe(true);
-    expect(result.stats.snapshotVersion).toBe(1);
-    expect(result.text).toContain('会话滚动摘要');
+    expect(finalContext).toContain('会话滚动摘要');
     expect(onCompressionStatus.mock.calls.map(([status]) => status)).toEqual([
-      { phase: 'started', reason: 'hard_threshold' },
-      { phase: 'completed', reason: 'hard_threshold' },
+      { phase: 'started', reason: 'prompt_budget' },
+      { phase: 'completed', reason: 'prompt_budget' },
     ]);
   });
 });

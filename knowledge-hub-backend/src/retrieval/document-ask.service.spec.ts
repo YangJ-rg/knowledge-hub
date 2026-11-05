@@ -411,14 +411,6 @@ describe('DocumentAskService', () => {
     );
     conversationContext.prepareForTurn.mockImplementationOnce(
       (_sessionId, _query, lifecycle) => {
-        lifecycle?.onCompressionStatus?.({
-          phase: 'started',
-          reason: 'hard_threshold',
-        });
-        lifecycle?.onCompressionStatus?.({
-          phase: 'completed',
-          reason: 'hard_threshold',
-        });
         return Promise.resolve({
           text: '最近对话原文：\n用户：广州的标准是什么？',
           standaloneQuery: '深圳分公司的考勤迟到规则是什么？',
@@ -429,13 +421,43 @@ describe('DocumentAskService', () => {
             recentMessageCount: 2,
             estimatedTokens: 120,
             budgetTokens: 20480,
-            compacted: true,
+            compacted: false,
             truncated: false,
             queryRewritten: true,
           },
         });
       },
     );
+    const compactForPrompt = jest.fn(async (_session, _target, lifecycle) => {
+      lifecycle.onCompressionStatus({
+        phase: 'started',
+        reason: 'prompt_budget',
+      });
+      lifecycle.onCompressionStatus({
+        phase: 'completed',
+        reason: 'prompt_budget',
+      });
+      return '摘要';
+    });
+    Object.assign(conversationContext, { compactForPrompt });
+    answerGeneration.generateStream.mockImplementationOnce(async function* (
+      _query: unknown,
+      _context: unknown,
+      options: { compactConversation: (target: number) => Promise<string> },
+    ) {
+      await options.compactConversation(600);
+      yield { type: 'delta' as const, text: '迟到超过 30 分钟' };
+      yield { type: 'delta' as const, text: '需要提交补卡说明。[1]' };
+      yield {
+        type: 'final' as const,
+        text: '迟到超过 30 分钟需要提交补卡说明。[1]',
+        telemetry: {
+          model: 'qwen-plus',
+          fallback: false,
+          usageDetails: { input: 20, output: 12, total: 32 },
+        },
+      };
+    } as never);
     const createUIMessageStream = jest.fn(({ execute }) => {
       const chunks: unknown[] = [];
       const done = Promise.resolve(
@@ -468,17 +490,7 @@ describe('DocumentAskService', () => {
       {} as never,
       {
         sessionId: 'session-1',
-        onFinish: jest.fn(async (_response, lifecycle) => {
-          lifecycle.onContextCompressionStatus({
-            phase: 'started',
-            reason: 'soft_threshold',
-          });
-          lifecycle.onContextCompressionStatus({
-            phase: 'completed',
-            reason: 'soft_threshold',
-          });
-          return { qaRecordId: 'qa-1' };
-        }),
+        onFinish: jest.fn(async () => ({ qaRecordId: 'qa-1' })),
       },
     );
 
@@ -486,22 +498,10 @@ describe('DocumentAskService', () => {
       chunks: Array<{ type: string; delta?: string; data?: unknown }>;
     };
 
-    expect(stream.chunks.map((chunk) => chunk.type)).toEqual([
-      'start',
-      'data-status',
-      'data-status',
-      'data-status',
-      'data-retrieval',
-      'data-citations',
-      'text-start',
-      'text-delta',
-      'text-delta',
-      'text-end',
-      'data-status',
-      'data-status',
-      'data-done',
-      'finish',
-    ]);
+    expect(
+      stream.chunks.filter((chunk) => chunk.type === 'data-status'),
+    ).toHaveLength(3);
+    expect(compactForPrompt).toHaveBeenCalledTimes(1);
     expect(queryIntent.judge).toHaveBeenCalledWith(
       '深圳分公司的考勤迟到规则是什么？',
     );
@@ -532,7 +532,7 @@ describe('DocumentAskService', () => {
     expect(retrievalChunk?.data).toEqual(
       expect.objectContaining({
         context: expect.objectContaining({
-          compacted: true,
+          compacted: false,
           queryRewritten: true,
         }),
       }),
@@ -714,7 +714,9 @@ describe('DocumentAskService', () => {
       return {
         chunks,
         done: Promise.resolve(
-          execute({ writer: { write: (chunk: unknown) => chunks.push(chunk) } }),
+          execute({
+            writer: { write: (chunk: unknown) => chunks.push(chunk) },
+          }),
         ),
       };
     });
@@ -727,9 +729,10 @@ describe('DocumentAskService', () => {
     } as never);
     let resolvePersistence: (() => void) | undefined;
     const onFinish = jest.fn(
-      () => new Promise<void>((resolve) => {
-        resolvePersistence = resolve;
-      }),
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePersistence = resolve;
+        }),
     );
 
     await service.pipeAskUiMessageStream(
@@ -752,10 +755,13 @@ describe('DocumentAskService', () => {
     expect(stream.chunks.map((chunk) => chunk.type)).toContain(
       'data-mcp-input-request',
     );
-    expect(stream.chunks.find((chunk) => chunk.type === 'text-delta')?.delta)
-      .toContain('getVipBenefits');
-    expect(stream.chunks.find((chunk) => chunk.type === 'data-mcp-input-request')?.data)
-      .toEqual(expect.objectContaining({ requestId: 'request-1' }));
+    expect(
+      stream.chunks.find((chunk) => chunk.type === 'text-delta')?.delta,
+    ).toContain('getVipBenefits');
+    expect(
+      stream.chunks.find((chunk) => chunk.type === 'data-mcp-input-request')
+        ?.data,
+    ).toEqual(expect.objectContaining({ requestId: 'request-1' }));
     expect(answerGeneration.generateStream).not.toHaveBeenCalled();
     expect(onFinish).toHaveBeenCalledWith(
       expect.objectContaining({

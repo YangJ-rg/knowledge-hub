@@ -1,7 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ChatOpenAI } from '@langchain/openai';
-import { HumanMessage, SystemMessage } from '@langchain/core/messages';
+import {
+  HumanMessage,
+  SystemMessage,
+  type BaseMessage,
+} from '@langchain/core/messages';
 import {
   RETRIEVAL_CONFIG_NAMESPACE,
   type RetrievalConfig,
@@ -13,6 +17,12 @@ import {
 import type { AnswerContext } from './types/answer.types';
 import { ModelConfigService } from '../rbac/model-config.service';
 import { AgentSecurityService } from '../security/agent-security.service';
+import { ChatPromptTemplate } from '@langchain/core/prompts';
+import {
+  PromptTokenBudget,
+  PromptBudgetExceededError,
+} from '../prompts/token-budget';
+import { formatAnswerCitation } from './answer-context-builder.service';
 
 export interface AnswerStreamChunk {
   type: 'delta' | 'final';
@@ -24,6 +34,7 @@ export interface AnswerGenerationOptions {
   memoryContext?: string;
   shortTermMemoryContext?: string;
   conversationContext?: string;
+  compactConversation?: (targetTokens: number) => Promise<string>;
   /** 经过 owner/ACL 验证的 Skill 指令，仅作为回答风格和任务边界。 */
   skillInstructions?: string;
   abortSignal?: AbortSignal;
@@ -34,7 +45,8 @@ export type GenerationFallbackReason =
   | 'llm_disabled'
   | 'provider_error'
   | 'empty_response'
-  | 'deterministic';
+  | 'deterministic'
+  | 'context_budget_exceeded';
 
 export interface GenerationTelemetry {
   model: string | null;
@@ -66,6 +78,7 @@ export class AnswerGenerationService {
   private readonly logger = new Logger(AnswerGenerationService.name);
   private readonly config: RetrievalConfig['answer'];
   private llm: ChatOpenAI | null;
+  private readonly budget: PromptTokenBudget;
 
   constructor(
     configService: ConfigService,
@@ -79,6 +92,7 @@ export class AnswerGenerationService {
       throw new Error('Retrieval 配置未加载');
     }
 
+    this.budget = PromptTokenBudget.fromConfig(configService);
     this.config = retrievalConfig.answer;
     this.llm = this.createLlm();
   }
@@ -113,6 +127,11 @@ export class AnswerGenerationService {
     options: AnswerGenerationOptions = {},
   ): Promise<GeneratedAnswer> {
     await this.refreshRuntimeConfig();
+    context = {
+      ...context,
+      citations: [...context.citations],
+      mcpToolResults: [...(context.mcpToolResults ?? [])],
+    };
     if (context.insufficient || !this.hasEvidence(context)) {
       return this.fallbackResult(
         `当前知识库证据不足，无法可靠回答该问题。${context.insufficientReason ?? ''}`.trim(),
@@ -140,6 +159,8 @@ export class AnswerGenerationService {
         telemetry: this.langChainTelemetry(response, !answer),
       };
     } catch (error) {
+      if (error instanceof PromptBudgetExceededError)
+        return this.fallbackResult(error.message, 'context_budget_exceeded');
       const message = error instanceof Error ? error.message : String(error);
       if (options.abortSignal?.aborted) throw error;
       this.logger.warn(`LLM 回答生成失败，已降级为证据摘要：${message}`);
@@ -183,6 +204,8 @@ export class AnswerGenerationService {
         telemetry: this.langChainTelemetry(response, !answer),
       };
     } catch (error) {
+      if (error instanceof PromptBudgetExceededError)
+        return this.fallbackResult(error.message, 'context_budget_exceeded');
       const message = error instanceof Error ? error.message : String(error);
       if (options.abortSignal?.aborted) throw error;
       this.logger.warn(`通用回答生成失败，已降级为本地回复：${message}`);
@@ -199,6 +222,7 @@ export class AnswerGenerationService {
     query: string,
     options: CodeGenerationOptions,
   ): Promise<GeneratedAnswer> {
+    await this.refreshRuntimeConfig();
     if (!options.evidenceText.trim()) {
       return this.fallbackResult(
         '当前代码索引没有找到可验证的实现证据。',
@@ -212,20 +236,26 @@ export class AnswerGenerationService {
       return this.fallbackResult(options.fallbackText, 'llm_disabled');
 
     try {
-      const response = await this.llm.invoke([
+      const messages = [
         new SystemMessage(
           '你是企业代码业务分析助手。只能依据给出的源码证据得出结论，不能虚构类、字段、条件或调用。只输出一段不超过两句的中文结论，不要分点、不要解释调用链、不要展示源码细节、不要使用 [C编号]。若证据无法证明结论，只输出“当前已同步代码中没有足以回答该问题的可验证证据。”',
         ),
         new HumanMessage(
           `用户问题：${query}\n\n源码证据：\n${options.evidenceText}`,
         ),
-      ]);
+      ];
+      this.budget.assertMessages(messages);
+      const response = await this.llm.invoke(messages, {
+        signal: options.abortSignal,
+      });
       const answer = this.normalizeAnswer(response);
       return {
         text: answer || options.fallbackText,
         telemetry: this.langChainTelemetry(response, !answer),
       };
     } catch (error) {
+      if (error instanceof PromptBudgetExceededError)
+        return this.fallbackResult(error.message, 'context_budget_exceeded');
       const message = error instanceof Error ? error.message : String(error);
       this.logger.warn(`代码问答生成失败，已降级为证据摘要：${message}`);
       return this.fallbackResult(
@@ -241,6 +271,7 @@ export class AnswerGenerationService {
     query: string,
     options: CodeGenerationOptions,
   ): AsyncGenerator<AnswerStreamChunk> {
+    await this.refreshRuntimeConfig();
     if (!options.evidenceText.trim()) {
       const fallback = '当前代码索引没有找到可验证的实现证据。';
       yield { type: 'delta', text: fallback };
@@ -278,12 +309,19 @@ export class AnswerGenerationService {
         apiKey: this.config.apiKey,
         baseURL: this.config.baseUrl,
       });
+      const codeSystem =
+        '你是企业代码业务分析助手。只能依据给出的源码证据得出结论，不能虚构类、字段、条件或调用。只输出一段不超过两句的中文结论，不要分点、不要解释调用链、不要展示源码细节、不要使用 [C编号]。若证据无法证明结论，只输出“当前已同步代码中没有足以回答该问题的可验证证据。”';
+      const codeUser = `用户问题：${query}\n\n源码证据：\n${options.evidenceText}`;
+      this.budget.assertMessages([
+        new SystemMessage(codeSystem),
+        new HumanMessage(codeUser),
+      ]);
       const result = streamText({
         model: provider.chat(this.config.model),
-        system:
-          '你是企业代码业务分析助手。只能依据给出的源码证据得出结论，不能虚构类、字段、条件或调用。只输出一段不超过两句的中文结论，不要分点、不要解释调用链、不要展示源码细节、不要使用 [C编号]。若证据无法证明结论，只输出“当前已同步代码中没有足以回答该问题的可验证证据。”',
-        prompt: `用户问题：${query}\n\n源码证据：\n${options.evidenceText}`,
+        system: codeSystem,
+        prompt: codeUser,
         temperature: this.config.temperature,
+        maxOutputTokens: this.budget.outputTokens,
         abortSignal: options.abortSignal,
       });
       for await (const delta of result.textStream) {
@@ -312,6 +350,15 @@ export class AnswerGenerationService {
         },
       };
     } catch (error) {
+      if (error instanceof PromptBudgetExceededError) {
+        yield { type: 'delta', text: error.message };
+        yield {
+          type: 'final',
+          text: error.message,
+          telemetry: this.fallbackTelemetry('context_budget_exceeded'),
+        };
+        return;
+      }
       if (options.abortSignal?.aborted) throw error;
       const message = error instanceof Error ? error.message : String(error);
       this.logger.warn(`代码问答流式生成失败，已降级为证据摘要：${message}`);
@@ -337,6 +384,11 @@ export class AnswerGenerationService {
     options: AnswerGenerationOptions = {},
   ): AsyncGenerator<AnswerStreamChunk> {
     await this.refreshRuntimeConfig();
+    context = {
+      ...context,
+      citations: [...context.citations],
+      mcpToolResults: [...(context.mcpToolResults ?? [])],
+    };
     if (context.insufficient || !this.hasEvidence(context)) {
       const fallback =
         `当前知识库证据不足，无法可靠回答该问题。${context.insufficientReason ?? ''}`.trim();
@@ -377,6 +429,7 @@ export class AnswerGenerationService {
         system: promptParts.system,
         prompt: promptParts.user,
         temperature: this.config.temperature,
+        maxOutputTokens: this.budget.outputTokens,
         abortSignal: options.abortSignal,
       });
       for await (const delta of result.textStream) {
@@ -410,6 +463,15 @@ export class AnswerGenerationService {
         },
       };
     } catch (error) {
+      if (error instanceof PromptBudgetExceededError) {
+        yield { type: 'delta', text: error.message };
+        yield {
+          type: 'final',
+          text: error.message,
+          telemetry: this.fallbackTelemetry('context_budget_exceeded'),
+        };
+        return;
+      }
       if (options.abortSignal?.aborted) throw error;
       const message = error instanceof Error ? error.message : String(error);
       this.logger.warn(`LLM 流式回答生成失败，已降级为证据摘要：${message}`);
@@ -454,6 +516,7 @@ export class AnswerGenerationService {
         system: promptParts.system,
         prompt: promptParts.user,
         temperature: Math.max(this.config.temperature, 0.4),
+        maxOutputTokens: this.budget.outputTokens,
         abortSignal: options.abortSignal,
       });
 
@@ -484,6 +547,15 @@ export class AnswerGenerationService {
         },
       };
     } catch (error) {
+      if (error instanceof PromptBudgetExceededError) {
+        yield { type: 'delta', text: error.message };
+        yield {
+          type: 'final',
+          text: error.message,
+          telemetry: this.fallbackTelemetry('context_budget_exceeded'),
+        };
+        return;
+      }
       if (options.abortSignal?.aborted) throw error;
       const message = error instanceof Error ? error.message : String(error);
       this.logger.warn(`通用流式回答生成失败，已降级为本地回复：${message}`);
@@ -509,6 +581,7 @@ export class AnswerGenerationService {
       apiKey: this.config.apiKey,
       model: this.config.model,
       temperature: this.config.temperature,
+      maxTokens: this.budget.outputTokens,
       configuration: {
         baseURL: this.config.baseUrl,
       },
@@ -526,23 +599,109 @@ export class AnswerGenerationService {
     this.llm = this.createLlm();
   }
 
+  /** Single final checkpoint over the exact formatted messages, after evidence/tools are available. */
+  private async fitAnswerPrompt(
+    query: string,
+    options: AnswerGenerationOptions,
+    context?: AnswerContext,
+  ): Promise<BaseMessage[]> {
+    const current = { ...options };
+    const prompt: ChatPromptTemplate = context
+      ? RAG_ANSWER_PROMPT
+      : GENERAL_ANSWER_PROMPT;
+    let compacted = false;
+    let firstTokens: number | undefined;
+    for (let attempt = 0; attempt < 64; attempt++) {
+      options.abortSignal?.throwIfAborted();
+      const messages = await prompt.formatMessages(
+        context
+          ? this.buildRagPromptInput(query, context, current)
+          : this.buildGeneralPromptInput(query, current),
+      );
+      const tokens = this.budget.countMessages(messages);
+      firstTokens ??= tokens;
+      if (tokens <= this.budget.inputLimit) {
+        this.logger.debug(
+          `模型输入预算：input=${tokens}, output=${this.budget.outputTokens}, safety=${this.budget.safetyTokens}, window=${this.budget.windowTokens}, original=${firstTokens}`,
+        );
+        return messages;
+      }
+      const overflow = tokens - this.budget.inputLimit;
+      if (current.conversationContext) {
+        const target = Math.max(
+          0,
+          this.budget.count(current.conversationContext) - overflow - 128,
+        );
+        if (!compacted && current.compactConversation) {
+          compacted = true;
+          try {
+            current.conversationContext =
+              await current.compactConversation(target);
+          } catch {
+            current.conversationContext = this.budget.truncate(
+              current.conversationContext,
+              target,
+              true,
+            );
+          }
+        } else {
+          current.conversationContext = this.budget.truncate(
+            current.conversationContext,
+            target,
+            true,
+          );
+        }
+        continue;
+      }
+      // Optional memories are reduced before discarding any current evidence. Rebuild wrappers after every change.
+      const memoryKey = current.memoryContext
+        ? 'memoryContext'
+        : current.shortTermMemoryContext
+          ? 'shortTermMemoryContext'
+          : undefined;
+      if (memoryKey) {
+        current[memoryKey] = this.budget.truncate(
+          current[memoryKey]!,
+          Math.max(0, this.budget.count(current[memoryKey]!) - overflow - 128),
+          true,
+        );
+        continue;
+      }
+      if (
+        context &&
+        context.citations.length + (context.mcpToolResults?.length ?? 0) > 1
+      ) {
+        // Drop whole low-priority evidence entries, never cut a JSON tool result or change a business value.
+        if (
+          (context.mcpToolResults?.length ?? 0) > 1 ||
+          !context.citations.length
+        )
+          context.mcpToolResults?.pop();
+        else context.citations.pop();
+        context.contextText = context.citations
+          .map(formatAnswerCitation)
+          .join('\n\n');
+        continue;
+      }
+      // System rules, current question, Skill constraints and the last evidence item are mandatory.
+      throw new PromptBudgetExceededError();
+    }
+    throw new PromptBudgetExceededError();
+  }
+
   private async buildMessages(
     query: string,
     context: AnswerContext,
     options: AnswerGenerationOptions,
   ) {
-    return RAG_ANSWER_PROMPT.formatMessages(
-      this.buildRagPromptInput(query, context, options),
-    );
+    return this.fitAnswerPrompt(query, options, context);
   }
 
   private async buildGeneralMessages(
     query: string,
     options: AnswerGenerationOptions,
   ) {
-    return GENERAL_ANSWER_PROMPT.formatMessages(
-      this.buildGeneralPromptInput(query, options),
-    );
+    return this.fitAnswerPrompt(query, options);
   }
 
   private async buildRagPromptParts(

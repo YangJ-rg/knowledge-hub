@@ -45,3 +45,25 @@ describe('validateEnv Elasticsearch authentication', () => {
     ).toEqual(expect.objectContaining({ MEM0_ENABLED: 'true' }));
   });
 });
+
+describe('context input budget validation', () => {
+  it('rejects allowances that consume the entire model window', () => {
+    expect(() =>
+      validateEnv({
+        CHAT_CONTEXT_MODEL_WINDOW_TOKENS: '4096',
+        CHAT_CONTEXT_OUTPUT_RESERVE_TOKENS: '4096',
+        ELASTICSEARCH_ENABLED: 'false',
+      }),
+    ).toThrow('256 input tokens');
+  });
+  it('accepts a valid single-check budget with zero safety allowance', () => {
+    expect(() =>
+      validateEnv({
+        CHAT_CONTEXT_MODEL_WINDOW_TOKENS: '4096',
+        CHAT_CONTEXT_OUTPUT_RESERVE_TOKENS: '512',
+        CHAT_CONTEXT_SAFETY_MARGIN_TOKENS: '0',
+        ELASTICSEARCH_ENABLED: 'false',
+      }),
+    ).not.toThrow();
+  });
+});

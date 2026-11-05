@@ -1,3 +1,7 @@
+import {
+  PromptTokenBudget,
+  registerPromptBudget,
+} from '../prompts/token-budget';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ChatOpenAI } from '@langchain/openai';
@@ -46,6 +50,8 @@ export class QueryIntentService {
     'ambiguous',
   ]);
 
+  private readonly promptBudget: PromptTokenBudget;
+
   constructor(configService: ConfigService) {
     const retrievalConfig = configService.get<RetrievalConfig>(
       RETRIEVAL_CONFIG_NAMESPACE,
@@ -55,6 +61,7 @@ export class QueryIntentService {
     }
 
     this.config = retrievalConfig.answer;
+    this.promptBudget = PromptTokenBudget.fromConfig(configService);
     this.llm = this.createLlm();
   }
 
@@ -271,14 +278,18 @@ export class QueryIntentService {
       return null;
     }
 
-    return new ChatOpenAI({
-      apiKey: this.config.apiKey,
-      model: this.config.model,
-      temperature: 0,
-      configuration: {
-        baseURL: this.config.baseUrl,
-      },
-    });
+    return registerPromptBudget(
+      new ChatOpenAI({
+        apiKey: this.config.apiKey,
+        model: this.config.model,
+        maxTokens: this.promptBudget.outputTokens,
+        temperature: 0,
+        configuration: {
+          baseURL: this.config.baseUrl,
+        },
+      }),
+      this.promptBudget,
+    );
   }
 
   private normalizeStructuredIntent(

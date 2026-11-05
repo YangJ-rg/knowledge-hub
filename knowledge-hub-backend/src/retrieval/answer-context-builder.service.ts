@@ -313,18 +313,22 @@ export class AnswerContextBuilderService {
   }
 
   private formatCitation(citation: AnswerCitation) {
-    const meta = [
-      `文档：${citation.documentTitle ?? citation.documentId}`,
-      citation.headingPath ? `标题路径：${citation.headingPath}` : null,
-      citation.pageNumber != null ? `页码：${citation.pageNumber}` : null,
-      citation.layoutType ? `版面类型：${citation.layoutType}` : null,
-      citation.sourceTypes?.length
-        ? `来源：${citation.sourceTypes.join(',')}`
-        : null,
-    ]
-      .filter(Boolean)
-      .join('\n');
-
-    return `[${citation.index}]\n${meta}\n证据：${citation.content}`;
+    return formatAnswerCitation(citation);
   }
+}
+
+export function formatAnswerCitation(citation: AnswerCitation) {
+  const meta = [
+    `文档：${citation.documentTitle ?? citation.documentId}`,
+    citation.headingPath ? `标题路径：${citation.headingPath}` : null,
+    citation.pageNumber != null ? `页码：${citation.pageNumber}` : null,
+    citation.layoutType ? `版面类型：${citation.layoutType}` : null,
+    citation.sourceTypes?.length
+      ? `来源：${citation.sourceTypes.join(',')}`
+      : null,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  return `[${citation.index}]\n${meta}\n证据：${citation.content}`;
 }

@@ -1,3 +1,4 @@
+import { PromptBudgetExceededError } from '../prompts/token-budget';
 import { InjectEntityManager } from '@nestjs/typeorm';
 import { EntityManager } from 'typeorm';
 import { ChatSessionEntity } from '../chat/entities/chat-session.entity';
@@ -39,6 +40,7 @@ export interface IntentOptions {
   rewrittenQuery: string;
   context: string;
   memoryContext?: string;
+  compactConversation?: (targetTokens: number) => Promise<string>;
   signal?: AbortSignal;
   onEvent?: (event: IntentEvent) => void;
   onMcpToolCall?: AgenticSearchOptions['onMcpToolCall'];
@@ -230,6 +232,7 @@ export class MultiIntentService {
     const outputRules = JSON.stringify(plan.outputRequirements);
     const generationOptions = {
       memoryContext: options.memoryContext,
+      compactConversation: options.compactConversation,
       // 知识子任务已经补全指代；旧回答不能再次作为事实证据污染本次检索。
       conversationContext:
         task.type === 'knowledge_query' ? undefined : options.context,
@@ -366,6 +369,8 @@ export class MultiIntentService {
         context,
         generationOptions,
       );
+      if (generated.telemetry.fallbackReason === 'context_budget_exceeded')
+        throw new PromptBudgetExceededError();
       if (generated.telemetry.fallback)
         throw new Error('回答模型不可用，任务未完成');
       const response = {
@@ -411,6 +416,8 @@ export class MultiIntentService {
       ].join('\n'),
       generationOptions,
     );
+    if (generated.telemetry.fallbackReason === 'context_budget_exceeded')
+      throw new PromptBudgetExceededError();
     if (generated.telemetry.fallback)
       throw new Error('文本处理模型不可用，不能将降级提示当作任务成功');
     return {
