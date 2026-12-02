@@ -111,7 +111,7 @@ export class LangfuseService implements OnModuleInit, OnModuleDestroy {
           environment: this.config.environment,
           release: this.config.release,
           mediaUploadEnabled: this.config.mediaUploadEnabled,
-          mask: ({ data }) => this.maskSensitiveData(data),
+          mask: ({ data }) => this.maskExportedData(data),
         }),
       ],
     });
@@ -148,6 +148,20 @@ export class LangfuseService implements OnModuleInit, OnModuleDestroy {
   update(attributes: ObservationInput) {
     if (!this.isEnabled) return;
     updateActiveObservation(attributes);
+  }
+
+  /** 向本机 Langfuse 的活动 Generation 写入送给模型的提示词。 */
+  recordLocalModelPrompt(prompt: { system: string; user: string }) {
+    if (!this.isEnabled || this.config.contentCapture !== 'redacted') return;
+    const endpoint = URL.parse(this.config.baseUrl);
+    if (
+      !endpoint ||
+      !['http:', 'https:'].includes(endpoint.protocol) ||
+      !['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname)
+    )
+      return;
+
+    this.update({ input: { modelPrompt: prompt } });
   }
 
   get activeTraceId() {
@@ -307,6 +321,18 @@ export class LangfuseService implements OnModuleInit, OnModuleDestroy {
     }
 
     return value;
+  }
+
+  /** Langfuse 导出 Input 时传入 JSON 字符串，提示词逐字段脱敏并保留 JSON 结构。 */
+  private maskExportedData(data: unknown): unknown {
+    if (typeof data === 'string' && data.startsWith('{"modelPrompt":{')) {
+      try {
+        return JSON.stringify(this.maskSensitiveData(JSON.parse(data)));
+      } catch {
+        // 无法解析时走现有文本脱敏规则。
+      }
+    }
+    return this.maskSensitiveData(data);
   }
 
   private maskSensitiveData(data: unknown, depth = 0): unknown {

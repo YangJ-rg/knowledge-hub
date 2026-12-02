@@ -167,7 +167,9 @@ describe('final answer input checkpoint', () => {
       createOpenAI: () => ({ chat: () => ({}) }),
       streamText,
     });
+    const onModelPrompt = jest.fn();
     for await (const _chunk of service.generateGeneralStream('当前问题', {
+      onModelPrompt,
       conversationContext: '旧消息 '.repeat(1000),
     })) {
       /* consume */
@@ -175,6 +177,11 @@ describe('final answer input checkpoint', () => {
     expect(streamText).toHaveBeenCalledTimes(1);
     const request = streamText.mock.calls[0][0];
     expect(request.maxOutputTokens).toBe(512);
+    expect(onModelPrompt).toHaveBeenCalledTimes(1);
+    expect(onModelPrompt).toHaveBeenCalledWith({
+      system: request.system,
+      user: request.prompt,
+    });
     expect(
       internals.budget.countMessages([
         { content: request.system },

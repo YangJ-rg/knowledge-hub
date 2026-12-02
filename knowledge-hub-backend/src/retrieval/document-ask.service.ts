@@ -19,6 +19,7 @@ import type {
   AnswerStreamChunk,
   GeneratedAnswer,
   GenerationTelemetry,
+  ModelPromptObserver,
 } from './answer-generation.service';
 import { QueryIntentService } from './query-intent.service';
 import { RetrievalService } from './retrieval.service';
@@ -679,8 +680,9 @@ export class DocumentAskService {
                     enabled: this.answerGeneration.isEnabled,
                   },
                 },
-                () =>
+                (onModelPrompt) =>
                   this.answerGeneration.generateCodeStream(originalQuery, {
+                    onModelPrompt,
                     evidenceText: codeEvidence,
                     callChainText: codeChain,
                     fallbackText: codeContext.fallbackText,
@@ -780,8 +782,9 @@ export class DocumentAskService {
                     enabled: this.answerGeneration.isEnabled,
                   },
                 },
-                () =>
+                (onModelPrompt) =>
                   this.answerGeneration.generateGeneralStream(originalQuery, {
+                    onModelPrompt,
                     memoryContext,
                     shortTermMemoryContext,
                     conversationContext: conversation.text,
@@ -1044,8 +1047,9 @@ export class DocumentAskService {
                   enabled: this.answerGeneration.isEnabled,
                 },
               },
-              () =>
+              (onModelPrompt) =>
                 this.answerGeneration.generateStream(originalQuery, context, {
+                  onModelPrompt,
                   memoryContext,
                   shortTermMemoryContext,
                   conversationContext: conversation.text,
@@ -1408,7 +1412,9 @@ export class DocumentAskService {
       input?: unknown;
       metadata?: Record<string, unknown>;
     },
-    createStream: () => AsyncGenerator<AnswerStreamChunk>,
+    createStream: (
+      onModelPrompt: ModelPromptObserver,
+    ) => AsyncGenerator<AnswerStreamChunk>,
     onDelta: (delta: string) => void,
     abortSignal?: AbortSignal,
   ) {
@@ -1429,7 +1435,9 @@ export class DocumentAskService {
       async () => {
         let text = '';
         let telemetry: GenerationTelemetry | undefined;
-        for await (const chunk of createStream()) {
+        for await (const chunk of createStream((prompt) => {
+          this.langfuse.recordLocalModelPrompt(prompt);
+        })) {
           this.throwIfAborted(abortSignal);
           if (chunk.type === 'delta') {
             onDelta(chunk.text);

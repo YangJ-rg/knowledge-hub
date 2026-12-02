@@ -30,7 +30,14 @@ export interface AnswerStreamChunk {
   telemetry?: GenerationTelemetry;
 }
 
+export type ModelPromptObserver = (prompt: {
+  system: string;
+  user: string;
+}) => void;
+
 export interface AnswerGenerationOptions {
+  /** 提交预算检查后的实际模型提示词。 */
+  onModelPrompt?: ModelPromptObserver;
   memoryContext?: string;
   shortTermMemoryContext?: string;
   conversationContext?: string;
@@ -65,6 +72,7 @@ export interface GeneratedAnswer {
 }
 
 export interface CodeGenerationOptions {
+  onModelPrompt?: ModelPromptObserver;
   evidenceText: string;
   callChainText: string;
   fallbackText: string;
@@ -316,6 +324,7 @@ export class AnswerGenerationService {
         new SystemMessage(codeSystem),
         new HumanMessage(codeUser),
       ]);
+      options.onModelPrompt?.({ system: codeSystem, user: codeUser });
       const result = streamText({
         model: provider.chat(this.config.model),
         system: codeSystem,
@@ -424,6 +433,7 @@ export class AnswerGenerationService {
         context,
         options,
       );
+      options.onModelPrompt?.(promptParts);
       const result = streamText({
         model: provider.chat(this.config.model),
         system: promptParts.system,
@@ -511,6 +521,7 @@ export class AnswerGenerationService {
         baseURL: this.config.baseUrl,
       });
       const promptParts = await this.buildGeneralPromptParts(query, options);
+      options.onModelPrompt?.(promptParts);
       const result = streamText({
         model: provider.chat(this.config.model),
         system: promptParts.system,
