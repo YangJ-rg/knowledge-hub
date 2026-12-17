@@ -35,7 +35,13 @@ describe('QueryIntentService', () => {
     jest.restoreAllMocks();
   });
 
-  it.each(['测试甲是谁？', '测试甲是干啥的?', '测试乙是哪个公司的?'])(
+  it.each([
+    '测试甲是谁？',
+    '测试甲是干啥的?',
+    '测试乙是哪个公司的?',
+    '杨家和唐帅是不是同事？',
+    '唐帅的同事是不是杨家？',
+  ])(
     'retrieves named identity facts without asking the model to guess ambiguity: %s',
     async (query) => {
       const router = jest.spyOn(ChatOpenAI.prototype, 'withStructuredOutput');

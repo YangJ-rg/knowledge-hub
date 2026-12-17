@@ -1,3 +1,4 @@
+import { isNamedRelationshipQuery } from './utils/named-entity-lookup';
 import { MultiIntentService } from '../intent/multi-intent.service';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
@@ -401,7 +402,9 @@ export class DocumentAskService {
                 additionalQueryContext: shortTermMemoryContext,
               },
             );
-            const routingQuery = conversation.standaloneQuery || originalQuery;
+            const routingQuery = isNamedRelationshipQuery(originalQuery)
+              ? originalQuery
+              : conversation.standaloneQuery || originalQuery;
             const mcpInputRequests: Array<
               Record<string, unknown> & { requestId: string }
             > = [];

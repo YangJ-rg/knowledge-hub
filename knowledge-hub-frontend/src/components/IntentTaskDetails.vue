@@ -1,7 +1,7 @@
 <script setup>
 import { computed } from 'vue';
 const props = defineProps({ summary: { type: Object, default: null }, events: { type: Array, default: () => [] } });
-const labels = { running: '进行中', succeeded: '已完成', failed: '未完成', skipped: '已跳过', waiting_input: '等待补充参数', insufficient_evidence: '证据不足', queued: '等待执行' };
+const labels = { clarification: '待用户澄清', paused: '暂未执行', running: '进行中', succeeded: '已完成', failed: '未完成', skipped: '已跳过', waiting_input: '等待补充参数', insufficient_evidence: '证据不足', queued: '等待执行' };
 const tasks = computed(() => {
   const items = new Map((props.summary?.plan?.tasks ?? []).map(task => [task.id, { id: task.id, title: task.instruction, status: 'queued' }]));
   for (const event of props.events) {
@@ -12,6 +12,16 @@ const tasks = computed(() => {
   for (const result of props.summary?.results ?? []) {
     const task = items.get(result.taskId);
     if (task) task.status = result.status;
+  }
+  const plan = props.summary?.plan;
+  if (props.summary?.status === 'clarification' || plan?.clarification) {
+    if (items.size <= 1) return [];
+    const related = plan?.clarification?.relatedTaskIds ?? [];
+    for (const task of items.values()) {
+      if (task.status === 'queued' || task.status === 'running') {
+        task.status = !related.length || related.includes(task.id) ? 'clarification' : 'paused';
+      }
+    }
   }
   return [...items.values()];
 });

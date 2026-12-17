@@ -1,4 +1,7 @@
-import { routeIntentPlan } from './multi-intent-parser.service';
+import {
+  MultiIntentParserService,
+  routeIntentPlan,
+} from './multi-intent-parser.service';
 
 const question = '唐帅的同事是不是杨家？';
 const task = {
@@ -65,5 +68,56 @@ describe('intent source routing', () => {
     expect(() =>
       routeIntentPlan(question, plan({ ...task, dependsOn: ['t1'] })),
     ).toThrow('任务依赖存在环');
+  });
+});
+
+describe('relationship lookup', () => {
+  const original = '杨家和唐帅是不是同事？';
+  const clarification = {
+    question: '杨家和唐帅是否在同一部门或团队工作？',
+    relatedTaskIds: ['t1'],
+  };
+  it('recovers the empty task input from the actual question', () => {
+    expect(
+      routeIntentPlan(original, {
+        ...plan({ ...task, sourceText: original, input: { text: '' } }),
+        clarification,
+      }),
+    ).toBeNull();
+  });
+  it.each([original, '唐帅的同事是不是杨家？', '请问杨家与唐帅有什么关系？'])(
+    'avoids planning a single relationship query %s',
+    async (text) => {
+      const getRuntime = jest.fn();
+      const parser = new MultiIntentParserService(
+        { get: () => undefined } as never,
+        { getRuntime } as never,
+      );
+      expect(await parser.parse(text, '改写后附加了公司信息', '')).toBeNull();
+      expect(getRuntime).not.toHaveBeenCalled();
+    },
+  );
+  it.each([
+    '他和她是不是同事？',
+    '杨家和他是不是同事？',
+    '翻译杨家和唐帅是不是同事？',
+    '记住杨家和唐帅是不是同事？',
+    '杨家和唐帅是不是同事？然后总结',
+  ])('preserves normal planning for %s', async (text) => {
+    const getRuntime = jest.fn().mockRejectedValue(new Error('model lookup'));
+    const parser = new MultiIntentParserService(
+      { get: () => undefined } as never,
+      { getRuntime } as never,
+    );
+    await expect(parser.parse(text, text, '')).rejects.toThrow('model lookup');
+  });
+  it('preserves clarification when one name is missing', () => {
+    const text = '杨家和他是不是同事？';
+    expect(
+      routeIntentPlan(text, {
+        ...plan({ ...task, sourceText: text, input: { text } }),
+        clarification,
+      })?.clarification,
+    ).toEqual(clarification);
   });
 });

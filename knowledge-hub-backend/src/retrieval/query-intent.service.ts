@@ -15,7 +15,10 @@ import {
   type QueryIntentStructuredOutput,
 } from '../prompts/query-intent.prompt';
 import { invokeStructuredPrompt } from '../prompts/structured-output';
-import { isNamedEntityLookup } from './utils/named-entity-lookup';
+import {
+  isNamedEntityLookup,
+  isNamedRelationshipQuery,
+} from './utils/named-entity-lookup';
 
 export type QueryIntentType =
   | 'greeting'
@@ -145,7 +148,7 @@ export class QueryIntentService {
       };
     }
 
-    if (isNamedEntityLookup(rawQuery)) {
+    if (isNamedEntityLookup(rawQuery) || isNamedRelationshipQuery(rawQuery)) {
       return {
         needsRetrieval: true,
         intent: 'knowledge_lookup',

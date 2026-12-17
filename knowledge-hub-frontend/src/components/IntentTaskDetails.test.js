@@ -17,3 +17,19 @@ describe('IntentTaskDetails', () => {
     expect(mount(IntentTaskDetails).find('details').exists()).toBe(false);
   });
 });
+
+it('shows only the question for a single clarification in history', () => {
+  const wrapper = mount(IntentTaskDetails, { props: { summary: {
+    status: 'clarification', plan: { tasks: [{ id: 't1', instruction: '核实关系' }] }, results: [],
+  } } });
+  expect(wrapper.find('details').exists()).toBe(false);
+});
+
+it('distinguishes clarification from queued work and keeps finished results', () => {
+  const wrapper = mount(IntentTaskDetails, { props: { summary: {
+    status: 'clarification',
+    plan: { tasks: ['t1','t2','t3'].map(id => ({ id, instruction: id })), clarification: { relatedTaskIds: ['t2'] } },
+    results: [{taskId:'t1',status:'succeeded'}],
+  } } });
+  expect(wrapper.findAll('strong').map(item => item.text())).toEqual(['已完成','待用户澄清','暂未执行']);
+});

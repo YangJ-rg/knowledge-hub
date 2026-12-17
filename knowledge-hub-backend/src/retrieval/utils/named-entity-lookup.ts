@@ -23,3 +23,36 @@ export function namedEntitySubject(query: string): string | undefined {
     ? undefined
     : subject;
 }
+
+/** 只识别完整的双人关系问句，避免将复合操作或缺少上下文的指代当作检索条件。 */
+export function isNamedRelationshipQuery(query: string): boolean {
+  const text = query
+    .trim()
+    .replace(/^(?:请问|我想知道|帮我查一下|查一下)\s*/u, '')
+    .replace(/[?？。!！\s]+$/u, '');
+  if (
+    /翻译|改写|总结|假设|记住|删除|调用|执行|保存|忘记|并且|然后|同时|写作|润色|清除|记下|编写|虚构/.test(
+      text,
+    )
+  )
+    return false;
+  const pair =
+    text.match(
+      /^([\p{Script=Han}]{2,4}?)\s*[和与跟]\s*([\p{Script=Han}]{2,4}?)\s*(?:之间)?(?:是不是同事|是否是同事|是否为同事|是同事吗|有(?:什么|何)关系|是什么关系|是否共事过)$/u,
+    ) ??
+    text.match(
+      /^([\p{Script=Han}]{2,4})的同事(?:是不是|是否是|是否为|是)([\p{Script=Han}]{2,4}?)吗?$/u,
+    );
+  return (
+    !!pair &&
+    pair[1] !== pair[2] &&
+    pair
+      .slice(1)
+      .every(
+        (name) =>
+          !/^(?:他|她|它|这|那|该|此|上述|对方|自己|我们|你们|谁|哪位|前者|后者|某人)/u.test(
+            name,
+          ),
+      )
+  );
+}
