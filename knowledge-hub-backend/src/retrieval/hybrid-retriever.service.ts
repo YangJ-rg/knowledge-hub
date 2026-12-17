@@ -1,3 +1,4 @@
+import { retrievalPhrases } from './utils/retrieval-phrases';
 import { Injectable, Logger } from '@nestjs/common';
 import { EmbeddingService } from '../pipeline/embedding.service';
 import {
@@ -114,6 +115,7 @@ export class HybridRetrieverService {
   ) {
     // BM25 直接在 kh_chunk 的 content/title/heading 字段上做关键词匹配。
     const hits = await this.vectorIndexService.searchChunksByKeyword(query, {
+      phrases: retrievalPhrases(query),
       k: options.bm25TopK ?? options.topK,
       userId: options.user?.userId,
       teamIds: options.user?.teamIds,

@@ -1,3 +1,4 @@
+import { HybridRetrieverService } from '../retrieval/hybrid-retriever.service';
 import { ConfigService } from '@nestjs/config';
 import { PIPELINE_CONFIG_NAMESPACE } from '../config/pipeline.config';
 import { VectorIndexService } from './vector-index.service';
@@ -64,5 +65,33 @@ describe('VectorIndexService', () => {
 
     expect(filters).not.toContainEqual({ match_none: {} });
     expect(filters[0]).toEqual({ term: { doc_status: 1 } });
+  });
+
+  it('boosts the subject without removing the original question or filters', async () => {
+    const service = new VectorIndexService(config);
+    const search = jest.fn().mockResolvedValue({ hits: { hits: [] } });
+    Object.assign(service, {
+      es: { search },
+      ensureAvailable: async () => true,
+    });
+    const hybrid = new HybridRetrieverService({} as never, service);
+    await hybrid.retrieveKeyword('唐帅是谁？', {
+      topK: 5,
+      documentIds: ['d1'],
+      user: { userId: 'u1' },
+    });
+    const { must, should, filter } = search.mock.calls[0][0].query.bool;
+    expect(must[0].multi_match.query).toBe('唐帅是谁？');
+    expect(should[0].multi_match).toMatchObject({
+      type: 'phrase',
+      query: '唐帅',
+    });
+    expect(filter).toContainEqual({ term: { doc_status: 1 } });
+    expect(filter).toContainEqual({ terms: { document_id: ['d1'] } });
+    expect(filter).toContainEqual(
+      expect.objectContaining({
+        bool: expect.objectContaining({ minimum_should_match: 1 }),
+      }),
+    );
   });
 });

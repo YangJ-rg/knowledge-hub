@@ -348,6 +348,7 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
     query: string,
     options: {
       k?: number;
+      phrases?: string[];
       userId?: string | null;
       teamIds?: string[];
       roleCodes?: string[];
@@ -360,7 +361,22 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
     if (!trimmed || !(await this.ensureAvailable())) return [];
     const es = this.es;
     if (!es) return [];
-    const imageLayoutBoosts = this.buildImageLayoutBoosts(trimmed);
+    // 短语仅加权，保留原查询及权限过滤，允许同义改写继续召回。
+    const boosts = [
+      ...this.buildImageLayoutBoosts(trimmed),
+      ...(options.phrases ?? []).map((phrase) => ({
+        multi_match: {
+          query: phrase,
+          type: 'phrase' as const,
+          fields: [
+            'content^6',
+            'document_title^4',
+            'heading_path_ik^3',
+            'heading_ik^3',
+          ],
+        },
+      })),
+    ];
 
     /*
      * BM25 关键词召回：
@@ -393,7 +409,7 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
               },
             },
           ],
-          ...(imageLayoutBoosts.length ? { should: imageLayoutBoosts } : {}),
+          ...(boosts.length ? { should: boosts } : {}),
           filter: this.buildPermissionFilters(options),
         },
       },
@@ -504,7 +520,9 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
      */
     const filters: Record<string, unknown>[] = [{ term: { doc_status: 1 } }];
     if (options.documentIds?.length) {
-      filters.push({ terms: { document_id: [...new Set(options.documentIds)] } });
+      filters.push({
+        terms: { document_id: [...new Set(options.documentIds)] },
+      });
     }
     if (
       options.permissionCodes !== undefined &&

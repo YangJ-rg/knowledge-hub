@@ -1,3 +1,4 @@
+import { phraseCoverage, retrievalPhrases } from './utils/retrieval-phrases';
 import { Injectable } from '@nestjs/common';
 import { RetrievalCandidate, RetrievalSource } from './types/retrieval.types';
 
@@ -15,7 +16,7 @@ export class RrfRankerService {
    */
   rank(
     lists: RetrievalCandidate[][],
-    options: { k?: number; limit?: number } = {},
+    options: { k?: number; limit?: number; query?: string } = {},
   ): RetrievalCandidate[] {
     const k = options.k ?? 60;
     const byKey = new Map<
@@ -23,16 +24,23 @@ export class RrfRankerService {
       RetrievalCandidate & { sourceTypes: RetrievalSource[]; rrfScore: number }
     >();
 
+    // Agent 多轮改写可反复召回同一片段，每个来源只保留最佳名次。
+    const bestScores = new Map<string, Map<RetrievalSource, number>>();
     for (const list of lists) {
       for (const [index, candidate] of list.entries()) {
         const key = this.candidateKey(candidate);
         const rank = candidate.rank || index + 1;
         const contribution = 1 / (k + rank);
+        const scores =
+          bestScores.get(key) ?? new Map<RetrievalSource, number>();
+        const previous = scores.get(candidate.source) ?? 0;
+        scores.set(candidate.source, Math.max(previous, contribution));
+        bestScores.set(key, scores);
         const existing = byKey.get(key);
 
         if (existing) {
           // 同一候选被多路召回命中时累加 RRF 分数，并记录来源集合，便于前端/日志解释。
-          existing.rrfScore += contribution;
+          existing.rrfScore += Math.max(0, contribution - previous);
           if (!existing.sourceTypes.includes(candidate.source)) {
             existing.sourceTypes.push(candidate.source);
           }
@@ -55,6 +63,16 @@ export class RrfRankerService {
           sourceTypes: [candidate.source],
           rrfScore: contribution,
         });
+      }
+    }
+
+    // 截断前给完整命中一次有限加权，标题可能被整篇文档共享，权重低于正文。
+    const phrases = retrievalPhrases(options.query ?? '');
+    if (phrases.length) {
+      for (const hit of byKey.values()) {
+        const body = phraseCoverage(phrases, hit.content);
+        const title = phraseCoverage(phrases, hit.documentTitle ?? '');
+        hit.rrfScore += Math.max(body * 1.25, title * 0.5) / (k + 1);
       }
     }
 

@@ -181,6 +181,7 @@ export class RetrievalService {
       },
       () =>
         this.rrfRanker.rank([vector, bm25, graph], {
+          query,
           limit: Math.max(topK, 30),
         }),
       'retriever',

@@ -244,7 +244,7 @@ export class AgenticRetrievalService {
         break;
       }
 
-      const candidates = this.previewCandidates(options.topK, [
+      const candidates = this.previewCandidates(query, options.topK, [
         vector,
         bm25,
         graph,
@@ -323,8 +323,13 @@ export class AgenticRetrievalService {
     return typeof value === 'string' ? value.normalize('NFKC').trim() : value;
   }
 
-  private previewCandidates(topK: number, lists: RetrievalCandidate[][]) {
+  private previewCandidates(
+    query: string,
+    topK: number,
+    lists: RetrievalCandidate[][],
+  ) {
     const rrfCandidates = this.rrfRanker.rank(lists, {
+      query,
       limit: Math.max(topK, 30),
     });
 
