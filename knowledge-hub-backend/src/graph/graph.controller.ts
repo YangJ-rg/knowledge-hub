@@ -1,3 +1,4 @@
+import { ReviewDto } from './dto/review.dto';
 import { Body, Controller, Delete, Get, Post, Query } from '@nestjs/common';
 import { CodeGraphSyncService } from './code-graph-sync.service';
 import { DeleteGraphNodeDto } from './dto/delete-graph-node.dto';
@@ -14,6 +15,31 @@ export class GraphController {
     private readonly graphViewService: GraphViewService,
     private readonly codeGraphSyncService: CodeGraphSyncService,
   ) {}
+
+  @Get('insights')
+  @RequirePermission(
+    RBAC_PERMISSIONS.GRAPH_GLOBAL_VIEW,
+    RBAC_PERMISSIONS.GRAPH_READ,
+  )
+  insights(@CurrentUser() user: AuthenticatedUser) {
+    return this.graphViewService.insights(user);
+  }
+  @Get('evidence')
+  @RequirePermission(
+    RBAC_PERMISSIONS.GRAPH_GLOBAL_VIEW,
+    RBAC_PERMISSIONS.GRAPH_READ,
+  )
+  evidence(@Query('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.graphViewService.evidence(id, user);
+  }
+  @Post('review')
+  @RequirePermission(
+    RBAC_PERMISSIONS.GRAPH_NODE_MANAGE,
+    RBAC_PERMISSIONS.GRAPH_MANAGE,
+  )
+  review(@Body() dto: ReviewDto, @CurrentUser() user: AuthenticatedUser) {
+    return this.graphViewService.review(dto, user);
+  }
 
   @Get('overview')
   @RequirePermission(

@@ -19,6 +19,7 @@ import {
   Search,
   Share,
 } from '@element-plus/icons-vue';
+import GraphInsights from '../components/GraphInsights.vue';
 import AppHeader from '../components/AppHeader.vue';
 import { fetchCurrentAccess } from '../lib/moduleAccess.js';
 
@@ -29,6 +30,7 @@ const sidebarItems = [
   { key: 'nodes', label: '节点管理', icon: Connection },
 ];
 const sidebarKeys = new Set(sidebarItems.map((item) => item.key));
+const insights = ref(null);
 const currentAccess = ref({ permissionCodes: [], isSystemAdmin: false });
 const visibleSidebarItems = computed(() => {
   if (currentAccess.value.isSystemAdmin) return sidebarItems;
@@ -352,6 +354,9 @@ function initGraph() {
 
   if (!graphChart) {
     graphChart = init(graphRef.value);
+    graphChart.on('click', ({ dataType, data }) => {
+      if (dataType === 'edge' && data?.evidence?.id) insights.value?.open(data.evidence.id);
+    });
   }
 }
 
@@ -371,11 +376,20 @@ function renderGraph() {
       backgroundColor: 'rgba(17, 25, 40, 0.92)',
       borderWidth: 0,
       textStyle: { color: '#fff' },
-      formatter: (params) => {
-        if (params.dataType === 'edge') {
-          return `${params.data.sourceName ?? params.data.source}<br/>${params.data.label}<br/>${params.data.targetName ?? params.data.target}`;
+      confine: true,
+      extraCssText: 'max-width:min(360px,80vw);white-space:normal;overflow-wrap:anywhere;line-height:1.65;',
+      formatter: ({ dataType, data }) => {
+        const lines = dataType === 'edge'
+          ? [`${data.sourceName ?? data.source} → ${data.label} → ${data.targetName ?? data.target}`]
+          : [data.name, getNodeTypeLabel(data.type)];
+        const evidence = data.evidence;
+        if (evidence?.text) {
+          lines.push(`「${evidence.text}」`, [
+            evidence.title, evidence.page ? `第 ${evidence.page} 页` : '',
+            evidence.count > 1 ? `共 ${evidence.count} 条记录` : '',
+          ].filter(Boolean).join(' · '));
         }
-        return `${params.data.name}<br/>${getNodeTypeLabel(params.data.type)}`;
+        return lines.map(line => String(line).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')).join('<br/>');
       },
     },
     legend: {
@@ -770,6 +784,8 @@ onUnmounted(() => {
               :value="String(item.id)"
             />
           </el-select>
+          <el-button v-if="activeSidebar !== 'nodes' && filters.source !== 'code'" @click="insights.open()">图谱分析</el-button>
+          <GraphInsights ref="insights" :manage="currentAccess.isSystemAdmin || currentAccess.permissionCodes?.some(p=>['graph:manage','graph:node_manage'].includes(p))" @changed="loadGraph" />
           <el-button @click="resetFilters">重置</el-button>
           <el-button type="primary" @click="runSearch">搜索</el-button>
           <el-button

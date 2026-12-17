@@ -321,7 +321,9 @@ const processingElapsedText = computed(() =>
 const waitingAnswerMessage = computed(() => {
   return knowledgeScope.value === 'code' ? '正在检索代码库' : '请稍后，正在检索中';
 });
-const errorMessage = computed(() => error.value?.message ?? '');
+const errorMessage = computed(() =>
+  activeConversation.value?.id === messagesSessionId.value ? error.value?.message ?? '' : '',
+);
 const visibleMessages = computed(() => {
   const sessionId = activeConversation.value?.id;
   if (!sessionId || sessionId === messagesSessionId.value) return messages.value;
@@ -329,11 +331,12 @@ const visibleMessages = computed(() => {
 });
 const displayMessages = computed(() => {
   const sourceMessages = visibleMessages.value;
+  const isLiveSession = activeConversation.value?.id === messagesSessionId.value;
   const baseMessages = sourceMessages.map((message, index) => {
     const evaluation = getMessageEvaluation(message);
     const local = feedbackState.value[message.id] ?? {};
     const fullContent = getMessageText(message);
-    const animatedContent = message.role === 'assistant'
+    const animatedContent = isLiveSession && message.role === 'assistant'
       ? typewriterContent.value[getTypewriterMessageKey(message)]
       : undefined;
     const content = animatedContent ?? fullContent;
@@ -424,8 +427,14 @@ const displayMessages = computed(() => {
   );
   return composed.map((message, index) => ({
     ...message,
-    isLatestAssistant: index === latestAssistantIndex,
-  }));
+    isLiveAnswer: isLiveSession && isAnswering.value &&
+      index === latestAssistantIndex && index === composed.length - 1 &&
+      !message.isCompleted,
+  })).filter((message) =>
+    message.role !== 'assistant' || message.isLiveAnswer || message.isTyping ||
+    message.content.trim() || message.mcpInputRequests.length || message.mcpCalls.length ||
+    message.intentEvents?.length || message.multiIntent || message.code,
+  );
 });
 
 function findAssistantAfterUser(messagesToSearch, userIndex) {
@@ -683,10 +692,9 @@ async function dispatchQuestion(
 }
 
 async function recoverMissingAssistantMessage(userMessage, runId) {
-  const sessionId = activeConversation.value?.id;
+  const sessionId = activeTypewriterSessionId;
   if (!sessionId || runId !== activeQuestionRunId || !userMessage?.id) return false;
-  // 流式消息属于当前会话，即使会话列表刷新过也不能退回旧缓存快照。
-  messagesSessionId.value = String(sessionId);
+  if (messagesSessionId.value !== sessionId) return false;
 
   // MCP 补参卡已由实时 data part 挂到当前用户消息上，不能用持久化快照替换，
   // 否则会丢失用户刚填写但尚未确认的字段。
@@ -697,7 +705,7 @@ async function recoverMissingAssistantMessage(userMessage, runId) {
       `/api/chat/sessions/${encodeURIComponent(sessionId)}/messages?_=${Date.now()}`,
       { cache: 'no-store' },
     );
-    if (runId !== activeQuestionRunId) return false;
+    if (runId !== activeQuestionRunId || messagesSessionId.value !== sessionId) return false;
 
     const persistedAssistant = findPersistedAssistantForQuestion(
       persistedMessages,
@@ -1676,10 +1684,10 @@ function isMissingChatSessionError(error) {
 
 async function loadSessions() {
   const user = getCurrentUserContext();
-  const activeSessionId = activeConversation.value?.id;
   const payload = await fetchJson(
     `/api/chat/sessions?page=1&pageSize=50&userId=${encodeURIComponent(user.id)}`,
   );
+  const activeSessionId = activeConversation.value?.id;
   const sessions = Array.isArray(payload.items) ? payload.items : [];
   conversations.value = sessions.map((session) => {
     return toConversation(session, String(session.id) === String(activeSessionId));
@@ -1706,7 +1714,7 @@ async function initializeChatPage() {
   await loadSessions();
 
   if (!activeConversation.value && conversations.value.length) {
-    await openConversation(conversations.value[0]);
+    await openConversation(conversations.value[0], { resumeOnLoad: true });
   } else {
     isConversationHistoryLoading.value = false;
   }
@@ -1721,7 +1729,7 @@ async function createChatSession(title) {
   });
 }
 
-async function openConversation(conversation) {
+async function openConversation(conversation, { resumeOnLoad = false } = {}) {
   const revision = ++conversationOpenRevision;
   isConversationHistoryLoading.value = true;
   clearContextCompressionStatus();
@@ -1763,8 +1771,16 @@ async function openConversation(conversation) {
         [sessionId]: loadedMessages,
       };
     } else {
-      messages.value = loadedMessages;
+      // messages 的同步 watcher 会立即执行，必须先解除上一轮的打字动画绑定。
+      stopAnswerDeliveryRecovery();
+      clearError();
+      stopTypewriter();
+      activeAnswerUserMessageId = null;
+      activeTypewriterSessionId = '';
+      activeTypewriterMessageId = '';
+      typewriterContent.value = {};
       messagesSessionId.value = sessionId;
+      messages.value = loadedMessages;
     }
     mobileSidebarOpen.value = false;
     isConversationHistoryLoading.value = false;
@@ -1791,13 +1807,14 @@ async function openConversation(conversation) {
     throw err;
   }
 
-  // 页面刷新后，后端会保留尚未完成的用户问题并标记 pending。自动续答时
-  // 复用原消息 ID，后端只补写助手回答，不会产生重复的用户消息。
-  const pendingQuestion = [...loadedMessages]
-    .reverse()
-    .find((message) => message.role === 'user' && message.pending);
-  if (pendingQuestion && !isAnswering.value) {
-    await resumePendingQuestion(pendingQuestion);
+  // 手动切换只读历史。初始化时只恢复末尾尚无回答的用户消息。
+  const last = loadedMessages.at(-1);
+  if (
+    resumeOnLoad && revision === conversationOpenRevision &&
+    last?.role === 'user' && last.pending && !isAnswering.value &&
+    !hasPendingMcpInputRequest(last.id)
+  ) {
+    await resumePendingQuestion(last, sessionId);
   }
 }
 
@@ -1817,7 +1834,7 @@ async function restoreMcpInputRequests(sessionId) {
   }
 }
 
-async function resumePendingQuestion(pendingQuestion) {
+async function resumePendingQuestion(pendingQuestion, sessionId) {
   if (recoveringPendingQuestion.value || !pendingQuestion?.pendingQuestionId) {
     return;
   }
@@ -1845,15 +1862,18 @@ async function resumePendingQuestion(pendingQuestion) {
     // runQuestionQueue 已负责展示错误并暂停队列，这里仅避免恢复流程阻断页面加载。
   } finally {
     recoveringPendingQuestion.value = false;
+    const runId = activeQuestionRunId;
     // 处理刷新与旧请求完成之间的竞态：如果旧请求刚好已完成，重新拉取
     // 持久化消息，确保页面不会停留在只有用户问题的旧快照上。
     try {
       const latestMessages = await fetchJson(
-        `/api/chat/sessions/${activeConversation.value?.id}/messages`,
+        `/api/chat/sessions/${sessionId}/messages`,
       );
-      messages.value = latestMessages.map(toUiMessage);
-      await nextTick();
-      scrollToBottom();
+      if (messagesSessionId.value === sessionId && runId === activeQuestionRunId) {
+        messages.value = latestMessages.map(toUiMessage);
+        await nextTick();
+        scrollToBottom();
+      }
     } catch {
       // 恢复失败时保留当前流式消息，避免二次网络错误覆盖用户可见内容。
     }
@@ -2303,7 +2323,7 @@ onBeforeUnmount(() => {
                 <template v-if="message.content || !message.mcpInputRequests.length">
                   <p
                     v-for="(line, lineIndex) in (
-                      message.content || waitingAnswerMessage
+                      message.content || (message.isLiveAnswer ? waitingAnswerMessage : '')
                     ).split('\n')"
                     :key="`${index}-${lineIndex}`"
                   >
@@ -2370,7 +2390,7 @@ onBeforeUnmount(() => {
               <div
                 v-if="
                   message.role === 'assistant' &&
-                  message.isLatestAssistant &&
+                  message.isLiveAnswer &&
                   contextCompressionMessage
                 "
                 class="context-compression-status"
@@ -2397,10 +2417,8 @@ onBeforeUnmount(() => {
               <div
                 v-if="
                   message.role === 'assistant' &&
-                  message.isLatestAssistant &&
-                  !message.isCompleted &&
-                  !message.mcpInputRequests.length &&
-                  isAnswering
+                  message.isLiveAnswer &&
+                  !message.mcpInputRequests.length
                 "
                 class="processing-elapsed-status"
                 role="status"

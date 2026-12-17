@@ -795,7 +795,7 @@ export class AgenticPlannerService {
   }
 
   private hasGraphSignal(query: string) {
-    return /关系|关联|负责|属于|影响|上下游|路径|原因|导致|联系|谁|哪些人|哪个部门/u.test(
+    return /关系|关联|同事|任职|汇报|隶属|负责|属于|影响|上下游|路径|原因|导致|联系|谁|哪些人|哪个部门/u.test(
       query,
     );
   }

@@ -57,6 +57,10 @@ export class RetrievalRouterService {
      */
     const graphSignals = [
       '关系',
+      '同事',
+      '任职',
+      '汇报',
+      '隶属',
       '关联',
       '谁',
       '干什么',

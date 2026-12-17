@@ -38,14 +38,18 @@ describe('GraphRetrieverService', () => {
 
     const results = await service.retrieve('张三 关系', { topK: 5 });
 
-    expect(tx.run).toHaveBeenCalledTimes(1);
-    const [statement, parameters] = tx.run.mock.calls[0];
+    expect(tx.run).toHaveBeenCalledTimes(2);
+    const [statement, parameters] = tx.run.mock.calls[1];
     expect(statement).toContain('MATCH (e:Entity)');
     expect(statement).toContain('OPTIONAL MATCH (e)-[:HAS_ALIAS]->');
-    expect(statement).toContain('OPTIONAL MATCH (e)-[rel:RELATES]->');
     expect(statement).toContain(
-      'OPTIONAL MATCH (source:Entity)-[rel:RELATES]->(e)',
+      '(e)-[:HAS_RELATION]->(r:Relation)-[:TO]->(target:Entity)',
     );
+    expect(statement).toContain(
+      '(target:Entity)-[:HAS_RELATION]->(r:Relation)-[:TO]->(e)',
+    );
+    expect(statement).toContain('chunk.documentId = r.documentId');
+    expect(statement).toContain('head(collect(');
     expect(statement).toContain('EVIDENCED_BY');
     expect(statement).toContain('CALL {');
     expect(statement).toContain('ORDER BY graphScore DESC');

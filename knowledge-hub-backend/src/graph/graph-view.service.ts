@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { analyze, factQuery, type Fact } from './graph-analysis';
+import { ReviewDto } from './dto/review.dto';
 import {
   BadRequestException,
   ForbiddenException,
@@ -37,6 +40,13 @@ export interface KnowledgeGraphLink {
   label: string;
   type: string;
   value: number;
+  evidence?: {
+    id: string;
+    text: string;
+    title: string;
+    page: number | null;
+    count: number;
+  };
 }
 
 interface GraphAccessContext {
@@ -534,7 +544,8 @@ export class GraphViewService {
                allEntities,
                allTags,
                [entity IN allEntities WHERE
-                 toString(entity.id) = $focusNodeId
+                 ($focusNodeId IS NULL AND $keyword IS NOT NULL AND toLower(entity.name) CONTAINS toLower($keyword))
+                 OR toString(entity.id) = $focusNodeId
                  OR any(tag IN allTags WHERE
                    'canonical:' + toString(tag.key) = $focusNodeId
                    AND toString(entity.canonicalKey) = toString(tag.key)
@@ -542,10 +553,9 @@ export class GraphViewService {
                ] AS focusEntities
           WITH d,
                CASE
-                 WHEN $focusNodeId IS NULL THEN allEntities[0..10]
                  WHEN size(focusEntities) > 0 THEN
-                   focusEntities + [entity IN allEntities WHERE NOT (entity IN focusEntities)][0..10]
-                 ELSE allEntities[0..10]
+                   (focusEntities + [entity IN allEntities WHERE NOT (entity IN focusEntities)])[0..24]
+                 ELSE allEntities[0..24]
                END AS entities
           ORDER BY d.updatedAt DESC
           LIMIT $documentLimit
@@ -593,9 +603,18 @@ export class GraphViewService {
       if (entityIds.size) {
         const relationResult = await tx.run(
           `
-            MATCH (e1:Entity)-[rel:RELATES]->(e2:Entity)
-            WHERE e1.id IN $entityIds AND e2.id IN $entityIds
-            RETURN e1.id AS source, e2.id AS target, coalesce(rel.type, '关联') AS label
+            MATCH (e1:Entity)-[:HAS_RELATION]->(r:Relation)-[:TO]->(e2:Entity)
+            WHERE coalesce(r.review,'pending') <> 'rejected' AND e1.id IN $entityIds AND e2.id IN $entityIds
+              AND e1.documentId = r.documentId AND e2.documentId = r.documentId
+            MATCH (d:Document {id:r.documentId})
+            OPTIONAL MATCH (r)-[:EVIDENCED_BY]->(c:Chunk)
+            WHERE c.documentId = d.id AND c.content CONTAINS r.evidenceText
+            WITH e1,e2,d,r,c ORDER BY c.pageNumber IS NULL, r.confidence DESC, r.id
+            WITH e1,e2,d,r.relationType AS label,count(DISTINCT r) AS total,
+                 head(collect({id:r.id,text:r.evidenceText,page:c.pageNumber})) AS sample
+            RETURN e1.id AS source, e2.id AS target, label, d.title AS title,
+                   sample.id AS relationId,sample.text AS evidence, sample.page AS page, total
+            ORDER BY total DESC, source, target, label
             LIMIT 120
             `,
           { entityIds: [...entityIds] },
@@ -606,6 +625,16 @@ export class GraphViewService {
             target: record.get('target'),
             label: record.get('label'),
             type: record.get('label'),
+            evidence: {
+              id: record.get('relationId'),
+              text: String(record.get('evidence') ?? '').slice(0, 360),
+              title: String(record.get('title') ?? ''),
+              page:
+                record.get('page') == null
+                  ? null
+                  : this.toNumber(record.get('page')),
+              count: this.toNumber(record.get('total')),
+            },
           });
         }
 
@@ -654,6 +683,126 @@ export class GraphViewService {
       nodes: [...documentGraph.nodes, ...codeGraph.nodes],
       links: [...documentGraph.links, ...codeGraph.links],
     });
+  }
+
+  async insights(user?: AuthenticatedUser) {
+    const access = await this.graphAccess(user);
+    const visibility = this.documentVisibilityClause();
+    if (!(await this.neo4j.ensureConnected()))
+      throw new ServiceUnavailableException('Neo4j 不可用');
+    return this.neo4j.executeRead(async (tx) => {
+      const quality = await tx.run(
+        `
+      MATCH (d:Document) WHERE d.status=1 AND ${visibility}
+      WITH d ORDER BY d.updatedAt DESC LIMIT 100
+      RETURN d.id AS id,d.title AS title,d.extractionReport AS report,
+      COUNT { MATCH (e:Entity {documentId:d.id}) } AS entities,
+      COUNT { MATCH (r:Relation {documentId:d.id}) } AS relations,
+      COUNT { MATCH (r:Relation {documentId:d.id}) WHERE EXISTS { MATCH (r)-[:EVIDENCED_BY]->(c) WHERE c.documentId=d.id } } AS cited,
+      COUNT { MATCH (:Chunk {documentId:d.id}) } AS chunks`,
+        { ...access },
+      );
+      const rows = await tx.run(factQuery(visibility), {
+        ...access,
+        documentIds: [],
+        query: '',
+      });
+      const facts = rows.records.map((r) => r.get('fact') as Fact);
+      const entities = await tx.run(
+        `MATCH (e:Entity),(d:Document {id:e.documentId}) WHERE d.status=1 AND ${visibility}
+       RETURN e.id AS id,e.name AS name,e.entityType AS type,d.title AS title,e.identityKey AS identity ORDER BY name LIMIT 1000`,
+        { ...access },
+      );
+      return {
+        documents: quality.records.map((r) => ({
+          id: r.get('id'),
+          title: r.get('title'),
+          report: JSON.parse(r.get('report') ?? 'null'),
+          entities: this.toNumber(r.get('entities')),
+          relations: this.toNumber(r.get('relations')),
+          cited: this.toNumber(r.get('cited')),
+          chunks: this.toNumber(r.get('chunks')),
+        })),
+        entities: entities.records.map((r) => r.toObject()),
+        facts,
+        ...analyze(facts),
+      };
+    });
+  }
+
+  async evidence(id: string, user?: AuthenticatedUser) {
+    const access = await this.graphAccess(user);
+    const data = await this.neo4j.executeRead(async (tx) => {
+      const rows = await tx.run(
+        `MATCH (r:Relation {id:$id})-[:EVIDENCED_BY]->(src),(d:Document {id:r.documentId})
+      WHERE src.documentId=d.id AND d.status=1 AND ${this.documentVisibilityClause()}
+      WITH d,r,src ORDER BY src.chunkIndex LIMIT 1
+      OPTIONAL MATCH (c:Chunk {documentId:d.id}) WHERE src.pageNumber IS NOT NULL AND c.pageNumber=src.pageNumber
+      WITH d,r,src,c ORDER BY c.chunkIndex LIMIT 50
+      RETURN d.title AS title,d.id AS doc,r.evidenceText AS quote,toFloat(src.pageNumber) AS page,
+      src.content AS excerpt,collect(c.content) AS paragraphs`,
+        { ...access, id },
+      );
+      return rows.records[0]?.toObject();
+    });
+    if (!data) throw new NotFoundException('原文不存在或无权查看');
+    return data;
+  }
+
+  async review(dto: ReviewDto, user?: AuthenticatedUser) {
+    const access = await this.graphAccess(user);
+    if (!access.userId) throw new ForbiddenException();
+    const { id, action } = dto;
+    const value = dto.value?.trim() || null;
+    if (['correct', 'rename', 'merge'].includes(action) && !value)
+      throw new BadRequestException('请填写修正内容');
+    const entity = ['merge', 'split', 'rename'].includes(action);
+    const match = entity
+      ? 'MATCH (n:Entity {id:$id})'
+      : 'MATCH (a:Entity)-[:HAS_RELATION]->(n:Relation {id:$id})-[:TO]->(b:Entity)';
+    const write = entity
+      ? action === 'rename'
+        ? 'SET edit.name=$value,n.name=$value,n.identityKey=$key,edit.identityKey=$key'
+        : 'SET edit.identityKey=$key,n.identityKey=$key'
+      : `SET edit.status=$status,n.review=$status,edit.kind=coalesce($value,n.relationType),n.relationType=coalesce($value,n.relationType)
+      WITH a,b,n,edit
+      OPTIONAL MATCH (a)-[old:RELATES]->(b) DELETE old
+      WITH DISTINCT a,b,n,edit
+      CALL { WITH a,b MATCH (a)-[:HAS_RELATION]->(other:Relation)-[:TO]->(b) WHERE coalesce(other.review,'pending') <> 'rejected'
+        MERGE (a)-[:RELATES {type:other.relationType}]->(b) }`;
+    const result = await this.neo4j.executeWrite(async (tx) => {
+      let key: string = randomUUID();
+      if (action === 'merge') {
+        const pair = await tx.run(
+          `MATCH (x:Entity {id:$id}),(y:Entity {id:$value}),(d:Document {id:y.documentId}),(dx:Document {id:x.documentId})
+        WHERE x<>y AND x.entityType=y.entityType AND d.status=1 AND dx.status=1 AND ($isSystemAdmin OR (d.authorId=$userId AND dx.authorId=$userId))
+        WITH x,y,coalesce(y.identityKey,randomUUID()) AS k MERGE (edit:GraphEdit {key:y.id}) SET y.identityKey=k,edit.identityKey=k,edit.actor=$userId,edit.at=datetime() RETURN k`,
+          { ...access, id, value },
+        );
+        if (!pair.records.length)
+          throw new ForbiddenException('只能合并有管理权限的同类型实体');
+        key = String(pair.records[0].get('k'));
+      }
+      const saved = await tx.run(
+        `${match}
+      MATCH (d:Document {id:n.documentId}) WHERE d.status=1 AND ($isSystemAdmin OR d.authorId=$userId)
+      MERGE (edit:GraphEdit {key:$id}) SET edit.actor=$userId,edit.at=datetime()
+      ${write}
+      RETURN n.id AS id`,
+        {
+          ...access,
+          id,
+          key,
+          value: action === 'correct' || action === 'rename' ? value : null,
+          status: action === 'reject' ? 'rejected' : 'approved',
+        },
+      );
+      if (!saved.records.length)
+        throw new ForbiddenException('无权更改该图谱记录');
+      return { id, action };
+    });
+    if (!result) throw new ServiceUnavailableException('图谱未连接');
+    return result;
   }
 
   private async graphAccess(
@@ -962,6 +1111,9 @@ export class GraphViewService {
         target: String(link.target ?? ''),
         label: String(link.label ?? '关联'),
         type: String(link.type ?? 'relates'),
+        ...(link.evidence
+          ? { evidence: link.evidence as KnowledgeGraphLink['evidence'] }
+          : {}),
         value: 1,
       }))
       .filter(

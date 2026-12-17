@@ -132,3 +132,88 @@ describe('graph extraction fallback', () => {
     }
   });
 });
+
+describe('graph evidence', () => {
+  const extract = async (texts: string[], payload?: object) => {
+    const service = new GraphSyncService(
+      {} as never,
+      {} as never,
+      {} as never,
+      {
+        get: () => ({
+          llm: { extractionEnabled: false, chunkBatchSize: 8, maxBatches: 1 },
+        }),
+      } as never,
+    );
+    const mock = jest
+      .spyOn(structured, 'invokeStructuredPrompt')
+      .mockResolvedValue(payload ?? {});
+    try {
+      if (payload) (service as any).llmExtractor = {};
+      return await service['extractEntitiesAndRelations'](
+        'doc',
+        [],
+        texts.map((content, i) => ({ chunkId: 'c' + i, content })) as never,
+      );
+    } finally {
+      mock.mockRestore();
+    }
+  };
+  it('extracts adjacent report fields and work rows without copying contact details', async () => {
+    const result = await extract([
+      '述职人 —— 张三\n\n部门：ABC 创新技术部',
+      '## 李四\n电话: 12345678901\n## 求职岗位:Web前端',
+      '| 公司名称: | 示例公司 | 所在部门: | 技术部 |',
+    ]);
+    expect(result.relations.map((r) => r.relationType)).toEqual([
+      '所属部门',
+      '求职意向',
+      '隶属于',
+    ]);
+    expect(JSON.stringify(result)).not.toContain('12345678901');
+  });
+  it('keeps repeat mentions and only links explicit positive statements', async () => {
+    const result = await extract([
+      '唐帅与杨家是同事。',
+      '姓名：唐帅',
+      '唐帅和杨家不是同事。',
+      '唐帅的同事是不是杨家？',
+      '系统甲依赖于系统乙。',
+      '系统甲不依赖于系统丙。',
+    ]);
+    expect(result.relations.map((r) => r.relationType)).toEqual([
+      '同事',
+      '依赖于',
+    ]);
+    expect(result.entities.find((e) => e.name === '唐帅')?.chunkIds).toEqual([
+      'c0',
+      'c1',
+    ]);
+  });
+  it('binds typed endpoints and exact quotes to this batch only', async () => {
+    const relation = {
+      source: '李明',
+      target: '项目甲',
+      type: '负责',
+      chunkId: 'foreign',
+      evidenceText: '李明负责项目甲',
+    };
+    const result = await extract(['通知：李明负责项目甲。', '项目甲已验收'], {
+      entities: [
+        { name: '李明', type: 'person' },
+        { name: '项目甲', type: 'project' },
+        { name: '虚构人物', type: 'person' },
+      ],
+      relations: [relation, { ...relation, evidenceText: '项目甲由李明负责' }],
+    });
+    expect(result.entities).toHaveLength(2);
+    expect(result.relations).toHaveLength(1);
+    expect(result.relations[0]).toMatchObject({
+      chunkId: 'c0',
+      sourceEntityId: result.entities[0].id,
+      targetEntityId: result.entities[1].id,
+      evidenceStartOffset: 3,
+      evidenceEndOffset: 10,
+    });
+  });
+});

@@ -1,3 +1,4 @@
+import { analyze, factQuery, type Fact } from '../graph/graph-analysis';
 import { Injectable } from '@nestjs/common';
 import neo4j from 'neo4j-driver';
 import { Neo4jService } from '../graph/neo4j.service';
@@ -17,12 +18,16 @@ export class GraphRetrieverService {
    * 1. 从 query 中抽取关键词；
    * 2. 在 Neo4j Entity.name / normalizedName 上做实体命中；
    * 3. 通过 MENTIONED_IN 找实体直接出现过的 Chunk；
-   * 4. 通过 RELATES / Relation / EVIDENCED_BY 找关系证据 Chunk；
+   * 4. 通过 HAS_RELATION / TO / EVIDENCED_BY 找关系证据 Chunk；
    * 5. 最终仍返回 Chunk 级候选，方便和 Hybrid 召回统一融合。
    */
   async retrieve(
     query: string,
-    options: { topK: number; user?: RetrievalUserContext; documentIds?: string[] },
+    options: {
+      topK: number;
+      user?: RetrievalUserContext;
+      documentIds?: string[];
+    },
   ): Promise<RetrievalCandidate[]> {
     // Neo4j 关闭或不可用时直接返回空结果，主检索链路可继续依赖 Hybrid 召回。
     if (!this.neo4j.isEnabled || !(await this.neo4j.ensureConnected())) {
@@ -33,6 +38,49 @@ export class GraphRetrieverService {
     if (!keywords.length) return [];
 
     const rows = await this.neo4j.executeRead(async (tx) => {
+      const params = {
+        keywords,
+        query: query.toLowerCase(),
+        /*
+         * Neo4j 6 的 Bolt 参数会区分 Float / Integer。
+         * LIMIT $limit 必须收到 Neo4j Integer；直接传 JS number 在部分版本里会被编码成 40.0，
+         * 导致 22N03: Expected value to be of type INTEGER。
+         */
+        limit: neo4j.int(this.normalizeLimit(options.topK)),
+        userId: options.user?.userId ?? null,
+        teamIds: options.user?.teamIds ?? [],
+        roleCodes: options.user?.roleCodes ?? [],
+        isSystemAdmin: options.user?.isSystemAdmin ?? false,
+        canSearch:
+          options.user?.permissionCodes?.includes('document:module_view') ||
+          options.user?.permissionCodes?.includes('document:search') ||
+          options.user?.permissionCodes?.includes('document:read_all') ||
+          false,
+        legacyPermissionContext: options.user?.permissionCodes === undefined,
+        documentIds: options.documentIds ?? [],
+      };
+      const paired = new Set<string>();
+      if (
+        (params.canSearch || params.legacyPermissionContext) &&
+        /同事|共同|关系|关联|同时|共事|交集|联系|路径|隶属|任职/.test(query)
+      ) {
+        const matches = await tx.run(
+          factQuery(`($isSystemAdmin = true
+            OR coalesce(d.isPublic, false) = true
+            OR coalesce(d.visibility, 'private') = 'public'
+            OR ($userId IS NOT NULL AND (d.authorId = $userId OR $userId IN coalesce(d.allowedUserIds, [])))
+            OR d.teamId IN $teamIds
+            OR any(teamId IN coalesce(d.allowedTeamIds, []) WHERE teamId IN $teamIds)
+            OR any(roleCode IN coalesce(d.allowedRoleCodes, []) WHERE roleCode IN $roleCodes)
+          )`),
+          params,
+        );
+        const links = matches.records
+          .map((row) => row.get('fact') as Fact)
+          .filter((f) => f?.chunk);
+        for (const path of analyze(links, query).paths)
+          for (const edge of path.edges) if (edge.chunk) paired.add(edge.chunk);
+      }
       const result = await tx.run(
         `
         /*
@@ -65,30 +113,23 @@ export class GraphRetrieverService {
          */
         CALL {
           WITH e
-          OPTIONAL MATCH (e)-[:MENTIONED_IN]->(chunk:Chunk)
-          RETURN chunk,
-                 null AS target,
-                 null AS relationType,
-                 1.0 AS pathScore
-          UNION
+          MATCH (e)-[:MENTIONED_IN]->(chunk:Chunk)
+          RETURN chunk, null AS target, null AS relationType, 1.0 AS pathScore
+          UNION ALL
           WITH e
-          OPTIONAL MATCH (e)-[rel:RELATES]->(target:Entity)
-          OPTIONAL MATCH (e)-[:HAS_RELATION]->(relation:Relation)-[:EVIDENCED_BY]->(chunk:Chunk)
-          RETURN chunk,
-                 target,
-                 coalesce(rel.type, relation.relationType) AS relationType,
-                 coalesce(relation.confidence, 0.75) AS pathScore
-          UNION
+          MATCH (e)-[:HAS_RELATION]->(r:Relation)-[:TO]->(target:Entity)
+          MATCH (r)-[:EVIDENCED_BY]->(chunk:Chunk)
+          WHERE coalesce(r.review,'pending') <> 'rejected' AND chunk.documentId = r.documentId AND e.documentId = r.documentId AND target.documentId = r.documentId
+          RETURN chunk, target, r.relationType AS relationType, coalesce(r.confidence, 0.75) AS pathScore
+          UNION ALL
           WITH e
-          OPTIONAL MATCH (source:Entity)-[rel:RELATES]->(e)
-          OPTIONAL MATCH (source)-[:HAS_RELATION]->(relation:Relation)-[:EVIDENCED_BY]->(chunk:Chunk)
-          RETURN chunk,
-                 source AS target,
-                 coalesce(rel.type, relation.relationType) AS relationType,
-                 coalesce(relation.confidence, 0.7) AS pathScore
+          MATCH (target:Entity)-[:HAS_RELATION]->(r:Relation)-[:TO]->(e)
+          MATCH (r)-[:EVIDENCED_BY]->(chunk:Chunk)
+          WHERE coalesce(r.review,'pending') <> 'rejected' AND chunk.documentId = r.documentId AND e.documentId = r.documentId AND target.documentId = r.documentId
+          RETURN chunk, target, r.relationType AS relationType, coalesce(r.confidence, 0.75) AS pathScore
         }
         WITH e, target, relationType, chunk, entityMatchScore, pathScore
-        WHERE chunk IS NOT NULL
+        WHERE e.documentId = chunk.documentId
         /*
          * 只返回已发布且当前用户可见的图谱证据。
          */
@@ -112,7 +153,16 @@ export class GraphRetrieverService {
              target,
              relationType,
              chunk,
-             (entityMatchScore + pathScore + coalesce(e.confidence, 0.0)) AS graphScore
+             (entityMatchScore + pathScore + coalesce(e.confidence, 0.0)
+              + CASE WHEN chunk.id IN $paired THEN 2.0 ELSE 0.0 END
+              + CASE WHEN target IS NOT NULL AND $query CONTAINS toLower(target.name)
+                     AND $query CONTAINS toLower(e.name) THEN 3.0 ELSE 0.0 END
+              + CASE WHEN size(relationType) >= 2 AND $query CONTAINS toLower(relationType)
+                     THEN 1.0 ELSE 0.0 END) AS graphScore
+        // 同一片段的多条命中路径只保留最高分，避免挤占候选名额。
+        ORDER BY graphScore DESC, e.id, target.id, relationType
+        WITH chunk, head(collect({name:e.name, rel:relationType, score:graphScore})) AS best
+        WITH chunk, best, best.score AS graphScore
         RETURN
           chunk.id AS chunkId,
           chunk.documentId AS documentId,
@@ -126,33 +176,13 @@ export class GraphRetrieverService {
           chunk.buildFingerprint AS buildFingerprint,
           chunk.contentHash AS contentHash,
           chunk.parentChunkId AS parentChunkId,
-          e.name AS entityName,
-          relationType AS relationType,
-          target.name AS targetName,
+          best.name AS entityName,
+          best.rel AS relationType,
           graphScore AS graphScore
         ORDER BY graphScore DESC, chunk.chunkIndex ASC
         LIMIT $limit
         `,
-        {
-          keywords,
-          /*
-           * Neo4j 6 的 Bolt 参数会区分 Float / Integer。
-           * LIMIT $limit 必须收到 Neo4j Integer；直接传 JS number 在部分版本里会被编码成 40.0，
-           * 导致 22N03: Expected value to be of type INTEGER。
-           */
-          limit: neo4j.int(this.normalizeLimit(options.topK)),
-          userId: options.user?.userId ?? null,
-          teamIds: options.user?.teamIds ?? [],
-          roleCodes: options.user?.roleCodes ?? [],
-          isSystemAdmin: options.user?.isSystemAdmin ?? false,
-          canSearch:
-            options.user?.permissionCodes?.includes('document:module_view') ||
-            options.user?.permissionCodes?.includes('document:search') ||
-            options.user?.permissionCodes?.includes('document:read_all') ||
-            false,
-          legacyPermissionContext: options.user?.permissionCodes === undefined,
-          documentIds: options.documentIds ?? [],
-        },
+        { ...params, paired: [...paired] },
       );
 
       // Neo4j driver 返回值可能是 Integer 对象，这里统一转成普通 JS number/string。

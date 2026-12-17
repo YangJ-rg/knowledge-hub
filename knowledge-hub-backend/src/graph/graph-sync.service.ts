@@ -1,3 +1,14 @@
+import { period } from './graph-analysis';
+import type { ManagedTransaction } from 'neo4j-driver';
+type ExtractionReport = {
+  batches: number;
+  completed: number;
+  failed: number;
+  reason: string;
+  modelEntities: number;
+  modelRelations: number;
+};
+import { profileFacts } from './profile-facts';
 import { createHash, randomUUID } from 'crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -67,6 +78,7 @@ interface GraphEntity {
   confidence: number;
   blockId: string | null;
   chunkId: string | null;
+  chunkIds: string[];
 }
 
 interface GraphRelation {
@@ -205,25 +217,27 @@ export class GraphSyncService {
   }
 
   private async deleteDocumentGraphNodes(documentId: string) {
-    await this.neo4j.executeWrite(async (tx) => {
-      await tx.run(
-        `
+    await this.neo4j.executeWrite((tx) => this.clearGraph(tx, documentId));
+    this.logger.log(`Neo4j 文档图谱已删除：documentId=${documentId}`);
+  }
+
+  private async clearGraph(tx: ManagedTransaction, documentId: string) {
+    await tx.run(
+      `
         MATCH (node)
         WHERE (node:Document AND node.id = $documentId)
            OR node.documentId = $documentId
         DETACH DELETE node
         `,
-        { documentId },
-      );
-      await tx.run(`
+      { documentId },
+    );
+    await tx.run(`
         MATCH (ce:CanonicalEntity)
         WHERE NOT EXISTS {
           MATCH (:Entity)-[:CANONICAL]->(ce)
         }
         DETACH DELETE ce
       `);
-    });
-    this.logger.log(`Neo4j 文档图谱已删除：documentId=${documentId}`);
   }
 
   private async syncDocumentGraph(
@@ -327,13 +341,12 @@ export class GraphSyncService {
     let entities: GraphEntity[] = [];
     let relations: GraphRelation[] = [];
     try {
-      ({ entities, relations } = await this.extractEntitiesAndRelations(
-        doc.id,
-        blocks,
-        chunks,
-      ));
-      await this.deleteDocumentGraph(doc.id, pipelineRunId, retryCount, false);
-      await this.neo4j.executeWrite(async (tx) => {
+      let extractionComplete: boolean;
+      let report: ExtractionReport;
+      ({ entities, relations, extractionComplete, report } =
+        await this.extractEntitiesAndRelations(doc.id, blocks, chunks));
+      const written = await this.neo4j.executeWrite(async (tx) => {
+        await this.clearGraph(tx, doc.id);
         await tx.run(
           `
         MERGE (d:Document {id: $id})
@@ -353,11 +366,15 @@ export class GraphSyncService {
             d.contentVersion = $contentVersion,
             d.buildId = $buildId,
             d.buildFingerprint = $buildFingerprint,
+            d.extractionReport = $report,
+            d.extractionComplete = $extractionComplete,
             d.parserProvider = $parserProvider,
             d.updatedAt = datetime()
         `,
           {
             id: doc.id,
+            extractionComplete,
+            report: JSON.stringify(report),
             title: doc.title,
             summary: doc.summary ?? null,
             categoryId: doc.categoryId ?? null,
@@ -587,70 +604,10 @@ export class GraphSyncService {
           }
         }
 
-        for (const entity of entities) {
-          await tx.run(
-            `
-          MERGE (e:Entity {id: $id})
-          SET e.documentId = $documentId,
-              e.name = $name,
-              e.normalizedName = $normalizedName,
-              e.canonicalKey = $canonicalKey,
-              e.entityType = $entityType,
-              e.source = $source,
-              e.confidence = $confidence,
-              e.updatedAt = datetime()
-          MERGE (ce:CanonicalEntity {key: $canonicalKey})
-          SET ce.name = $normalizedName,
-              ce.entityType = $entityType,
-              ce.updatedAt = datetime()
-          MERGE (e)-[:CANONICAL]->(ce)
-          WITH e
-          OPTIONAL MATCH (b:Block {id: $blockId})
-          FOREACH (_ IN CASE WHEN b IS NULL THEN [] ELSE [1] END |
-            MERGE (e)-[:MENTIONED_IN]->(b)
-          )
-          WITH e
-          OPTIONAL MATCH (c:Chunk {id: $chunkId})
-          FOREACH (_ IN CASE WHEN c IS NULL THEN [] ELSE [1] END |
-            MERGE (e)-[:MENTIONED_IN]->(c)
-          )
-          `,
-            entity,
-          );
-        }
-
-        for (const relation of relations) {
-          await tx.run(
-            `
-          MATCH (s:Entity {id: $sourceEntityId})
-          MATCH (t:Entity {id: $targetEntityId})
-          MERGE (r:Relation {id: $id})
-          SET r.documentId = $documentId,
-              r.relationType = $relationType,
-              r.source = $source,
-              r.confidence = $confidence,
-              r.evidenceText = $evidenceText,
-              r.evidenceStartOffset = $evidenceStartOffset,
-              r.evidenceEndOffset = $evidenceEndOffset,
-              r.updatedAt = datetime()
-          MERGE (s)-[:RELATES {type: $relationType}]->(t)
-          MERGE (s)-[:HAS_RELATION]->(r)
-          MERGE (r)-[:TO]->(t)
-          WITH r
-          OPTIONAL MATCH (b:Block {id: $blockId})
-          FOREACH (_ IN CASE WHEN b IS NULL THEN [] ELSE [1] END |
-            MERGE (r)-[:EVIDENCED_BY]->(b)
-          )
-          WITH r
-          OPTIONAL MATCH (c:Chunk {id: $chunkId})
-          FOREACH (_ IN CASE WHEN c IS NULL THEN [] ELSE [1] END |
-            MERGE (r)-[:EVIDENCED_BY]->(c)
-          )
-          `,
-            relation,
-          );
-        }
+        await this.writeFacts(tx, entities, relations);
+        return true;
       });
+      if (!written) throw new Error('图谱未写入，Neo4j 连接中断');
 
       await this.buildStatusService.markSuccess({
         id: statusId,
@@ -675,11 +632,122 @@ export class GraphSyncService {
     );
   }
 
+  /** 仅本地、增量补齐没有模型结果的存量图谱。 */
+  async supplementLocal(tx: ManagedTransaction) {
+    if (this.kgConfig.llm.extractionEnabled || this.llmExtractor)
+      throw new Error('仅允许本地规则模式');
+    const rows =
+      await tx.run(`MATCH (d:Document) WHERE d.status=1 AND d.extractionReport IS NULL
+    AND NOT EXISTS { MATCH (:Entity {documentId:d.id,source:'llm'}) }
+    MATCH (c:Chunk {documentId:d.id}) WITH d,c ORDER BY c.chunkIndex
+    RETURN d.id AS id,collect({chunkId:c.id,content:c.content,heading:c.heading}) AS chunks`);
+    let count = 0;
+    for (const row of rows.records) {
+      const id = String(row.get('id'));
+      const data = await this.extractEntitiesAndRelations(
+        id,
+        [],
+        row.get('chunks') as DocumentChunk[],
+      );
+      await this.writeFacts(tx, data.entities, data.relations);
+      await tx.run(
+        'MATCH (d:Document {id:$id}) SET d.extractionReport=$report,d.extractionComplete=false',
+        { id, report: JSON.stringify(data.report) },
+      );
+      count++;
+    }
+    return count;
+  }
+  private async writeFacts(
+    tx: ManagedTransaction,
+    entities: GraphEntity[],
+    relations: GraphRelation[],
+  ) {
+    for (const entity of entities) {
+      await tx.run(
+        `
+          MERGE (e:Entity {id: $id})
+          SET e.documentId = $documentId,
+              e.name = $name,
+              e.normalizedName = $normalizedName,
+              e.canonicalKey = $canonicalKey,
+              e.entityType = $entityType,
+              e.source = $source,
+              e.confidence = $confidence,
+              e.updatedAt = datetime()
+          WITH e
+          OPTIONAL MATCH (edit:GraphEdit {key:$id})
+          SET e.name=coalesce(edit.name,e.name), e.identityKey=edit.identityKey
+          WITH e
+          MERGE (ce:CanonicalEntity {key: $canonicalKey})
+          SET ce.name = $normalizedName,
+              ce.entityType = $entityType,
+              ce.updatedAt = datetime()
+          MERGE (e)-[:CANONICAL]->(ce)
+          WITH e
+          OPTIONAL MATCH (b:Block {id: $blockId})
+          FOREACH (_ IN CASE WHEN b IS NULL THEN [] ELSE [1] END |
+            MERGE (e)-[:MENTIONED_IN]->(b)
+          )
+          WITH e
+          UNWIND $chunkIds AS cid
+          MATCH (c:Chunk {id: cid, documentId: $documentId})
+          MERGE (e)-[:MENTIONED_IN]->(c)
+          `,
+        entity,
+      );
+    }
+
+    for (const relation of relations) {
+      await tx.run(
+        `
+          MATCH (s:Entity {id: $sourceEntityId})
+          MATCH (t:Entity {id: $targetEntityId})
+          MERGE (r:Relation {id: $id})
+          SET r.documentId = $documentId,
+              r.relationType = $relationType,
+              r.source = $source,
+              r.confidence = $confidence,
+              r.evidenceText = $evidenceText,
+              r.evidenceStartOffset = $evidenceStartOffset,
+              r.evidenceEndOffset = $evidenceEndOffset,
+              r.updatedAt = datetime()
+          WITH s,t,r
+          OPTIONAL MATCH (edit:GraphEdit {key:$id})
+          SET r.startYear=$startYear,r.endYear=$endYear,r.review=edit.status,r.relationType=coalesce(edit.kind,r.relationType)
+          FOREACH (_ IN CASE WHEN r.review='rejected' THEN [] ELSE [1] END | MERGE (s)-[:RELATES {type: r.relationType}]->(t))
+          MERGE (s)-[:HAS_RELATION]->(r)
+          MERGE (r)-[:TO]->(t)
+          WITH r
+          OPTIONAL MATCH (b:Block {id: $blockId})
+          FOREACH (_ IN CASE WHEN b IS NULL THEN [] ELSE [1] END |
+            MERGE (r)-[:EVIDENCED_BY]->(b)
+          )
+          WITH r
+          OPTIONAL MATCH (c:Chunk {id: $chunkId, documentId: $documentId})
+          FOREACH (_ IN CASE WHEN c IS NULL THEN [] ELSE [1] END |
+            MERGE (r)-[:EVIDENCED_BY]->(c)
+          )
+          `,
+        {
+          ...relation,
+          startYear: period(relation.evidenceText ?? '').start ?? null,
+          endYear: period(relation.evidenceText ?? '').end ?? null,
+        },
+      );
+    }
+  }
+
   private async extractEntitiesAndRelations(
     documentId: string,
     blocks: GraphBlock[],
     chunks: DocumentChunk[],
-  ): Promise<{ entities: GraphEntity[]; relations: GraphRelation[] }> {
+  ): Promise<{
+    entities: GraphEntity[];
+    relations: GraphRelation[];
+    extractionComplete: boolean;
+    report: ExtractionReport;
+  }> {
     const entityByKey = new Map<string, GraphEntity>();
     const relations: GraphRelation[] = [];
 
@@ -697,7 +765,11 @@ export class GraphSyncService {
 
       const key = `${entityType}:${normalizedName}`;
       const existing = entityByKey.get(key);
-      if (existing) return existing;
+      if (existing) {
+        if (chunkId && !existing.chunkIds.includes(chunkId))
+          existing.chunkIds.push(chunkId);
+        return existing;
+      }
 
       const entity: GraphEntity = {
         id: this.entityId(documentId, entityType, normalizedName),
@@ -710,6 +782,7 @@ export class GraphSyncService {
         confidence: confidence ?? (source === 'heading' ? 0.9 : 0.72),
         blockId,
         chunkId,
+        chunkIds: chunkId ? [chunkId] : [],
       };
       entityByKey.set(key, entity);
 
@@ -717,6 +790,113 @@ export class GraphSyncService {
     };
 
     for (const chunk of chunks) {
+      for (const fact of profileFacts(chunk.content)) {
+        const from = addEntity(
+          fact.left,
+          fact.leftType,
+          'rule',
+          null,
+          chunk.chunkId,
+        );
+        const to = addEntity(
+          fact.right,
+          fact.rightType,
+          'rule',
+          null,
+          chunk.chunkId,
+        );
+        if (!from || !to || from.id === to.id) continue;
+        const start = chunk.content.indexOf(fact.quote);
+        const evidenceText =
+          fact.kind === '求职意向'
+            ? fact.quote.replace(/(?:电话|手机)[：:][^\n]*/u, '…')
+            : fact.quote;
+        relations.push({
+          id: this.relationId(
+            documentId,
+            from.id,
+            to.id,
+            fact.kind,
+            evidenceText,
+          ),
+          sourceEntityId: from.id,
+          targetEntityId: to.id,
+          documentId,
+          relationType: fact.kind,
+          source: 'rule',
+          confidence: 0.9,
+          evidenceText,
+          evidenceStartOffset: start,
+          evidenceEndOffset: start + fact.quote.length,
+          blockId: null,
+          chunkId: chunk.chunkId,
+        });
+      }
+      // 仅识别明确陈述和结构化字段，避免把同页出现或问句当成关系。
+      for (const raw of chunk.content.split(/[。；\n]/u)) {
+        const line = raw.trim();
+        const field = line.match(
+          /^(姓名|部门|公司|项目名称|负责人|所属部门)[：:]\s*([\p{L}0-9._-]{2,40})$/u,
+        );
+        if (field) {
+          const types: Record<string, string> = {
+            姓名: 'person',
+            负责人: 'person',
+            部门: 'department',
+            所属部门: 'department',
+            公司: 'organization',
+            项目名称: 'project',
+          };
+          addEntity(field[2], types[field[1]], 'rule', null, chunk.chunkId);
+        }
+        const fact = period(line).start
+          ? null
+          : line.match(
+              /^([\p{L}0-9._-]{2,20})(任职于|隶属于|依赖于)([\p{L}0-9._-]{2,36})$/u,
+            );
+        const pair =
+          line.match(
+            /^([\p{Script=Han}]{2,4})(?:和|与)([\p{Script=Han}]{2,4})是同事$/u,
+          ) ??
+          line.match(
+            /^([\p{Script=Han}]{2,4})的同事是([\p{Script=Han}]{2,4})$/u,
+          );
+        if (
+          (!pair && !fact) ||
+          /不是|是否|如果|假设|可能|据说|吗$|谁$|我们|他们|不$|并非|曾经|不再|例如|什么|哪个|哪里|尚未|没有/.test(
+            line,
+          )
+        )
+          continue;
+        if (fact && /不$|未$|非$|曾$|将$|或$/.test(fact[1])) continue;
+        const [left, right, kind, leftType, rightType] = pair
+          ? [pair[1], pair[2], '同事', 'person', 'person']
+          : [
+              fact![1],
+              fact![3],
+              fact![2],
+              fact![2] === '任职于' ? 'person' : 'entity',
+              fact![2] === '任职于' ? 'organization' : 'entity',
+            ];
+        const from = addEntity(left, leftType, 'rule', null, chunk.chunkId);
+        const to = addEntity(right, rightType, 'rule', null, chunk.chunkId);
+        if (!from || !to || from.id === to.id) continue;
+        const start = chunk.content.indexOf(line);
+        relations.push({
+          id: this.relationId(documentId, from.id, to.id, kind, line),
+          sourceEntityId: from.id,
+          targetEntityId: to.id,
+          documentId,
+          relationType: kind,
+          source: 'rule',
+          confidence: 0.9,
+          evidenceText: line,
+          evidenceStartOffset: start,
+          evidenceEndOffset: start + line.length,
+          blockId: null,
+          chunkId: chunk.chunkId,
+        });
+      }
       if (!chunk.heading) continue;
       addEntity(chunk.heading, 'section', 'heading', null, chunk.chunkId);
     }
@@ -773,14 +953,31 @@ export class GraphSyncService {
       }
     }
 
-    await this.appendLlmEntitiesAndRelations({
+    const report: ExtractionReport = {
+      batches: 0,
+      completed: 0,
+      failed: 0,
+      reason: '',
+      modelEntities: 0,
+      modelRelations: 0,
+    };
+    const extractionComplete = await this.appendLlmEntitiesAndRelations({
+      report,
       documentId,
       chunks,
       addEntity,
       relations,
     });
 
-    return { entities: [...entityByKey.values()], relations };
+    const distinct = new Map(
+      relations.map((r) => [JSON.stringify([r.id, r.chunkId, r.blockId]), r]),
+    );
+    return {
+      entities: [...entityByKey.values()],
+      relations: [...distinct.values()],
+      extractionComplete,
+      report,
+    };
   }
 
   private createLlmExtractor() {
@@ -806,6 +1003,7 @@ export class GraphSyncService {
   }
 
   private async appendLlmEntitiesAndRelations(args: {
+    report?: ExtractionReport;
     documentId: string;
     chunks: DocumentChunk[];
     addEntity: (
@@ -818,7 +1016,20 @@ export class GraphSyncService {
     ) => GraphEntity | null;
     relations: GraphRelation[];
   }) {
-    if (!this.llmExtractor) return;
+    const report = args.report ?? {
+      batches: 0,
+      completed: 0,
+      failed: 0,
+      reason: '',
+      modelEntities: 0,
+      modelRelations: 0,
+    };
+    if (!this.llmExtractor) {
+      report.reason = this.kgConfig.llm.extractionEnabled
+        ? '未配置图谱模型密钥'
+        : '仅规则抽取';
+      return !this.kgConfig.llm.extractionEnabled;
+    }
 
     const batchSize = Math.max(this.kgConfig.llm.chunkBatchSize, 1);
     const maxBatches = Math.max(this.kgConfig.llm.maxBatches, 1);
@@ -828,7 +1039,7 @@ export class GraphSyncService {
         text: chunk.content.slice(0, 1200),
       }))
       .filter((chunk) => chunk.text.trim());
-    if (!llmChunks.length) return;
+    if (!llmChunks.length) return true;
 
     const batches: (typeof llmChunks)[] = [];
     for (
@@ -839,9 +1050,13 @@ export class GraphSyncService {
       batches.push(llmChunks.slice(i, i + batchSize));
     }
 
+    report.batches = Math.ceil(llmChunks.length / batchSize);
     const deadline = Date.now() + 60000;
     for (const [batchIndex, batch] of batches.entries()) {
-      if (Date.now() >= deadline) break;
+      if (Date.now() >= deadline) {
+        report.reason = '总时间预算耗尽';
+        return false;
+      }
       try {
         const payload =
           await invokeStructuredPrompt<GraphExtractionStructuredOutput>(
@@ -856,17 +1071,47 @@ export class GraphSyncService {
               ),
             },
           );
-        if (!payload) continue;
+        if (
+          !payload ||
+          !Array.isArray(payload.entities) ||
+          !Array.isArray(payload.relations)
+        )
+          throw new Error('invalid structure');
+        const before = args.relations.length;
 
-        this.appendLlmPayload(payload, args);
+        this.appendLlmPayload(payload, args, batch);
+        report.modelEntities += payload.entities.filter(
+          (e) => e?.name && batch.some((c) => c.text.includes(e.name)),
+        ).length;
+        report.modelRelations += args.relations.length - before;
+        report.completed++;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
+        report.failed = batchIndex + 1;
+        report.reason = /429|quota/i.test(message)
+          ? '限流或额度不足'
+          : /401|403/.test(message)
+            ? '鉴权失败'
+            : /timeout|timed out|abort/i.test(message)
+              ? '模型超时'
+              : /structure|json|parse/i.test(message)
+                ? '结构化输出无效'
+                : '模型调用异常';
         this.logger.warn(
-          `LLM 图谱抽取失败，已保留规则抽取结果：batch=${batchIndex}, ${message}`,
+          `LLM 图谱抽取失败，已保留规则抽取结果：batch=${report.failed}, ${report.reason}`,
         );
-        break; // 模型不可用时停止后续批次，及时写入规则与文档结构图谱。
+        return false; // 模型不可用时停止后续批次，及时写入规则与文档结构图谱。
       }
     }
+    if (report.completed < report.batches) {
+      report.reason = '达到批次上限';
+      return false;
+    }
+    if (!report.modelEntities && !report.modelRelations) {
+      report.reason = '没有通过原文校验的模型结果';
+      return false;
+    }
+    return true;
   }
 
   private appendLlmPayload(
@@ -883,20 +1128,29 @@ export class GraphSyncService {
       ) => GraphEntity | null;
       relations: GraphRelation[];
     },
+    batch: Array<{ chunkId: string; text: string }>,
   ) {
+    const types = new Map<string, string>();
     for (const item of Array.isArray(payload.entities)
       ? payload.entities
       : []) {
       if (!item || typeof item !== 'object') continue;
       const entity = item as Record<string, unknown>;
-      args.addEntity(
-        String(entity.name ?? ''),
-        String(entity.type ?? 'entity'),
-        'llm',
-        null,
-        typeof entity.chunkId === 'string' ? entity.chunkId : null,
-        this.normalizeConfidence(entity.confidence, 0.7),
-      );
+      const name = String(entity.name ?? '').trim();
+      const type = String(entity.type ?? 'entity').trim() || 'entity';
+      if (!name) continue;
+      for (const chunk of batch) {
+        if (!chunk.text.includes(name)) continue;
+        types.set(name, type);
+        args.addEntity(
+          name,
+          type,
+          'llm',
+          null,
+          chunk.chunkId,
+          this.normalizeConfidence(entity.confidence, 0.7),
+        );
+      }
     }
 
     for (const item of Array.isArray(payload.relations)
@@ -905,31 +1159,48 @@ export class GraphSyncService {
       if (!item || typeof item !== 'object') continue;
       const relation = item as Record<string, unknown>;
       const confidence = this.normalizeConfidence(relation.confidence, 0.65);
-      const chunkId =
-        typeof relation.chunkId === 'string' ? relation.chunkId : null;
+      const left = String(relation.source ?? '').trim();
+      const right = String(relation.target ?? '').trim();
+      const evidenceText = String(relation.evidenceText ?? '').trim();
+      if (
+        !left ||
+        !right ||
+        !evidenceText.includes(left) ||
+        !evidenceText.includes(right)
+      )
+        continue;
+      const matches = batch.filter((c) => c.text.includes(evidenceText));
+      const chunk =
+        matches.find((c) => c.chunkId === relation.chunkId) ??
+        (matches.length === 1 ? matches[0] : undefined);
+      if (!chunk) continue;
+      const chunkId = chunk.chunkId;
+      const start = chunk.text.indexOf(evidenceText);
+      const relationType = String(relation.type ?? '').trim();
+      if (
+        !relationType ||
+        (relationType === '同事' &&
+          (!evidenceText.includes('同事') ||
+            /不是|并非|是否|[?？]/.test(evidenceText)))
+      )
+        continue;
       const source = args.addEntity(
-        String(relation.source ?? ''),
-        'entity',
+        left,
+        types.get(left) ?? 'entity',
         'llm',
         null,
         chunkId,
         confidence,
       );
       const target = args.addEntity(
-        String(relation.target ?? ''),
-        'entity',
+        right,
+        types.get(right) ?? 'entity',
         'llm',
         null,
         chunkId,
         confidence,
       );
       if (!source || !target || source.id === target.id) continue;
-
-      const evidenceText =
-        typeof relation.evidenceText === 'string'
-          ? relation.evidenceText
-          : null;
-      const relationType = String(relation.type ?? 'related_to');
       args.relations.push({
         id: this.relationId(
           args.documentId,
@@ -945,8 +1216,8 @@ export class GraphSyncService {
         source: 'llm',
         confidence,
         evidenceText,
-        evidenceStartOffset: null,
-        evidenceEndOffset: null,
+        evidenceStartOffset: start,
+        evidenceEndOffset: start + evidenceText.length,
         blockId: null,
         chunkId,
       });
@@ -967,7 +1238,7 @@ export class GraphSyncService {
     const counts = await this.neo4j.executeRead(async (tx) => {
       const result = await tx.run(
         `
-        MATCH (d:Document {id: $documentId, buildFingerprint: $buildFingerprint})
+        MATCH (d:Document {id: $documentId, buildFingerprint: $buildFingerprint, extractionComplete: true})
         OPTIONAL MATCH (c:Chunk {documentId: $documentId, buildFingerprint: $buildFingerprint})
         OPTIONAL MATCH (b:Block {documentId: $documentId})
         OPTIONAL MATCH (a:Asset {documentId: $documentId})
@@ -1046,7 +1317,7 @@ export class GraphSyncService {
     return this.hash(
       JSON.stringify({
         documentFingerprint,
-        extractionVersion: 2,
+        extractionVersion: 4,
         llmExtractionEnabled: this.kgConfig.llm.extractionEnabled,
         llmModel: this.kgConfig.llm.extractionEnabled
           ? this.kgConfig.llm.model

@@ -5,6 +5,7 @@ export const RAG_ANSWER_PROMPT = ChatPromptTemplate.fromMessages([
     'system',
     [
       '你是知识库问答助手。只能基于给定证据回答，不要编造。回答中必须使用 [1]、[2] 这样的引用编号。若证据不足，明确说明“当前知识库证据不足”。',
+      '人物关系要区分原文明示与间接线索，分别引用每条路径的原文。仅同名、同机构、同项目或年份重叠均不能断言两人是同事，缺少任职时间时明确说明。',
       '{conversationInstruction}',
       '{shortTermMemoryInstruction}',
       '{memoryInstruction}',
