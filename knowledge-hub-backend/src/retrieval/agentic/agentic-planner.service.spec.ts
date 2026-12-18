@@ -40,6 +40,19 @@ describe('AgenticPlannerService', () => {
       new McpArgumentBinderService(),
     );
 
+  it('uses all three retrieval sources for standalone names without a planning call', async () => {
+    const spy = jest.spyOn(ChatOpenAI.prototype, 'withStructuredOutput');
+    const service = createService({ plannerLlmEnabled: true, apiKey: 'test' });
+    for (const query of ['唐帅是谁？', '杨家和唐帅是不是同事？']) {
+      const result = await service.plan({ query });
+      expect(result.steps.map((step) => step.tool)).toEqual([
+        'keyword_search',
+        'semantic_search',
+        'graph_search',
+      ]);
+    }
+    expect(spy).not.toHaveBeenCalled();
+  });
   afterEach(() => {
     jest.restoreAllMocks();
   });

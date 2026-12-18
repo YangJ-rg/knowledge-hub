@@ -1082,31 +1082,10 @@ button {
   margin-top: 7px;
 }
 
-.message-turn-meta time,
-.message-duration {
+.message-turn-meta time {
   color: #8e959f;
   font-size: 11px;
   line-height: 1.4;
-}
-
-.message-duration {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.message-duration::before {
-  width: 4px;
-  height: 4px;
-  background: #72a5ec;
-  border-radius: 8px;
-  content: "";
-}
-
-.message-turn-meta time:not(:first-child)::before {
-  margin-right: 8px;
-  color: #c6ced9;
-  content: "·";
 }
 
 .chat-welcome {

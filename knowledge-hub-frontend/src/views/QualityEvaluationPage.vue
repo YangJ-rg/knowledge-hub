@@ -648,9 +648,6 @@ onBeforeUnmount(() => pollTimer && clearInterval(pollTimer));
             <h1>质量评估</h1>
             <p>维护测试集并运行 RAG 回归实验</p>
           </div>
-          <el-button type="primary" circle title="新建评估实验" @click="openCreateExperiment">
-            <el-icon><Plus /></el-icon>
-          </el-button>
         </div>
 
         <div v-loading="loading" class="experiment-list">

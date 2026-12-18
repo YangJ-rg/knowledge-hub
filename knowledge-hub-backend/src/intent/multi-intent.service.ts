@@ -66,7 +66,16 @@ export class MultiIntentService {
 
   /** @description 普通请求解析为计划，单意图返回 null 以保持原有流式体验。 */
   async tryRun(dto: AskDocumentDto, options: IntentOptions) {
-    const plan = await this.langfuse.span(
+    const plan = await this.parsePlan(dto, options);
+    if (!plan) return null;
+    return this.runPlan(dto, plan, options);
+  }
+
+  parsePlan(
+    dto: AskDocumentDto,
+    options: Pick<IntentOptions, 'context' | 'rewrittenQuery' | 'signal'>,
+  ) {
+    return this.langfuse.span(
       'intent.parse',
       {
         input: { query: dto.query, rewrittenQuery: options.rewrittenQuery },
@@ -80,8 +89,6 @@ export class MultiIntentService {
           options.signal,
         ),
     );
-    if (!plan) return null;
-    return this.runPlan(dto, plan, options);
   }
 
   /** @description 校验后的任务通过真实内部服务执行，不递归调用完整聊天入口。 */

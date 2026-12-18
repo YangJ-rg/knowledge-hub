@@ -62,6 +62,7 @@ export interface ConversationContextCompressionStatus {
 export interface ConversationContextLifecycleOptions {
   onCompressionStatus?: (status: ConversationContextCompressionStatus) => void;
   additionalQueryContext?: string;
+  skipRewrite?: boolean;
   signal?: AbortSignal;
 }
 
@@ -132,7 +133,10 @@ export class ConversationContextService {
           contextTokens: assembled.estimatedTokens,
         },
       },
-      () => this.rewriteQuery(normalizedQuery, rewriteContext),
+      () =>
+        lifecycle.skipRewrite
+          ? Promise.resolve({ query: normalizedQuery, changed: false })
+          : this.rewriteQuery(normalizedQuery, rewriteContext),
       'chain',
     );
 

@@ -84,3 +84,40 @@ it('hides an empty failed reply and keeps its error in the originating session',
   await switchTo(1);
   expect(wrapper.find('.stream-error').exists()).toBe(false);
 });
+
+it('displays completed text immediately without waiting for typewriter ticks', async () => {
+  let finish;
+  const chat = await openPage([pending], [], () => new Promise(resolve => { finish = resolve; }));
+  const text = '完整回答'.repeat(120);
+  chat.messages.value.push({ id: 'stream', role: 'assistant', parts: [{ type: 'text', text }] });
+  chat.messages.value.at(-1).parts.push({ type: 'data-done', data: { answer: text } });
+  await flushPromises();
+  expect(wrapper.get('.assistant .bubble').text()).toContain(text);
+  expect(wrapper.find('.processing-elapsed-status').exists()).toBe(false);
+  finish();
+  await flushPromises();
+});
+
+it('counts only until the first text and hides elapsed time thereafter', async () => {
+  let finish;
+  const chat = await openPage([pending], [], () => new Promise(resolve => { finish = resolve; }));
+  chat.messages.value.push({ id: 'reply', role: 'assistant', parts: [] });
+  await flushPromises();
+  expect(wrapper.find('.processing-elapsed-status').exists()).toBe(true);
+  expect(wrapper.text()).toMatch(/已处理 \d+s/);
+  const cleared = vi.spyOn(window, 'clearInterval');
+  const parts = chat.messages.value.at(-1).parts;
+  parts.push({ type: 'text', text: '答' });
+  await flushPromises();
+  expect(wrapper.find('.processing-elapsed-status').exists()).toBe(false);
+  expect(cleared).toHaveBeenCalled();
+  cleared.mockRestore();
+  expect(wrapper.text()).not.toContain('已处理');
+  expect(wrapper.text()).not.toContain('正在检索');
+  parts.push({ type: 'data-done', data: { answer: '答', durationMs: 6100 } });
+  await flushPromises();
+  expect(wrapper.text()).not.toContain('用时');
+  expect(wrapper.find('.assistant time').exists()).toBe(true);
+  finish();
+  await flushPromises();
+});

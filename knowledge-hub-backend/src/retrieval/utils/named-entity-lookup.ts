@@ -56,3 +56,22 @@ export function isNamedRelationshipQuery(query: string): boolean {
       )
   );
 }
+
+/** 只加速不依赖历史指代的单一人物问题。 */
+export function isStandaloneLookup(query: string): boolean {
+  if (
+    /公司|企业|部门|项目|团队|组织|平台|机构|系统|经理|负责人|同事是谁/.test(
+      query,
+    )
+  )
+    return false;
+  if (isNamedRelationshipQuery(query)) return true;
+  const subject = namedEntitySubject(query);
+  return (
+    !!subject &&
+    /^[\p{Script=Han}]{2,4}$/u.test(subject) &&
+    !/他|她|它|我|你|您|这|那|上述|前者|后者|刚才|之前|前面|上面|提到|其中|该|其|谁|哪个|什么|他们|双方|两人|第二|第一|查询|调用|执行|清除|再|和|与|及|然后|同时|并/.test(
+      subject,
+    )
+  );
+}

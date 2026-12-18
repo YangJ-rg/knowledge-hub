@@ -85,20 +85,24 @@ describe('relationship lookup', () => {
       }),
     ).toBeNull();
   });
-  it.each([original, '唐帅的同事是不是杨家？', '请问杨家与唐帅有什么关系？'])(
-    'avoids planning a single relationship query %s',
-    async (text) => {
-      const getRuntime = jest.fn();
-      const parser = new MultiIntentParserService(
-        { get: () => undefined } as never,
-        { getRuntime } as never,
-      );
-      expect(await parser.parse(text, '改写后附加了公司信息', '')).toBeNull();
-      expect(getRuntime).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    original,
+    '唐帅的同事是不是杨家？',
+    '请问杨家与唐帅有什么关系？',
+    '唐帅是谁？',
+  ])('avoids planning a single relationship query %s', async (text) => {
+    const getRuntime = jest.fn();
+    const parser = new MultiIntentParserService(
+      { get: () => undefined } as never,
+      { getRuntime } as never,
+    );
+    expect(await parser.parse(text, '改写后附加了公司信息', '')).toBeNull();
+    expect(getRuntime).not.toHaveBeenCalled();
+  });
   it.each([
     '他和她是不是同事？',
+    '上面的人是谁？',
+    '张三是谁？然后翻译成英文',
     '杨家和他是不是同事？',
     '翻译杨家和唐帅是不是同事？',
     '记住杨家和唐帅是不是同事？',

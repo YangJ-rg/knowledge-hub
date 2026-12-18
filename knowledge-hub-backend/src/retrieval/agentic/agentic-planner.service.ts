@@ -1,3 +1,4 @@
+import { isStandaloneLookup } from '../utils/named-entity-lookup';
 import {
   PromptTokenBudget,
   registerPromptBudget,
@@ -63,6 +64,14 @@ export class AgenticPlannerService {
    * 不直接执行检索，也不改写最终答案，这样可以把“智能决策”和“工程可控执行”分开。
    */
   async plan(input: AgenticPlanInput): Promise<AgenticRound> {
+    // 无外部候选且能覆盖三路时，首轮无需模型选择工具。补检仍由原 Planner 决策。
+    if (
+      !input.previousObservations?.length &&
+      !input.mcpTools?.length &&
+      this.maxToolsPerRound() >= 3 &&
+      isStandaloneLookup(input.query)
+    )
+      return this.rulePlan(input);
     if (!this.canUseLlm()) return this.rulePlan(input);
 
     try {
@@ -120,10 +129,11 @@ export class AgenticPlannerService {
     }
 
     const steps: AgenticToolStep[] = [];
-    if (this.hasExactSignal(input.query)) {
+    const lookup = isStandaloneLookup(input.query);
+    if (lookup || this.hasExactSignal(input.query)) {
       steps.push({
         tool: 'keyword_search',
-        query: this.extractExactQuery(input.query),
+        query: lookup ? input.query : this.extractExactQuery(input.query),
         subQuestion: '先确认核心实体或编号对应的原始片段',
         expectedEvidence: '包含精确实体名、编号或文件名的 chunk',
         dependsOn: null,
@@ -131,7 +141,7 @@ export class AgenticPlannerService {
       });
     }
 
-    if (this.hasSemanticSignal(input.query) || !steps.length) {
+    if (lookup || this.hasSemanticSignal(input.query) || !steps.length) {
       steps.push({
         tool: 'semantic_search',
         query: input.query,
@@ -142,7 +152,7 @@ export class AgenticPlannerService {
       });
     }
 
-    if (this.hasGraphSignal(input.query)) {
+    if (lookup || this.hasGraphSignal(input.query)) {
       steps.push({
         tool: 'graph_search',
         query: input.query,

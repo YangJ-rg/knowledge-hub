@@ -181,7 +181,8 @@ async function saveModelConfig(item) {
   }
 }
 const contextCompressionMessage = ref('');
-const processingElapsedSeconds = ref(0);
+const waitingSince = ref(0);
+const waitingSeconds = ref(0);
 const processingStageMessage = ref('请稍后，正在检索中');
 const codeDrawerVisible = ref(false);
 const activeCodeCitation = ref(null);
@@ -189,8 +190,6 @@ const activePendingQuestion = ref(null);
 const stopRequested = ref(false);
 const stoppingAnswer = ref(false);
 const recoveringPendingQuestion = ref(false);
-let processingTimer = null;
-let processingStartedAt = 0;
 let conversationOpenRevision = 0;
 let chatInitializationPromise = Promise.resolve();
 let activeQuestionRunId = 0;
@@ -213,7 +212,6 @@ const { messages, status, error, sendMessage, stop, clearError } = useChat({
     // 当前队列会在 dispatchQuestion 收尾。这里不处理仍在运行中的队列，
     // 防止已经取消的旧流迟到后清理掉一条新的问答状态。
     if (queueRunnerActive.value) return;
-    stopProcessingTimer();
     clearContextCompressionStatus();
     activePendingQuestion.value = null;
     if (isAbort || stopRequested.value) {
@@ -226,7 +224,6 @@ const { messages, status, error, sendMessage, stop, clearError } = useChat({
   onError: () => {
     stopAnswerDeliveryRecovery();
     stopMcpInputRecovery();
-    stopProcessingTimer();
     clearContextCompressionStatus();
     activePendingQuestion.value = null;
     if (stopRequested.value) return;
@@ -261,7 +258,6 @@ const { messages, status, error, sendMessage, stop, clearError } = useChat({
     if (part.type === 'data-done') {
       ensureCurrentAnswerText(part.data?.answer);
       attachDataPartToCurrentAnswer(part);
-      stopProcessingTimer();
       return;
     }
     if (part.type === 'data-mcp-call') {
@@ -315,9 +311,6 @@ const isAnswering = computed(() => {
     status.value === 'streaming'
   );
 });
-const processingElapsedText = computed(() =>
-  formatProcessingElapsed(processingElapsedSeconds.value),
-);
 const waitingAnswerMessage = computed(() => {
   return knowledgeScope.value === 'code' ? '正在检索代码库' : '请稍后，正在检索中';
 });
@@ -346,6 +339,7 @@ const displayMessages = computed(() => {
       role: message.role,
       content,
       isTyping,
+      hasAnswerText: Boolean(fullContent.trim()),
       code: getMessageCode(),
       multiIntent: [...(message.parts ?? [])].reverse().find(part => part?.type === 'data-done')?.data?.multiIntent ?? null,
       intentEvents: (message.parts ?? []).filter(part => part?.type === 'data-intent-task').map(part => part.data),
@@ -357,9 +351,8 @@ const displayMessages = computed(() => {
       time: formatMessageTime(getMessageCreatedAt(message, index)),
       evaluation: { ...evaluation, ...local },
       feedbackAnimation: feedbackAnimationState.value[message.id] ?? null,
-      durationText: getMessageDurationText(message),
       // data-done 是服务端明确发出的回答完成信号。仅依赖全局 status
-      // 会在自动处理下一条问题或状态切换的瞬间，把读秒文案挂在上一条答案上。
+      // 会在自动处理下一条问题或状态切换的瞬间，把等待提示挂在上一条答案上。
       isCompleted: hasCompletedAnswer(message) && !isTyping,
     };
   });
@@ -417,7 +410,6 @@ const displayMessages = computed(() => {
         time: '',
         evaluation: {},
         feedbackAnimation: null,
-        durationText: '',
         isCompleted: true,
       },
     ];
@@ -437,6 +429,25 @@ const displayMessages = computed(() => {
   );
 });
 
+// 以流中收到的正文为准，打字动画和后续生成不计入等待时间。
+watch(
+  () => {
+    const last = displayMessages.value.at(-1);
+    return last?.role === 'assistant' && last.isLiveAnswer &&
+      !last.hasAnswerText && !last.mcpInputRequests.length
+      ? waitingSince.value : 0;
+  },
+  (startedAt, _, onCleanup) => {
+    if (!startedAt) return;
+    const update = () => {
+      waitingSeconds.value = Math.floor((Date.now() - startedAt) / 1000);
+    };
+    update();
+    const timer = window.setInterval(update, 250);
+    onCleanup(() => window.clearInterval(timer));
+  },
+);
+
 function findAssistantAfterUser(messagesToSearch, userIndex) {
   for (let index = userIndex + 1; index < messagesToSearch.length; index += 1) {
     const message = messagesToSearch[index];
@@ -449,7 +460,6 @@ async function createConversation(title = '新的知识问答', options = {}) {
   const sessionTitle = typeof title === 'string' ? title : '新的知识问答';
   try {
     await stop();
-    if (!options.preserveProcessingTimer) stopProcessingTimer();
     clearContextCompressionStatus();
     clearQuestionQueue();
     const session = await createChatSession(sessionTitle);
@@ -572,47 +582,6 @@ function clearQuestionQueue() {
   questionQueue.value = [];
 }
 
-function startProcessingTimer(scope = knowledgeScope.value) {
-  stopProcessingTimer();
-  processingStartedAt = Date.now();
-  processingElapsedSeconds.value = 0;
-  processingStageMessage.value =
-    scope === 'code' ? '正在检索代码库' : '请稍后，正在检索中';
-  processingTimer = window.setInterval(() => {
-    processingElapsedSeconds.value = Math.floor(
-      (Date.now() - processingStartedAt) / 1000,
-    );
-  }, 250);
-}
-
-function stopProcessingTimer() {
-  if (processingTimer) {
-    window.clearInterval(processingTimer);
-    processingTimer = null;
-  }
-  if (processingStartedAt) {
-    processingElapsedSeconds.value = Math.floor(
-      (Date.now() - processingStartedAt) / 1000,
-    );
-  }
-  processingStartedAt = 0;
-}
-
-/** 等待时间使用组合单位展示：61s -> 1min1s，61min1s -> 1h1min1s。 */
-function formatProcessingElapsed(seconds) {
-  const elapsedSeconds = Math.max(0, Math.floor(Number(seconds) || 0));
-  const hours = Math.floor(elapsedSeconds / (60 * 60));
-  const minutes = Math.floor((elapsedSeconds % (60 * 60)) / 60);
-  const remainingSeconds = elapsedSeconds % 60;
-  return [
-    hours ? `${hours}h` : '',
-    minutes ? `${minutes}min` : '',
-    remainingSeconds || (!hours && !minutes) ? `${remainingSeconds}s` : '',
-  ]
-    .filter(Boolean)
-    .join('');
-}
-
 async function dispatchQuestion(
   question,
   scope,
@@ -621,7 +590,9 @@ async function dispatchQuestion(
   runId,
   { waitForInitialization = true } = {},
 ) {
-  startProcessingTimer(scope);
+  waitingSince.value = Date.now();
+  processingStageMessage.value =
+    scope === 'code' ? '正在检索代码库' : '请稍后，正在检索中';
   clearError();
   clearContextCompressionStatus();
 
@@ -632,19 +603,16 @@ async function dispatchQuestion(
   if (waitForInitialization) await chatInitializationPromise;
   if (runId !== activeQuestionRunId) {
     if (optimisticMessage) ensureOptimisticMessageVisible(optimisticMessage);
-    stopProcessingTimer();
     return;
   }
   await ensureActiveConversation(question);
   const conversation = await ensureWritableConversation(question);
   if (!conversation) {
-    stopProcessingTimer();
     return;
   }
   const visibleUserMessage = optimisticMessage ?? createOptimisticUserMessage(question);
   ensureOptimisticMessageVisible(visibleUserMessage);
   if (runId !== activeQuestionRunId) {
-    stopProcessingTimer();
     return;
   }
   conversation.title = question;
@@ -657,37 +625,31 @@ async function dispatchQuestion(
   await nextTick();
   scrollToBottom();
 
-  try {
-    await sendMessage(
-      { text: question, messageId: visibleUserMessage.id },
-      {
-        body: {
-          sessionId,
-          knowledgeScope: scope,
-          ...(selectedSkillId.value && scope === 'knowledge' ? { skillId: selectedSkillId.value } : {}),
-          ...(pendingQuestionId ? { pendingQuestionId } : {}),
-        },
+  await sendMessage(
+    { text: question, messageId: visibleUserMessage.id },
+    {
+      body: {
+        sessionId,
+        knowledgeScope: scope,
+        ...(selectedSkillId.value && scope === 'knowledge' ? { skillId: selectedSkillId.value } : {}),
+        ...(pendingQuestionId ? { pendingQuestionId } : {}),
       },
+    },
+  );
+  if (runId === activeQuestionRunId) {
+    const recovered = await recoverMissingAssistantMessage(
+      visibleUserMessage,
+      runId,
     );
-    if (runId === activeQuestionRunId) {
-      const recovered = await recoverMissingAssistantMessage(
-        visibleUserMessage,
-        runId,
-      );
-      if (recovered || hasPendingMcpInputRequest(visibleUserMessage.id)) {
-        stopAnswerDeliveryRecovery();
-      } else {
-        // 部分服务端路径会先关闭 SSE、再异步提交回答。此时重新启动补偿读取，
-        // 直到持久化结果可见，避免页面永远停留在空助手消息。
-        scheduleAnswerDeliveryRecovery(visibleUserMessage, runId);
-      }
-      stopProcessingTimer();
-      activePendingQuestion.value = null;
-      void refreshChatLists();
+    if (recovered || hasPendingMcpInputRequest(visibleUserMessage.id)) {
+      stopAnswerDeliveryRecovery();
+    } else {
+      // 部分服务端路径会先关闭 SSE、再异步提交回答。此时重新启动补偿读取，
+      // 直到持久化结果可见，避免页面永远停留在空助手消息。
+      scheduleAnswerDeliveryRecovery(visibleUserMessage, runId);
     }
-  } catch (err) {
-    stopProcessingTimer();
-    throw err;
+    activePendingQuestion.value = null;
+    void refreshChatLists();
   }
 }
 
@@ -824,7 +786,6 @@ function scheduleAnswerDeliveryRecovery(userMessage, runId) {
       activePendingQuestion.value = null;
       queueRunnerActive.value = false;
       answerTaskActive.value = false;
-      stopProcessingTimer();
       clearContextCompressionStatus();
       askTransport.abortCurrentRequest();
       void stop().catch(() => undefined).finally(() => {
@@ -964,7 +925,6 @@ async function stopAnswer() {
   activePendingQuestion.value = null;
   askTransport.abortCurrentRequest();
   await stop().catch(() => undefined);
-  stopProcessingTimer();
   clearContextCompressionStatus();
   // AI SDK 可能因代理层未及时关闭而保持 streaming。中断已发出后立即恢复
   // 可发送状态，旧任务由 runId 隔离，不能再占用或污染后续问答。
@@ -1094,7 +1054,10 @@ function runTypewriterTick() {
 
   for (const [messageId, target] of typewriterTargets) {
     const current = nextContent[messageId] ?? '';
-    const next = advanceTypewriterText(current, target);
+    // 只给少量增量做动画，避免长文本在本地积压数秒。
+    const next = target.length - current.length > 12
+      ? target
+      : advanceTypewriterText(current, target);
     if (next !== current) {
       nextContent[messageId] = next;
       changed = true;
@@ -1140,6 +1103,15 @@ function syncCurrentAnswerTypewriter(messageList) {
     typewriterTargets.delete(activeTypewriterMessageId);
   }
   activeTypewriterMessageId = messageId;
+  if (hasCompletedAnswer(assistant)) {
+    typewriterTargets.delete(messageId);
+    if (typewriterContent.value[messageId] !== undefined) {
+      const content = { ...typewriterContent.value };
+      delete content[messageId];
+      typewriterContent.value = content;
+    }
+    return;
+  }
 
   const current = typewriterContent.value[messageId];
   if (current === undefined || !target.startsWith(current)) {
@@ -1631,27 +1603,11 @@ function hasCompletedAnswer(message) {
   );
 }
 
-function getMessageDurationText(message) {
-  if (message.role !== 'assistant' || !Array.isArray(message.parts)) return '';
-  const donePart = [...message.parts]
-    .reverse()
-    .find((part) => part?.type === 'data-done');
-  const durationMs = Number(donePart?.data?.durationMs);
-  if (!Number.isFinite(durationMs) || durationMs < 0) return '';
-  if (durationMs < 1000) return `用时 ${Math.max(1, Math.round(durationMs))} 毫秒`;
-  const seconds = durationMs / 1000;
-  if (seconds < 60) return `用时 ${seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)} 秒`;
-  const minutes = Math.floor(seconds / 60);
-  const remainingSeconds = Math.round(seconds % 60);
-  return `用时 ${minutes} 分 ${remainingSeconds} 秒`;
-}
-
 async function ensureActiveConversation(title = '新的知识问答') {
   if (activeConversation.value) return;
 
   await createConversation(title, {
     silent: true,
-    preserveProcessingTimer: true,
   });
 }
 
@@ -1671,7 +1627,6 @@ async function ensureWritableConversation(title) {
     messagesSessionId.value = '';
     await createConversation(title, {
       silent: true,
-      preserveProcessingTimer: true,
     });
     return activeConversation.value;
   }
@@ -1746,7 +1701,7 @@ async function openConversation(conversation, { resumeOnLoad = false } = {}) {
 
   const sessionId = String(conversation.id);
   // 切回正在回答的会话时直接使用仍在增长的 useChat 消息，不能用数据库里
-  // 尚未完成的快照覆盖它，计时器也会继续沿用原始 startedAt。
+  // 尚未完成的快照覆盖它。
   if (sessionId === messagesSessionId.value) {
     mobileSidebarOpen.value = false;
     isConversationHistoryLoading.value = false;
@@ -2118,12 +2073,6 @@ watch(
   { deep: true, flush: 'sync' },
 );
 
-watch(status, (nextStatus) => {
-  if (nextStatus === 'ready' && processingStartedAt) {
-    stopProcessingTimer();
-  }
-});
-
 watch(
   () => conversations.value.map((item) => `${item.id}:${item.title}`).join('\u0000'),
   async () => {
@@ -2151,7 +2100,6 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
-  stopProcessingTimer();
   stopTypewriter();
   stopMcpInputRecovery();
   stopAnswerDeliveryRecovery();
@@ -2323,7 +2271,7 @@ onBeforeUnmount(() => {
                 <template v-if="message.content || !message.mcpInputRequests.length">
                   <p
                     v-for="(line, lineIndex) in (
-                      message.content || (message.isLiveAnswer ? waitingAnswerMessage : '')
+                      message.content || (message.isLiveAnswer && !message.hasAnswerText ? waitingAnswerMessage : '')
                     ).split('\n')"
                     :key="`${index}-${lineIndex}`"
                   >
@@ -2391,6 +2339,7 @@ onBeforeUnmount(() => {
                 v-if="
                   message.role === 'assistant' &&
                   message.isLiveAnswer &&
+                  !message.hasAnswerText &&
                   contextCompressionMessage
                 "
                 class="context-compression-status"
@@ -2418,6 +2367,7 @@ onBeforeUnmount(() => {
                 v-if="
                   message.role === 'assistant' &&
                   message.isLiveAnswer &&
+                  !message.hasAnswerText &&
                   !message.mcpInputRequests.length
                 "
                 class="processing-elapsed-status"
@@ -2431,8 +2381,7 @@ onBeforeUnmount(() => {
                   aria-hidden="true"
                 />
                 <span>
-                  {{ processingStageMessage }} · 已处理
-                  {{ processingElapsedText }}
+                  {{ processingStageMessage }} · 已处理 {{ waitingSeconds }}s
                 </span>
               </div>
               <div
@@ -2522,9 +2471,6 @@ onBeforeUnmount(() => {
                 </el-button>
               </div>
               <div class="message-turn-meta">
-                <span v-if="message.durationText" class="message-duration">
-                  {{ message.durationText }}
-                </span>
                 <time>{{ message.time }}</time>
               </div>
             </div>

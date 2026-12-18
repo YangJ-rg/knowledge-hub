@@ -1,4 +1,4 @@
-import { isNamedRelationshipQuery } from './utils/named-entity-lookup';
+import { isStandaloneLookup } from './utils/named-entity-lookup';
 import { MultiIntentService } from '../intent/multi-intent.service';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
@@ -282,6 +282,10 @@ export class DocumentAskService {
     };
     dto.query = inspection.normalized;
     const streamStartedAt = Date.now();
+    const stages: Record<string, number> = {};
+    const mark = (stage: string) => {
+      stages[stage] ??= Date.now() - streamStartedAt;
+    };
     const managedAbort = this.security?.createRequestAbortSignal(
       options.abortSignal,
     );
@@ -301,6 +305,9 @@ export class DocumentAskService {
       abortSignal: managedAbort?.signal ?? options.abortSignal,
       onFinish: async (response, lifecycle) => {
         response.durationMs = Math.max(0, Date.now() - streamStartedAt);
+        this.logger.log(
+          `问答耗时(ms) ${JSON.stringify({ ...stages, total: response.durationMs, over10s: response.durationMs > 10000 })}`,
+        );
         const secured = this.security?.secureResponse(response) ?? response;
         try {
           const persisted = await originalOnFinish?.(secured, lifecycle);
@@ -400,31 +407,43 @@ export class DocumentAskService {
               {
                 onCompressionStatus: onContextCompressionStatus,
                 additionalQueryContext: shortTermMemoryContext,
+                skipRewrite: isStandaloneLookup(originalQuery),
               },
             );
-            const routingQuery = isNamedRelationshipQuery(originalQuery)
+            const routingQuery = isStandaloneLookup(originalQuery)
               ? originalQuery
               : conversation.standaloneQuery || originalQuery;
             const mcpInputRequests: Array<
               Record<string, unknown> & { requestId: string }
             > = [];
-            const memoryContext = await this.langfuse.span(
-              'memory.retrieve',
-              {
-                input: { query: originalQuery, userId: dto.userId ?? null },
-                metadata: { limit: 5 },
-              },
-              () => this.buildMemoryContext(dto, routingQuery),
-              'retriever',
-            );
-            if (this.multiIntent) {
-              const multiResponse = await this.multiIntent.tryRun(dto, {
+            mark('contextReady');
+            const intentInput = {
+              rewrittenQuery: routingQuery,
+              context: [conversation.text, shortTermMemoryContext]
+                .filter(Boolean)
+                .join('\n'),
+              signal: options.abortSignal,
+            };
+            // 解析器只读取对话和短时记忆，长时记忆在实际执行前汇合。
+            const [memoryContext, plan] = await Promise.all([
+              this.langfuse.span(
+                'memory.retrieve',
+                {
+                  input: { query: originalQuery, userId: dto.userId ?? null },
+                  metadata: { limit: 5 },
+                },
+                () => this.buildMemoryContext(dto, routingQuery),
+                'retriever',
+              ),
+              this.multiIntent?.parsePlan(dto, intentInput),
+            ]);
+            this.throwIfAborted(options.abortSignal);
+            mark('planReady');
+            if (this.multiIntent && plan) {
+              const multiResponse = await this.multiIntent.runPlan(dto, plan, {
+                ...intentInput,
                 sessionId: options.sessionId,
                 pendingQuestionId: options.pendingQuestionId,
-                rewrittenQuery: routingQuery,
-                context: [conversation.text, shortTermMemoryContext]
-                  .filter(Boolean)
-                  .join('\n'),
                 memoryContext,
                 compactConversation: options.sessionId
                   ? (target) =>
@@ -745,6 +764,7 @@ export class DocumentAskService {
               () => this.queryIntent.judge(routingQuery),
               'chain',
             );
+            mark('routeReady');
             if (!intent.needsRetrieval) {
               const retrieval = this.directRetrieval(intent.reason);
               writer.write({
@@ -805,6 +825,7 @@ export class DocumentAskService {
                     abortSignal: options.abortSignal,
                   }),
                 (delta) => {
+                  if (delta) mark('firstText');
                   answer += delta;
                   writer.write({
                     type: 'text-delta',
@@ -905,6 +926,7 @@ export class DocumentAskService {
                 ),
               'retriever',
             );
+            mark('retrievalReady');
             if (mcpInputRequests.length) {
               const toolNames = [
                 ...new Set(
@@ -1070,6 +1092,7 @@ export class DocumentAskService {
                   abortSignal: options.abortSignal,
                 }),
               (delta) => {
+                if (delta) mark('firstText');
                 answer += delta;
                 writer.write({
                   type: 'text-delta',

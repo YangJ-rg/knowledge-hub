@@ -1,4 +1,4 @@
-import { isNamedRelationshipQuery } from '../retrieval/utils/named-entity-lookup';
+import { isStandaloneLookup } from '../retrieval/utils/named-entity-lookup';
 import { PromptTokenBudget } from '../prompts/token-budget';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -32,7 +32,7 @@ export class MultiIntentParserService {
     if (this.config.get<string>('MULTI_INTENT_ENABLED') === 'false')
       return null;
     // 双人关系核实只需一次查询，无须模型先猜测公司、部门或拆分人物。
-    if (isNamedRelationshipQuery(original)) return null;
+    if (isStandaloneLookup(original)) return null;
     if (/^(你好|您好|hi|hello|谢谢|好的)[！!。\s]*$/i.test(original.trim()))
       return null;
     const cfg =
