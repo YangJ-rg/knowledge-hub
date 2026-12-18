@@ -109,11 +109,10 @@ const traceUrl = ref('');
 const raw = ref('');
 const meta = computed(() => selected.value?.metadata ?? {});
 const calls = computed(() => (meta.value.calls?.length ? meta.value.calls : (meta.value.mcpCalls ?? [])));
-const timing = computed(() => timingSummary(calls.value, meta.value));
-const textTime = computed(() => timing.value.text);
-const outputDuration = computed(() =>
-  textTime.value != null && timing.value.gap != null ? timing.value.gap + textTime.value : null,
+const timing = computed(() =>
+  timingSummary(calls.value, meta.value, selected.value?.latencyMs, selected.value?.toolCallCount),
 );
+const textTime = computed(() => timing.value.text);
 async function view(row) {
   const signal = detailRequest();
   selected.value = row;
@@ -293,9 +292,9 @@ onMounted(load);
             v-for="(ms, label) in {
               总耗时: selected.latencyMs,
               发出工具前等待: timing.before,
-              工具回执等待: timing.wait,
-              首个文本: meta.firstTextMs,
-              最后文本段输出: textTime,
+              '工具执行（去重）': timing.wait,
+              首字耗时: meta.firstTextMs,
+              首字至末字: textTime,
             }"
             :key="label"
           >
@@ -331,10 +330,12 @@ onMounted(load);
             </tr>
           </thead>
           <tbody>
-            <tr v-for="(call, i) in calls" :key="i">
+            <tr v-for="({ call, ms, before, overlap }, i) in timing.steps" :key="i">
               <td>{{ i + 1 }}</td>
               <td>
                 {{ stageNames[call.tool] || call.tool }}
+                <p v-if="before">调用前等待 {{ seconds(before) }} 秒</p>
+                <p v-if="overlap">并行重叠 {{ seconds(overlap) }} 秒，已计入前序步骤</p>
                 <details>
                   <summary>输入 / 输出</summary>
                   输入
@@ -352,7 +353,7 @@ onMounted(load);
                       : auditStatusLabel(call.status)
                 }}
               </td>
-              <td>{{ seconds(call.durationMs) }}{{ call.durationMs == null ? '' : ' 秒' }}</td>
+              <td>{{ seconds(ms) }}{{ ms == null ? '' : ' 秒' }}</td>
               <td>{{ seconds(call.receiptMs) }}{{ call.receiptMs == null ? '' : ' 秒' }}</td>
             </tr>
             <tr>
@@ -360,7 +361,9 @@ onMounted(load);
               <td>
                 <b>最终输出</b>
                 <p v-if="meta.finalOutput">
-                  {{ meta.finalOutput.length }} 字符 <span v-if="timing.gap != null">· 输出前等待 {{ seconds(timing.gap) }} 秒</span>
+                  {{ meta.finalOutput.length }} 字符
+                  <span v-if="timing.gap != null">· 输出前等待 {{ seconds(timing.gap) }} 秒</span>
+                  <span v-if="timing.tail">· 收尾 {{ seconds(timing.tail) }} 秒</span>
                 </p>
                 <details>
                   <summary>查看最终输出</summary>
@@ -368,7 +371,7 @@ onMounted(load);
                 </details>
               </td>
               <td>{{ meta.finalOutput ? '文本事件' : '—' }}</td>
-              <td>{{ seconds(outputDuration) }}{{ outputDuration == null ? '' : ' 秒' }}</td>
+              <td>{{ seconds(timing.outputMs) }}{{ timing.outputMs == null ? '' : ' 秒' }}</td>
               <td>—</td>
             </tr>
           </tbody>
@@ -655,5 +658,20 @@ pre {
   .report h3 {
     overflow-wrap: anywhere;
   }
+}
+.steps th:nth-child(1) {
+  width: 9%;
+}
+.steps th:nth-child(n + 4),
+.steps td:nth-child(n + 4) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.steps td {
+  vertical-align: middle;
+}
+.steps p {
+  margin: 6px 0;
+  font-size: 13px;
 }
 </style>

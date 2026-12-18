@@ -1,22 +1,35 @@
-export function timingSummary(calls, metadata) {
+// 按请求时钟切分区间。父子阶段与并行工具的独立计时不能直接相加。
+export function timingSummary(calls, metadata, total, expected = calls.length) {
+  const valid = (n) => Number.isFinite(n) && n >= 0;
   const spans = calls
-    .filter((c) => Number.isFinite(c.offsetMs) && Number.isFinite(c.durationMs))
+    .filter((c) => valid(c.offsetMs) && valid(c.durationMs))
     .sort((a, b) => a.offsetMs - b.offsetMs);
-  let end = 0,
-    wait = 0;
-  for (const { offsetMs, durationMs } of spans) {
-    const next = offsetMs + durationMs;
-    wait += Math.max(0, next - Math.max(end, offsetMs));
-    end = Math.max(next, end);
-  }
+  const complete = spans.length === calls.length && spans.length >= expected;
   const first = metadata.firstTextMs;
   const last = metadata.lastTextMs;
+  const text = valid(first) && valid(last) && last >= first ? last - first : null;
+  let end = 0;
+  let wait = 0;
+  // 保持发起顺序，已计入前面步骤的并行时间不再重复计时。
+  const steps = (complete ? spans : calls).map((call) => {
+    if (!complete) return { call, ms: null };
+    const before = Math.max(0, call.offsetMs - end);
+    const next = Math.max(end, call.offsetMs + call.durationMs);
+    const ms = next - end;
+    const overlap = call.durationMs - (ms - before);
+    wait += ms - before;
+    end = next;
+    return { call, ms, before, overlap };
+  });
+  const consistent = complete && valid(total) && end <= total;
   return {
-    before: spans[0]?.offsetMs,
-    wait: spans.length ? wait : null,
-    end,
-    text: first != null && last >= first && last != null ? last - first : null,
-    gap: spans.length === calls.length && first != null && first >= end ? first - end : null,
+    before: complete ? spans[0]?.offsetMs : null,
+    wait: complete && spans.length ? wait : null,
+    steps,
+    text,
+    outputMs: consistent ? total - end : null,
+    gap: complete && valid(first) && first >= end ? first - end : null,
+    tail: consistent && valid(last) && last >= end && last <= total ? total - last : null,
   };
 }
 
@@ -28,7 +41,12 @@ export function findTurn(row, messages) {
   if (!answer && row.queryPreview && row.latencyMs != null) {
     const turns = new Set(
       messages
-        .filter((m) => m.role === 'user' && m.turnId && m.content.normalize('NFKC').trim().startsWith(row.queryPreview.normalize('NFKC')))
+        .filter(
+          (m) =>
+            m.role === 'user' &&
+            m.turnId &&
+            m.content.normalize('NFKC').trim().startsWith(row.queryPreview.normalize('NFKC')),
+        )
         .map((m) => m.turnId),
     );
     const candidates = answers.filter(
