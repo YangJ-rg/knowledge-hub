@@ -161,7 +161,7 @@ it('shows ordered previews before completion and continues into the final answer
   }
 });
 
-it('allows revealing a completed answer without waiting for every tick', async () => {
+it('keeps typing after completion without a skip button', async () => {
   let finish;
   const chat = await openPage([pending], [], () => new Promise(resolve => { finish = resolve; }));
   const text = '已完成的内容'.repeat(60);
@@ -169,8 +169,7 @@ it('allows revealing a completed answer without waiting for every tick', async (
     { type: 'text', text }, { type: 'data-done', data: { answer: text } },
   ] });
   await flushPromises();
-  await wrapper.get('.assistant .chat-jump').trigger('click');
-  expect(wrapper.get('.assistant .bubble').text()).toBe(text);
+  expect(wrapper.get('.assistant .bubble').text()).not.toBe(text);
   expect(wrapper.find('.assistant .chat-jump').exists()).toBe(false);
   finish();
   await flushPromises();

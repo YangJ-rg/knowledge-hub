@@ -348,7 +348,6 @@ const displayMessages = computed(() => {
       content,
       isTyping,
       progress: isTyping ? () => typewriterContent.value[key] : undefined,
-      canReveal: isTyping && hasCompletedAnswer(message),
       hasAnswerText: Boolean(fullContent.trim()),
       code: getMessageCode(),
       multiIntent: [...(message.parts ?? [])].reverse().find(part => part?.type === 'data-done')?.data?.multiIntent ?? null,
@@ -1051,12 +1050,6 @@ function setFeedbackState(messageId, state) {
 
 const followAnswer = ref(true);
 let scrollFrame;
-function revealAnswer(message) {
-  typewriterTargets.delete(message.id);
-  typingIds.value.delete(message.id);
-  typewriterContent.value[message.id] = message.content;
-  void nextTick().then(scrollToBottom);
-}
 function scrollToBottom() {
   if (!messageList.value || !followAnswer.value || scrollFrame != null) return;
   scrollFrame = requestAnimationFrame(() => {
@@ -2426,7 +2419,6 @@ onBeforeUnmount(() => {
                   </details>
                 </section>
               </div>
-              <button v-if="message.canReveal" class="chat-jump" @click="revealAnswer(message)">立即展示全文</button>
               <IntentTaskDetails v-if="message.role === 'assistant'" :summary="message.multiIntent" :events="message.intentEvents" />
               <div v-if="message.mcpCalls.length" class="mcp-call-list">
                 <McpCallDetails
