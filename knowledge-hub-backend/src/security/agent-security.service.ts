@@ -373,6 +373,9 @@ export class AgentSecurityService {
         metadata: {
           stages: response?.stages ?? args.timings,
           lastTextMs: args.lastTextMs,
+          outputChars: response ? Array.from(response.answer).length : undefined,
+          usage: response?.llm.usage,
+          multiIntent: response?.multiIntent ? true : undefined,
           finalOutput: response ? this.redactSecrets(response.answer) : undefined,
           calls: args.tools?.map(({step, result, offsetMs, durationMs, failed}) => ({
             tool: step.tool, offsetMs, durationMs, receiptMs: result?.receiptMs,

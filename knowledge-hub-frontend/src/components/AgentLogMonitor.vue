@@ -1,5 +1,5 @@
 <script setup>
-import { findTurn, timingSummary, latencyClass } from '../lib/logReport';
+import { outputMetrics, findTurn, timingSummary, latencyClass } from '../lib/logReport';
 import { ref, computed, onMounted, watch } from 'vue';
 import { Refresh, Search, CopyDocument } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
@@ -121,6 +121,7 @@ const visibleSteps = computed(() =>
   }),
 );
 const textTime = computed(() => timing.value.text);
+const outputStats = computed(() => outputMetrics(meta.value, textTime.value));
 async function view(row) {
   const signal = detailRequest();
   selected.value = row;
@@ -154,6 +155,9 @@ async function view(row) {
             firstTextMs: m.firstTextMs,
             traceId: m.langfuseTraceId,
             finalOutput: answer.content,
+            outputChars: typeof answer.content === 'string' ? Array.from(answer.content).length : undefined,
+            usage: m.llm?.usage,
+            multiIntent: Boolean(m.multiIntent),
             ...row.metadata,
             calls: row.metadata?.calls?.length
               ? row.metadata.calls
@@ -353,7 +357,12 @@ onMounted(load);
                   <pre>{{ step.call.output ?? step.call.error ?? '未记录' }}</pre>
                 </details>
                 <template v-if="step.final">
-                  <p v-if="meta.finalOutput">{{ meta.finalOutput.length }} 字符</p>
+                  <details>
+                    <summary>查看输出指标</summary>
+                    <div class="output-stats">
+                      <div v-for="(value, label) in outputStats" :key="label">{{ label }}：{{ value }}</div>
+                    </div>
+                  </details>
                   <details>
                     <summary>查看最终输出</summary>
                     <pre>{{ meta.finalOutput || selected.errorMessage || '未记录最终文本' }}</pre>
@@ -652,6 +661,13 @@ pre {
 }
 .steps th:nth-child(2) {
   width: 34%;
+}
+.output-stats {
+  margin: 6px 0;
+  color: #526680;
+  font-size: 13px;
+  line-height: 1.8;
+  font-variant-numeric: tabular-nums;
 }
 .steps p {
   color: #667992;

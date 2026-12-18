@@ -28,6 +28,24 @@ describe('AgentSecurityService', () => {
     };
   };
 
+  it('records token usage and the full character count before log truncation', async () => {
+    const { service, em } = create();
+    await service.finishAudit('id', {
+      status: 'completed',
+      startedAt: Date.now(),
+      response: {
+        retrieval: {},
+        answer: '文'.repeat(120) + '🌍',
+        llm: { usage: { input: 100, output: 42 } },
+      } as never,
+    });
+    expect(em.update.mock.calls[0][2].metadata).toMatchObject({
+      outputChars: 121,
+      usage: { input: 100, output: 42 },
+      finalOutput: '文'.repeat(100),
+    });
+  });
+
   it('blocks high-risk instruction override and records an audit attempt', () => {
     const { service } = create();
     expect(() =>

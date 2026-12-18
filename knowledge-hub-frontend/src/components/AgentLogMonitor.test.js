@@ -43,3 +43,35 @@ it('shows overlapping stages by request offset and filters a session across date
     vi.unstubAllGlobals();
   }
 });
+
+it('toggles all six output metrics independently of the final answer', async () => {
+  const item = {
+    id: 'metrics', latencyMs: 4000, status: 'completed',
+    metadata: {
+      stages: [{ name: 'answer.generate_stream', offsetMs: 0, durationMs: 4000 }],
+      finalOutput: '回答', usage: { input: 4167, output: 197 },
+    },
+  };
+  vi.stubGlobal('fetch', async () => ({ ok: true, json: async () => ({ items: [item], total: 1 }) }));
+  const wrapper = mount(AgentLogMonitor, {
+    global: { plugins: [ElementPlus], stubs: { teleport: true, ElSelect: true, ElPagination: true, ElDatePicker: true } },
+  });
+  try {
+    await flushPromises();
+    await wrapper.get('.id-link').trigger('click');
+    await flushPromises();
+    const [metrics, answer] = wrapper.findAll('.steps details');
+    const toggle = metrics.get('summary');
+    expect(toggle.text()).toBe('查看输出指标');
+    expect(metrics.element.open).toBe(false);
+    await toggle.trigger('click');
+    expect(metrics.element.open).toBe(true);
+    expect(metrics.findAll('.output-stats > div')).toHaveLength(6);
+    expect(answer.element.open).toBe(false);
+    await toggle.trigger('click');
+    expect(metrics.element.open).toBe(false);
+  } finally {
+    wrapper.unmount();
+    vi.unstubAllGlobals();
+  }
+});

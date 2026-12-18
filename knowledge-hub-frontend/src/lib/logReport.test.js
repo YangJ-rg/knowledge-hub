@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { latencyClass, timingSummary, findTurn } from './logReport';
+import { outputMetrics, latencyClass, timingSummary, findTurn } from './logReport';
 it('counts overlapping calls once and separates text output from waiting', () => {
   expect(
     timingSummary(
@@ -75,4 +75,18 @@ it('keeps missing timings unknown and counts overlap once', () => {
   const t = timingSummary([{ offsetMs: 2, durationMs: 3 }], { firstTextMs: 4, lastTextMs: 9 }, 10);
   expect(t.steps.map((s) => s.ms)).toEqual([2, 3, 4, 1]);
   expect([2000, 2001, 5000, 5001].map(latencyClass)).toEqual(['', 'slow', 'slow', 'very-slow']);
+});
+
+it('reads actual usage and separates first-token latency from end-to-end latency', () => {
+  const meta = {
+    finalOutput: '回答🌏', usage: { input: 500, output: 200 },
+    firstTextMs: 22778, stages: [{ name: 'model.firstToken', durationMs: 1008 }],
+  };
+  expect(outputMetrics(meta, 4168)).toEqual({
+    输出字符数: 3, '输入 Token': 500, '输出 Token': 200,
+    '首 Token 耗时': '1.008 秒', 持续输出耗时: '4.168 秒', 模型生成速度: '47.98 Tokens/s',
+  });
+  expect(outputMetrics(meta, 0).模型生成速度).toBe('—');
+  expect(outputMetrics({ ...meta, multiIntent: true }, 4168).模型生成速度).toBe('—');
+  expect(outputMetrics({}, null)['输入 Token']).toBe('—');
 });

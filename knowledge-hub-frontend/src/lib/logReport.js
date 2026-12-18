@@ -136,3 +136,21 @@ export function findTurn(row, messages) {
   const question = answer?.turnId && messages.find((m) => m.role === 'user' && m.turnId === answer.turnId);
   return { answer, question };
 }
+
+// 多意图用量是各子任务合计，不能用它推算单次模型的生成速度。
+export function outputMetrics(meta, textMs) {
+  const firstTokens = (meta.stages ?? []).filter(s => s.name === 'model.firstToken');
+  const single = !meta.multiIntent && firstTokens.length <= 1;
+  const { input, output } = meta.usage ?? {};
+  const chars = meta.outputChars ?? (typeof meta.finalOutput === 'string' ? Array.from(meta.finalOutput).length : null);
+  const duration = ms => valid(ms) ? (ms / 1000).toFixed(3) + ' 秒' : '—';
+  return {
+    输出字符数: chars ?? '—',
+    '输入 Token': valid(input) ? input : '—',
+    '输出 Token': valid(output) ? output : '—',
+    '首 Token 耗时': single ? duration(firstTokens[0]?.durationMs) : '—',
+    持续输出耗时: duration(textMs),
+    模型生成速度: single && valid(output) && valid(textMs) && textMs > 0
+      ? (output * 1000 / textMs).toFixed(2) + ' Tokens/s' : '—',
+  };
+}
