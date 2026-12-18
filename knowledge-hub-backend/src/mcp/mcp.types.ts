@@ -1,5 +1,7 @@
 export interface McpToolDefinition {
   name: string;
+  appOrigin?: string;
+  _meta?: { ui?: { resourceUri?: string }; 'ui/resourceUri'?: string };
   description?: string;
   inputSchema?: Record<string, unknown>;
   serviceId?: string;

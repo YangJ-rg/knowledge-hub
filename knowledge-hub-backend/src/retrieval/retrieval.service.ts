@@ -55,6 +55,7 @@ export class RetrievalService {
   async search(
     dto: SearchDocumentDto,
     hooks: {
+      onApp?: AgenticSearchOptions['onApp'];
       onMcpToolCall?: (event: McpToolCallEvent) => void;
       onMcpInputRequired?: AgenticSearchOptions['onMcpInputRequired'];
       budget?: AgenticSearchOptions['budget'];
@@ -117,6 +118,7 @@ export class RetrievalService {
             onBudgetChange: hooks.onBudgetChange,
             toolScope: hooks.toolScope,
             abortSignal: hooks.abortSignal,
+            onApp: hooks.onApp,
             onMcpToolCall: hooks.onMcpToolCall,
             onMcpInputRequired: hooks.onMcpInputRequired,
           }),

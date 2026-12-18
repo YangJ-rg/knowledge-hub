@@ -371,6 +371,7 @@ export class ChatController {
         },
       );
       if (resumed?.sessionId) {
+        if (result.app) resumed.response.apps = [result.app];
         await this.chatService.persistIntentContinuation(
           resumed.sessionId,
           String(user?.id ?? ''),
@@ -389,6 +390,7 @@ export class ChatController {
         userId: String(user?.id ?? ''),
         requestId: id,
         answer: result.answer,
+        app: result.app,
       });
     }
     return result;

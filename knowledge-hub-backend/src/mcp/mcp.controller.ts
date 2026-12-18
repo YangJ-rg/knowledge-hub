@@ -1,3 +1,4 @@
+import type { AppCard } from './mcp-app';
 import {
   Body,
   Delete,
@@ -96,6 +97,21 @@ export class McpController {
       toolCount: tools.length,
       durationMs: Date.now() - started,
     };
+  }
+
+  @Post(':id/app-resource')
+  @RequirePermission(RBAC_PERMISSIONS.MCP_SERVICE_USE)
+  readApp(
+    @Param('id') id: string,
+    @Body() card: AppCard,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    if (!user?.id) throw new UnauthorizedException();
+    return this.client.readApp(
+      { ...card, serviceId: id },
+      user.id,
+      Boolean(user.isSystemAdmin),
+    );
   }
 
   @Post(':id/connect')

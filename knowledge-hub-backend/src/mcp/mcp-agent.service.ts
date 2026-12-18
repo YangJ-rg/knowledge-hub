@@ -1,3 +1,4 @@
+import { modelToolOutput } from './mcp-app';
 import { AsyncCache } from '../common/async-cache';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -120,11 +121,14 @@ export class McpAgentService {
       isSystemAdmin: Boolean(user?.isSystemAdmin),
       timeoutMs: tool.timeoutMs,
     });
-    const safe = this.security.sanitizeUntrustedToolOutput(result, {
+    const safe = this.security.sanitizeUntrustedToolOutput(modelToolOutput(result), {
       maxChars: tool.maxOutputChars,
     });
     return {
       ...safe,
+      app: !safe.discarded && user?.userId
+        ? this.client.appTickets?.issue(user.userId, tool, args, result, this.security)
+        : undefined,
       // 展示值与送入模型的值共用同一套安全清洗；前者不包裹内部的
       // untrusted XML 标记，避免在调用详情里泄露实现噪音。
       displayContent: safe.discarded ? '' : safe.content,

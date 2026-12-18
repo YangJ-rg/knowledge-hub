@@ -465,6 +465,7 @@ export class ChatService {
             durationMs: args.response.durationMs ?? null,
             firstTextMs: args.response.firstTextMs ?? null,
             stages: args.response.stages,
+            apps: args.response.apps,
             // 代码问答的证据与调用链保存在消息元数据中，历史会话重新打开时可恢复代码面板。
             code: args.response.code ?? null,
             multiIntent: args.response.multiIntent ?? null,
@@ -638,6 +639,7 @@ export class ChatService {
         retrieval: response.retrieval,
         metadata: {
           ...message.metadata,
+          apps: response.apps ?? message.metadata.apps,
           multiIntent: response.multiIntent,
           confidence: response.confidence,
           insufficientEvidence: response.insufficientEvidence,
@@ -668,6 +670,7 @@ export class ChatService {
     sessionId: string;
     userId: string;
     requestId: string;
+    app?: import('../mcp/mcp-app').AppCard;
     answer: string;
   }) {
     await this.assertSessionOwnership(args.sessionId, args.userId);
@@ -702,6 +705,7 @@ export class ChatService {
           metadata: {
             source: 'mcp-input-continuation',
             mcpInputRequestId: args.requestId,
+            apps: args.app ? [args.app] : undefined,
           },
           createdAt: new Date(),
         }),

@@ -1,4 +1,11 @@
 import {
+  AppTickets,
+  appOrigin,
+  appCapabilities,
+  modelToolOutput,
+  type AppCard,
+} from './mcp-app';
+import {
   BadRequestException,
   BadGatewayException,
   ForbiddenException,
@@ -23,6 +30,7 @@ import { McpEndpointPolicyService } from './mcp-endpoint-policy.service';
 
 @Injectable()
 export class McpClientService {
+  readonly appTickets: AppTickets;
   private readonly logger = new Logger(McpClientService.name);
   private readonly clients = new Map<string, Client>();
   private readonly enabled: boolean;
@@ -41,6 +49,10 @@ export class McpClientService {
     private readonly security: AgentSecurityService,
     private readonly endpointPolicy: McpEndpointPolicyService,
   ) {
+    const secret = config.get<string>('MODEL_CONFIG_ENCRYPTION_KEY');
+    this.appTickets = new AppTickets(
+      typeof secret === 'string' ? secret.trim() : undefined,
+    );
     this.enabled = Boolean(config.get<boolean>('mcp.clientEnabled'));
     this.allowStdio = Boolean(config.get<boolean>('mcp.allowStdio'));
     this.globalMaxConcurrency = Math.max(
@@ -59,7 +71,10 @@ export class McpClientService {
     if (!row.enabled) throw new BadRequestException('MCP 服务未启用');
     if (row.transport === 'stdio' && !this.allowStdio)
       throw new BadRequestException('当前环境未允许 stdio');
-    const client = new Client({ name: 'knowledge-hub', version: '1.0.0' });
+    const client = new Client(
+      { name: 'knowledge-hub', version: '1.0.0' },
+      { capabilities: appCapabilities },
+    );
     try {
       const secret = this.configs.getSecret(row);
       if (String(row.authType) === 'oauth2')
@@ -102,6 +117,60 @@ export class McpClientService {
     }
   }
 
+  async readApp(card: AppCard, userId: string, admin: boolean) {
+    const { origin, uri, input, result } = this.appTickets.open(userId, card);
+    const row = await this.configs.assertAccessible(
+      card.serviceId,
+      userId,
+      admin,
+    );
+    if (origin !== appOrigin(row))
+      throw new ForbiddenException('服务地址已变更，请重新发起查询');
+    if (
+      !this.enabled ||
+      !row.enabled ||
+      !row.trusted ||
+      row.blockedTools?.includes(card.toolName) ||
+      (row.allowedTools?.length && !row.allowedTools.includes(card.toolName))
+    ) {
+      throw new ForbiddenException('服务或工具已停用，无法加载卡片');
+    }
+    const client = await this.ensureClient(row.id);
+    const release = await this.acquireCallSlot(row.id, row.maxConcurrency);
+    try {
+      const response = await client.readResource(
+        { uri },
+        { timeout: Math.min(row.timeoutMs, 15000) },
+      );
+      const item = response.contents.find(
+        (c) =>
+          c.uri === uri &&
+          (!c.mimeType || /^text\/html(?:;|$)/i.test(c.mimeType)),
+      );
+      const html =
+        item &&
+        ('text' in item
+          ? item.text
+          : typeof item.blob === 'string'
+            ? Buffer.from(item.blob, 'base64').toString('utf8')
+            : '');
+      if (
+        typeof html !== 'string' ||
+        !html.trim() ||
+        Buffer.byteLength(html) > 2 * 1024 * 1024
+      )
+        throw new BadGatewayException('卡片 HTML 缺失、格式不符或超过 2 MB');
+      return { html, input, result };
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      throw new BadGatewayException(
+        '读取 MCP 卡片失败，请检查服务连接及 resources/read 支持',
+      );
+    } finally {
+      release();
+    }
+  }
+
   async listTools(id: string) {
     const client = await this.ensureClient(id);
     try {
@@ -111,6 +180,7 @@ export class McpClientService {
         ...tool,
         serviceId: id,
         serviceSlug: row.slug,
+        appOrigin: appOrigin(row),
       })) as McpToolDefinition[];
     } catch (error) {
       const connectionError = normalizeMcpConnectionError(error);
@@ -142,10 +212,13 @@ export class McpClientService {
       throw new BadRequestException('stdio 服务必须提供启动命令');
     }
 
-    const client = new Client({
-      name: 'knowledge-hub-discovery',
-      version: '1.0.0',
-    });
+    const client = new Client(
+      {
+        name: 'knowledge-hub-discovery',
+        version: '1.0.0',
+      },
+      { capabilities: appCapabilities },
+    );
     const secret = dto.secret?.trim() ?? '';
     if (String(dto.authType) === 'oauth2')
       throw new BadRequestException('当前版本尚未实现 OAuth2 MCP 认证');
@@ -239,7 +312,7 @@ export class McpClientService {
           args,
           userId: context.userId,
           status: 'failed',
-          output: result,
+          output: modelToolOutput(result),
           durationMs: Date.now() - started,
           error: message,
         });
@@ -251,7 +324,7 @@ export class McpClientService {
         args,
         userId: context.userId,
         status: 'success',
-        output: result,
+        output: modelToolOutput(result),
         durationMs: Date.now() - started,
       });
       return result;

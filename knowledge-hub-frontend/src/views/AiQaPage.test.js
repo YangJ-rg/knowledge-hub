@@ -188,3 +188,17 @@ it('prepends older history without sending a question', async () => {
   expect(wrapper.findAll('.assistant .bubble')[0].text()).toBe('更早回答');
   expect(chat.sendMessage).not.toHaveBeenCalled();
 });
+
+it('renders streamed and saved app cards without sending another question', async () => {
+  const card = { serviceId: 'svc', toolName: 'lookup', ticket: 'history' };
+  const chat = await openPage([{ ...answer, metadata: { apps: [card] } }], [answer]);
+  expect(wrapper.findComponent({ name: 'McpAppCard' }).props('card')).toEqual(card);
+  await switchTo(1);
+  expect(wrapper.find('.app-card').exists()).toBe(false);
+  chat.messages.value.push({ id: 'live', role: 'assistant', parts: [
+    { type: 'data-mcp-app', data: { ...card, ticket: 'live' } },
+  ] });
+  await flushPromises();
+  expect(wrapper.findComponent({ name: 'McpAppCard' }).props('card').ticket).toBe('live');
+  expect(chat.sendMessage).not.toHaveBeenCalled();
+});

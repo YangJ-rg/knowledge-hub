@@ -281,6 +281,7 @@ export class AgenticToolExecutorService {
         throw new Error(
           `MCP 工具输出风险过高，已隔离：${safe.inspection.signals.join(', ')}`,
         );
+      if (safe.app && !options.abortSignal?.aborted) options.onApp?.(safe.app);
       return {
         vector: [],
         bm25: [],

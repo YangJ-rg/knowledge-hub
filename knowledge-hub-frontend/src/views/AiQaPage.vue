@@ -1,4 +1,5 @@
 <script setup>
+import McpAppCard from '../components/McpAppCard.vue';
 import AnswerText from '../components/AnswerText.vue';
 import { useLatestRequest, requestJson } from '../lib/requests';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
@@ -52,6 +53,11 @@ const likeStarParticles = [
 ];
 
 const draft = ref('');
+function insertCardText(text) {
+  const next = draft.value ? draft.value + '\n' + text : text;
+  if (next.length > 2000) return ElMessage.warning('输入内容不能超过 2000 字');
+  draft.value = next;
+}
 const questionQueue = ref([]);
 const queueRunnerActive = ref(false);
 const answerTaskActive = ref(false);
@@ -350,6 +356,7 @@ const displayMessages = computed(() => {
       progress: isTyping ? () => typewriterContent.value[key] : undefined,
       hasAnswerText: Boolean(fullContent.trim()),
       code: getMessageCode(),
+      apps: (message.parts ?? []).filter(part => part?.type === 'data-mcp-app' && part.data?.ticket).map(part => part.data),
       multiIntent: [...(message.parts ?? [])].reverse().find(part => part?.type === 'data-done')?.data?.multiIntent ?? null,
       intentEvents: (message.parts ?? []).filter(part => part?.type === 'data-intent-task').map(part => part.data),
       mcpInputRequests: getMessageMcpInputRequests(message),
@@ -433,7 +440,7 @@ const displayMessages = computed(() => {
       !message.isCompleted,
   })).filter((message) =>
     message.role !== 'assistant' || message.isLiveAnswer || message.isTyping ||
-    message.content.trim() || message.mcpInputRequests.length || message.mcpCalls.length ||
+    message.apps?.length || message.content.trim() || message.mcpInputRequests.length || message.mcpCalls.length ||
     message.intentEvents?.length || message.multiIntent || message.code,
   );
 });
@@ -1527,6 +1534,7 @@ async function confirmMcpInput(request) {
         normalizedArguments,
         result.result,
         result.intentResponse,
+        result.app,
       );
     }
     ElMessage.success('参数已确认，MCP 工具调用完成');
@@ -1548,7 +1556,9 @@ function replaceMcpInputPromptWithAnswer(
   argumentsValue = request.values ?? {},
   output = null,
   intentResponse = null,
+  app = null,
 ) {
+  const appParts = app ? [{ type: 'data-mcp-app', data: app }] : [];
   const text = typeof answer === 'string' ? answer.trim() : '';
   const callPart = {
     type: 'data-mcp-call',
@@ -1582,7 +1592,7 @@ function replaceMcpInputPromptWithAnswer(
         ? {
           ...assistant,
           ...(text ? { content: text } : {}),
-          parts: [answerPart, callPart, ...doneParts],
+          parts: [answerPart, callPart, ...appParts, ...doneParts],
           hideMcpCallDetails: false,
         }
         : message
@@ -1592,7 +1602,7 @@ function replaceMcpInputPromptWithAnswer(
       id: `mcp-answer-${request.requestId}`,
       role: 'assistant',
       content: text || 'MCP 工具调用已完成。',
-      parts: [answerPart, callPart, ...(intentResponse ? [{ type: 'data-done', id: 'done', data: intentResponse }] : [])],
+      parts: [answerPart, callPart, ...appParts, ...(intentResponse ? [{ type: 'data-done', id: 'done', data: intentResponse }] : [])],
       createdAt: new Date().toISOString(),
       hideMcpCallDetails: false,
     };
@@ -1990,7 +2000,9 @@ function toUiMessage(message) {
   const parts = [{ type: 'text', text: message.content }];
 
   if (message.role === 'assistant') {
-    // 历史消息仅恢复正文和问答评估所需的终态信息，不再重建引用证据。
+    for (const card of message.metadata?.apps ?? []) {
+      parts.push({ type: 'data-mcp-app', data: card });
+    }
     parts.push({
       type: 'data-done',
       id: 'done',
@@ -2371,6 +2383,12 @@ onBeforeUnmount(() => {
                   />
                 </template>
 
+                <McpAppCard
+                  v-for="card in message.apps"
+                  :key="card.ticket"
+                  :card="card"
+                  @compose="insertCardText"
+                />
                 <McpInputRequestCard
                   v-for="request in message.mcpInputRequests"
                   :key="request.requestId"

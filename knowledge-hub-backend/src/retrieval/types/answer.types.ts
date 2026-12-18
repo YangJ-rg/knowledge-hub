@@ -112,6 +112,7 @@ export interface CodeAskResult {
 }
 
 export interface AskDocumentResponse {
+  apps?: import('../../mcp/mcp-app').AppCard[];
   multiIntent?: import('../../intent/intent.types').IntentSummary;
   query: string;
   answer: string;

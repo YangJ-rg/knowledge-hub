@@ -83,6 +83,7 @@ export interface AgenticSearchOptions {
   mcpToolBindings?: Array<{ serviceId: string; toolName: string }>;
   /** Skill 运行时写入的文档白名单，所有内部检索必须同时满足。 */
   documentIds?: string[];
+  onApp?: (app: import('../../mcp/mcp-app').AppCard) => void;
   onMcpToolCall?: (event: McpToolCallEvent) => void;
   onMcpInputRequired?: (
     request: McpInputRequiredEvent,

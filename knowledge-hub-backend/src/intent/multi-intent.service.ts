@@ -45,6 +45,7 @@ export interface IntentOptions {
   signal?: AbortSignal;
   onPreview?: (id: string, text: string, complete: boolean) => void;
   onEvent?: (event: IntentEvent) => void;
+  onApp?: AgenticSearchOptions['onApp'];
   onMcpToolCall?: AgenticSearchOptions['onMcpToolCall'];
   onMcpInputRequired?: AgenticSearchOptions['onMcpInputRequired'];
 }
@@ -356,6 +357,7 @@ export class MultiIntentService {
           onBudgetChange: saveBudget,
           toolScope: task.type === 'business_query' ? 'mcp' : 'internal',
           abortSignal: options.signal,
+          onApp: options.onApp,
           onMcpToolCall: (event) =>
             options.onMcpToolCall?.({ ...event, id: `${task.id}-${event.id}` }),
           onMcpInputRequired: async (request) => {

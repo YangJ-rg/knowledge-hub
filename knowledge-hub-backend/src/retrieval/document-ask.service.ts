@@ -283,6 +283,7 @@ export class DocumentAskService {
       signals: [],
     };
     dto.query = inspection.normalized;
+    const apps: NonNullable<AskDocumentResponse['apps']> = [];
     const streamStartedAt = Date.now();
     const timings: StageTiming[] = [];
     const stages: Record<string, number> = {};
@@ -308,6 +309,7 @@ export class DocumentAskService {
       abortSignal: managedAbort?.signal ?? options.abortSignal,
       onFinish: async (response, lifecycle) => {
         if (stages.firstText != null) response.firstTextMs = stages.firstText;
+        if (apps.length) response.apps = apps;
         response.stages = timings.slice();
         this.langfuse.update({ metadata: { stages: response.stages } });
         response.durationMs = Math.max(0, Date.now() - streamStartedAt);
@@ -352,6 +354,11 @@ export class DocumentAskService {
           },
           async () => {
             const startedAt = Date.now();
+            const onApp = (app: NonNullable<AskDocumentResponse['apps']>[number]) => {
+              if (options.abortSignal?.aborted) return;
+              apps.push(app);
+              writer.write({ type: 'data-mcp-app', id: 'app-' + apps.length, data: app });
+            };
             writer.write({
               type: 'start',
               messageMetadata: {
@@ -486,6 +493,7 @@ export class DocumentAskService {
                     id: `intent-${event.taskId ?? 'run'}`,
                     data: event,
                   }),
+                onApp,
                 onMcpToolCall: (event) =>
                   writer.write({
                     type: 'data-mcp-call',
@@ -932,6 +940,7 @@ export class DocumentAskService {
                     intent.rewrittenQuery || routingQuery,
                   ),
                   {
+                    onApp,
                     onMcpToolCall: (event) => {
                       writer.write({
                         type: 'data-mcp-call',
@@ -1780,6 +1789,7 @@ type KnowledgeAskUiMessage = UIMessage<
     };
     code: AskDocumentResponse['code'] | null;
     done: AskDocumentResponse;
+    'mcp-app': import('../mcp/mcp-app').AppCard;
     'intent-preview': string;
     'intent-task': import('../intent/intent.types').IntentEvent;
     'mcp-call': import('./agentic/agentic.types').McpToolCallEvent;

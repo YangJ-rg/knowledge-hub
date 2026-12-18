@@ -1,3 +1,4 @@
+import { modelToolOutput } from './mcp-app';
 import {
   BadRequestException,
   ForbiddenException,
@@ -158,6 +159,8 @@ export class McpPendingCallService implements OnModuleInit, OnModuleDestroy {
       return {
         requestId: row.id,
         status: row.status,
+        app: row.bindingReport?.__app as
+          import('./mcp-app').AppCard | undefined,
         result: this.parseResult(row.resultPreview),
         outputAccepted: row.bindingReport?.__outputAccepted !== false,
         answer: row.answerPreview ?? null,
@@ -202,6 +205,8 @@ export class McpPendingCallService implements OnModuleInit, OnModuleDestroy {
         return {
           requestId: current.id,
           status: current.status,
+          app: current.bindingReport?.__app as
+            import('./mcp-app').AppCard | undefined,
           result: this.parseResult(current.resultPreview),
           outputAccepted: current.bindingReport?.__outputAccepted !== false,
           answer: current.answerPreview ?? null,
@@ -218,13 +223,26 @@ export class McpPendingCallService implements OnModuleInit, OnModuleDestroy {
         merged,
         { userId },
       );
-      const inspected = this.security.sanitizeUntrustedToolOutput(result, {
-        maxChars: 12000,
-      });
+      const inspected = this.security.sanitizeUntrustedToolOutput(
+        modelToolOutput(result),
+        {
+          maxChars: 12000,
+        },
+      );
+      const app = inspected.discarded
+        ? undefined
+        : this.client.appTickets?.issue(
+            userId,
+            { ...tool, serviceId: row.serviceId },
+            merged,
+            result,
+            this.security,
+          );
       row.status = 'completed';
       row.bindingReport = {
         ...row.bindingReport,
         __outputAccepted: !inspected.discarded,
+        __app: app,
       };
       row.completedAt = new Date();
       row.boundArguments = merged;
@@ -236,6 +254,7 @@ export class McpPendingCallService implements OnModuleInit, OnModuleDestroy {
       return {
         requestId: row.id,
         status: row.status,
+        app,
         result: inspected.content,
         outputAccepted: !inspected.discarded,
         answer: row.answerPreview,

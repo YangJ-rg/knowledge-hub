@@ -17,6 +17,7 @@
     "@ai-sdk/vue": "^4.0.66",
     "@element-plus/icons-vue": "^2.3.2",
     "@lucide/vue": "^1.31.0",
+    "@modelcontextprotocol/ext-apps": "2.0.4",
     "@vitejs/plugin-vue": "^6.0.1",
     "ai": "^7.0.66",
     "echarts": "^6.1.0",
