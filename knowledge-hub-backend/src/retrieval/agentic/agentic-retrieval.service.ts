@@ -89,6 +89,15 @@ export class AgenticRetrievalService {
     for (let round = 1; round <= this.maxRounds; round++) {
       options.abortSignal?.throwIfAborted();
       const mcpTools = availableMcpTools;
+      // 仅预热内部查询向量，不提前执行检索或外部工具。
+      if (
+        round === 1 && process.env.QA_PREFETCH_EMBEDDING === 'true' &&
+        options.toolScope !== 'mcp' && !mcpTools.length &&
+        (!options.budget || options.budget.toolCalls < options.budget.maxToolCalls) &&
+        (this.security?.limits.maxToolCalls ?? 6) > 0
+      ) {
+        void this.executor.warmEmbedding(query).catch(() => undefined);
+      }
       const plan = await this.planner.plan({
         query,
         user: options.user,

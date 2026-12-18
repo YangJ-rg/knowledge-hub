@@ -324,7 +324,7 @@ const visibleMessages = computed(() => {
 });
 const displayMessages = computed(() => {
   const sourceMessages = visibleMessages.value;
-  const isLiveSession = activeConversation.value?.id === messagesSessionId.value;
+  const isLiveSession = String(activeConversation.value?.id ?? '') === messagesSessionId.value;
   const baseMessages = sourceMessages.map((message, index) => {
     const evaluation = getMessageEvaluation(message);
     const local = feedbackState.value[message.id] ?? {};
@@ -1054,10 +1054,7 @@ function runTypewriterTick() {
 
   for (const [messageId, target] of typewriterTargets) {
     const current = nextContent[messageId] ?? '';
-    // 只给少量增量做动画，避免长文本在本地积压数秒。
-    const next = target.length - current.length > 12
-      ? target
-      : advanceTypewriterText(current, target);
+    const next = advanceTypewriterText(current, target);
     if (next !== current) {
       nextContent[messageId] = next;
       changed = true;
@@ -1103,21 +1100,16 @@ function syncCurrentAnswerTypewriter(messageList) {
     typewriterTargets.delete(activeTypewriterMessageId);
   }
   activeTypewriterMessageId = messageId;
-  if (hasCompletedAnswer(assistant)) {
+  // 多任务回答可能一次收到全部正文和完成事件，流结束后仍按字素展示剩余内容。
+  const current = typewriterContent.value[messageId];
+  if (current === target) {
     typewriterTargets.delete(messageId);
-    if (typewriterContent.value[messageId] !== undefined) {
-      const content = { ...typewriterContent.value };
-      delete content[messageId];
-      typewriterContent.value = content;
-    }
     return;
   }
-
-  const current = typewriterContent.value[messageId];
   if (current === undefined || !target.startsWith(current)) {
     typewriterContent.value = {
       ...typewriterContent.value,
-      [messageId]: '',
+      [messageId]: advanceTypewriterText('', target),
     };
   }
 

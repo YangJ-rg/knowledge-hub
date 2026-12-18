@@ -115,7 +115,9 @@ function requestJson(url, options = {}) {
       const message = Array.isArray(payload.message)
         ? payload.message[0]
         : payload.message;
-      throw new Error(message || "请求失败，请稍后重试");
+      const error = new Error(message || "请求失败，请稍后重试");
+      error.code = payload.code;
+      throw error;
     }
     return payload;
   });
@@ -429,6 +431,13 @@ async function removeService(service) {
     await loadServices();
   } catch (error) {
     if (error === "cancel" || error === "close") return;
+    if (error?.code === "MCP_SERVICE_IN_USE") {
+      await ElMessageBox.alert(error.message, "服务仍被应用引用", {
+        type: "warning",
+        confirmButtonText: "知道了",
+      });
+      return;
+    }
     ElMessage.error(
       error instanceof Error ? error.message : "MCP 服务删除失败",
     );

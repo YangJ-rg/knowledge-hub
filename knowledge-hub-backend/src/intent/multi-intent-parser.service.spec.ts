@@ -125,3 +125,12 @@ describe('relationship lookup', () => {
     ).toEqual(clarification);
   });
 });
+
+it('only reuses a document classification with exact source coverage', () => {
+  const hint = jest.fn();
+  const lookup = { ...task, sourceText: '报销上限', parameters: { scope: 'document' } };
+  routeIntentPlan('报销上限', plan(lookup), hint);
+  routeIntentPlan('报销上限是多少', plan(lookup), hint);
+  routeIntentPlan('报销上限', plan({ ...lookup, parameters: {scope: 'code'} }), hint);
+  expect(hint).toHaveBeenCalledTimes(1);
+});

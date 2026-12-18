@@ -304,6 +304,7 @@ export class DocumentAskService {
       ...options,
       abortSignal: managedAbort?.signal ?? options.abortSignal,
       onFinish: async (response, lifecycle) => {
+        if (stages.firstText != null) response.firstTextMs = stages.firstText;
         response.durationMs = Math.max(0, Date.now() - streamStartedAt);
         this.logger.log(
           `问答耗时(ms) ${JSON.stringify({ ...stages, total: response.durationMs, over10s: response.durationMs > 10000 })}`,
@@ -425,6 +426,7 @@ export class DocumentAskService {
               signal: options.abortSignal,
             };
             // 解析器只读取对话和短时记忆，长时记忆在实际执行前汇合。
+            let documentLookup = false;
             const [memoryContext, plan] = await Promise.all([
               this.langfuse.span(
                 'memory.retrieve',
@@ -435,7 +437,9 @@ export class DocumentAskService {
                 () => this.buildMemoryContext(dto, routingQuery),
                 'retriever',
               ),
-              this.multiIntent?.parsePlan(dto, intentInput),
+              this.multiIntent?.parsePlan(dto, intentInput, () => {
+                documentLookup = true;
+              }),
             ]);
             this.throwIfAborted(options.abortSignal);
             mark('planReady');
@@ -497,6 +501,7 @@ export class DocumentAskService {
                   },
                 });
                 writer.write({ type: 'text-start', id: textId });
+                if (multiResponse.answer) mark('firstText');
                 writer.write({
                   type: 'text-delta',
                   id: textId,
@@ -589,6 +594,7 @@ export class DocumentAskService {
                     },
                   });
                   writer.write({ type: 'text-start', id: textId });
+                  if (doneData.answer) mark('firstText');
                   writer.write({
                     type: 'text-delta',
                     id: textId,
@@ -713,8 +719,10 @@ export class DocumentAskService {
                       : undefined,
                     abortSignal: options.abortSignal,
                   }),
-                (delta) =>
-                  writer.write({ type: 'text-delta', id: textId, delta }),
+                (delta) => {
+                  if (delta) mark('firstText');
+                  writer.write({ type: 'text-delta', id: textId, delta });
+                },
                 options.abortSignal,
               );
               this.throwIfAborted(options.abortSignal);
@@ -761,7 +769,10 @@ export class DocumentAskService {
                   queryRewritten: conversation.stats.queryRewritten,
                 },
               },
-              () => this.queryIntent.judge(routingQuery),
+              () =>
+                documentLookup
+                  ? this.queryIntent.judge(routingQuery, true)
+                  : this.queryIntent.judge(routingQuery),
               'chain',
             );
             mark('routeReady');
@@ -963,6 +974,7 @@ export class DocumentAskService {
                 },
               });
               writer.write({ type: 'text-start', id: textId });
+              if (answer) mark('firstText');
               writer.write({ type: 'text-delta', id: textId, delta: answer });
               writer.write({ type: 'text-end', id: textId });
               for (const request of mcpInputRequests) {

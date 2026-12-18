@@ -74,6 +74,7 @@ export class MultiIntentService {
   parsePlan(
     dto: AskDocumentDto,
     options: Pick<IntentOptions, 'context' | 'rewrittenQuery' | 'signal'>,
+    onDocumentLookup?: () => void,
   ) {
     return this.langfuse.span(
       'intent.parse',
@@ -87,6 +88,7 @@ export class MultiIntentService {
           options.rewrittenQuery,
           options.context,
           options.signal,
+          onDocumentLookup,
         ),
     );
   }

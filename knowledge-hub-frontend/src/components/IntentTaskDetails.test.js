@@ -13,6 +13,26 @@ describe('IntentTaskDetails', () => {
     await wrapper.setProps({ summary: { plan: { tasks: [{ id: 't1', instruction: '查询报销制度' }, { id: 't2', instruction: '翻译申请步骤' }] }, results: [{ taskId: 't1', status: 'succeeded' }, { taskId: 't2', status: 'skipped' }] } });
     expect(wrapper.text()).toContain('已跳过');
   });
+  it('hides the panel when the last streamed task succeeds', async () => {
+    const events = [
+      { taskId: 't1', status: 'succeeded' },
+      { taskId: 't2', status: 'running' },
+    ];
+    const wrapper = mount(IntentTaskDetails, { props: { events } });
+    expect(wrapper.find('details').exists()).toBe(true);
+    await wrapper.setProps({ events: [...events, { taskId: 't2', status: 'succeeded' }] });
+    expect(wrapper.find('details').exists()).toBe(false);
+  });
+
+  it('keeps completed progress hidden when reopening history', () => {
+    const summary = {
+      plan: { tasks: [{ id: 't1' }, { id: 't2' }] },
+      results: ['t1', 't2'].map(taskId => ({ taskId, status: 'succeeded' })),
+    };
+    const wrapper = mount(IntentTaskDetails, { props: { summary } });
+    expect(wrapper.find('details').exists()).toBe(false);
+  });
+
   it('does not render a task panel for ordinary chat', () => {
     expect(mount(IntentTaskDetails).find('details').exists()).toBe(false);
   });

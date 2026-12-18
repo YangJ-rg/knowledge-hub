@@ -1,3 +1,4 @@
+import { latencySummary } from './latency';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectEntityManager } from '@nestjs/typeorm';
@@ -68,6 +69,7 @@ export class EvaluationRunnerService {
       const release = run.releaseName || 'local';
       // SDK 的 runExperiment 在运行时允许覆盖 data；保留 Dataset Item 原始结构可让
       // Langfuse 继续建立 Dataset Run/Run Item 关联，同时排除已经归档的历史用例。
+      const durations: number[] = [];
       const result = await (dataset as any).runExperiment({
         data: activeDatasetItems,
         name: 'Knowledge Hub RAG release evaluation',
@@ -83,10 +85,13 @@ export class EvaluationRunnerService {
         maxConcurrency,
         task: async ({ input }: { input: any }) => {
           const { __evaluationCaseId: _caseId, ...askInput } = input ?? {};
-          return this.documentAskService.ask(
+          const started = performance.now();
+          const answer = await this.documentAskService.ask(
             { ...askInput, userId: experiment.createdBy ?? undefined },
             { readOnly: true },
           );
+          durations.push(performance.now() - started);
+          return answer;
         },
         evaluators: [
           async ({
@@ -116,6 +121,11 @@ export class EvaluationRunnerService {
       const scores = this.collectScores(result.itemResults);
       const summaryScores = this.summarizeScores(scores);
       const failures = this.gateFailures(summaryScores, thresholds);
+      const latency = latencySummary(durations);
+      if (latency.count) {
+        summaryScores.latency_p95_ms = latency.p95Ms!;
+        summaryScores.within_10s = latency.within10s!;
+      }
       await this.persistRunItems(run, result.itemResults, caseById, client);
 
       run.langfuseRunId = result.datasetRunId ?? result.experimentId;

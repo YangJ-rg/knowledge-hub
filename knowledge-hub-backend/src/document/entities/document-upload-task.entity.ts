@@ -9,7 +9,7 @@ import {
 import { bigintTransformer } from '../../common/transformers/bigint.transformer';
 
 export type DocumentUploadTaskStatus =
-  'uploading' | 'parsing' | 'saving' | 'success' | 'failed';
+  'uploading' | 'parsing' | 'saving' | 'success' | 'failed' | 'superseded';
 
 @Entity('kh_document_upload_task')
 @Index('idx_kh_document_upload_task_user_created', ['userId', 'createdAt'])

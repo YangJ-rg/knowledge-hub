@@ -18,7 +18,7 @@ sequenceDiagram
     API->>DB: 创建 uploading (15%) 任务
     API-->>UI: 返回 uploadTaskId
     UI->>API: POST /documents/upload/parse (file + uploadTaskId)
-    API->>DB: 更新 parsing (45%)
+    API->>DB: 暂存完整文件并更新 parsing (45%)
     API->>Parser: 解析文件
     Parser-->>API: Markdown、块和资源
     API->>DB: 更新 saving (80%)
@@ -32,7 +32,9 @@ sequenceDiagram
     end
 ```
 
-解析、原文件存储或文档创建发生异常时，任务会更新为 `failed`，并记录可展示的 `errorMessage`。页面刷新导致文件请求中断时，任务可能暂时停留在活动状态；查询接口会把 15 分钟未更新的活动任务标记为失败，避免永久显示处理中。
+解析、原文件存储或文档创建发生异常时，任务会更新为 `failed`，并记录可展示的 `errorMessage`。完整文件收到后，后端在 PostgreSQL 的 kh_upload_checkpoint 中暂存文件及上传参数，任务成功或失败时删除暂存记录。服务每 10 秒检查一次中断任务，30 秒未续租后可接管并从头解析，最多自动接管 3 次。草稿和任务完成状态在同一笔 PostgreSQL 事务中提交。
+
+文件尚未传完时，后端无法从部分内容恢复。上传阶段超时 15 分钟或旧版解析、保存任务缺少暂存文件超过 1 分钟后，页面会提示重新上传。已由后续上传替代的旧任务标记为 superseded。
 
 ## 接口
 

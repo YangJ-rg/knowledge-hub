@@ -189,7 +189,7 @@ export class AgenticPlannerService {
     return registerPromptBudget(
       new ChatOpenAI({
         apiKey: this.config.apiKey,
-        model: this.config.model,
+        model: process.env.QA_FAST_MODEL?.trim() || this.config.model,
         maxTokens: this.promptBudget.outputTokens,
         temperature: this.config.temperature,
         configuration: {

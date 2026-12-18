@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { retrievalPhrases } from './utils/retrieval-phrases';
 import { Injectable, Logger } from '@nestjs/common';
 import { EmbeddingService } from '../pipeline/embedding.service';
@@ -58,6 +59,10 @@ export class HybridRetrieverService {
     };
   }
 
+  async warmEmbedding(query: string) {
+    await this.embeddingService.embed(query);
+  }
+
   /** Agentic 工具入口：只执行语义向量召回。 */
   async retrieveSemantic(
     query: string,
@@ -74,6 +79,29 @@ export class HybridRetrieverService {
     return this.retrieveBm25(query, options);
   }
 
+  private readonly pending = new Map<string, Promise<ChunkSearchHit[]>>();
+
+  /** 只合并同一权限快照下尚未完成的 ES 请求，完成后不保留文档内容。 */
+  private async searchOnce(
+    scope: unknown[],
+    user: RetrievalUserContext | undefined,
+    load: () => Promise<ChunkSearchHit[]>,
+  ) {
+    if (!user?.userId) return load();
+    const key = createHash('sha256')
+      .update(JSON.stringify([scope, user.userId, user.permissionVersion, user.roleGrants, user.role]))
+      .digest('hex');
+    const existing = this.pending.get(key);
+    if (existing) return existing;
+    const request = load();
+    this.pending.set(key, request);
+    try {
+      return await request;
+    } finally {
+      this.pending.delete(key);
+    }
+  }
+
   private async retrieveVector(
     query: string,
     options: {
@@ -86,7 +114,7 @@ export class HybridRetrieverService {
     // 向量召回需要先把用户问题转换成 embedding，再走 ES dense_vector kNN。
     const vector = await this.embeddingService.embed(query);
     const topK = options.vectorTopK ?? options.topK;
-    const hits = await this.vectorIndexService.searchChunksByVector(vector, {
+    const filters = {
       k: topK,
       /*
        * numCandidates 控制 ANN 候选池大小。
@@ -99,7 +127,11 @@ export class HybridRetrieverService {
       permissionCodes: options.user?.permissionCodes,
       isSystemAdmin: options.user?.isSystemAdmin,
       documentIds: options.documentIds,
-    });
+    };
+    const hits = await this.searchOnce(
+      ['Vector', vector, filters], options.user,
+      () => this.vectorIndexService.searchChunksByVector(vector, filters),
+    );
 
     return this.toCandidates(hits, 'vector');
   }
@@ -114,7 +146,7 @@ export class HybridRetrieverService {
     },
   ) {
     // BM25 直接在 kh_chunk 的 content/title/heading 字段上做关键词匹配。
-    const hits = await this.vectorIndexService.searchChunksByKeyword(query, {
+    const filters = {
       phrases: retrievalPhrases(query),
       k: options.bm25TopK ?? options.topK,
       userId: options.user?.userId,
@@ -123,7 +155,11 @@ export class HybridRetrieverService {
       permissionCodes: options.user?.permissionCodes,
       isSystemAdmin: options.user?.isSystemAdmin,
       documentIds: options.documentIds,
-    });
+    };
+    const hits = await this.searchOnce(
+      ['Keyword', query, filters], options.user,
+      () => this.vectorIndexService.searchChunksByKeyword(query, filters),
+    );
 
     return this.toCandidates(hits, 'bm25');
   }

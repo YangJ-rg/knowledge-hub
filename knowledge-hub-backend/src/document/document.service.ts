@@ -23,10 +23,7 @@ import {
   DocumentStatus,
   type DocumentReviewStatus,
 } from './entities/document.entity';
-import {
-  DocumentUploadTaskEntity,
-  type DocumentUploadTaskStatus,
-} from './entities/document-upload-task.entity';
+import { DocumentUploadTaskEntity } from './entities/document-upload-task.entity';
 import {
   DocumentContent,
   DocumentContentDocument,
@@ -75,7 +72,7 @@ export class DocumentService {
    * 流程：生成雪花 ID → 写 Mongo 正文（拿 ObjectId）→ 写 Postgres 元数据
    * 若 Postgres 写入失败，回滚删除已写入的 Mongo 正文，避免脏数据
    */
-  async create(dto: CreateDocumentDto) {
+  async create(dto: CreateDocumentDto, upload?: { id: string; owner: string }) {
     const id = nextSnowflakeId();
     const wordCount = this.countWords(dto.content);
     // 新建文档必须先进入待审核状态，不能通过请求体直接创建为已发布。
@@ -128,7 +125,20 @@ export class DocumentService {
         permissionVersion: 1,
       });
 
-      const saved = await this.em.save(doc);
+      // 草稿与上传完成状态在同一事务提交。失去租约的旧进程无法再次落库。
+      const saved = upload
+        ? await this.em.transaction(async (tx) => {
+            await this.releaseCheckpoint(tx, upload.id, upload.owner);
+            const result = await tx.save(doc);
+            await tx.update(DocumentUploadTaskEntity, upload.id, {
+              status: 'success',
+              progress: 100,
+              documentId: id,
+              finishedAt: new Date(),
+            });
+            return result;
+          })
+        : await this.em.save(doc);
       return { ...saved, content: dto.content, pipelineRunId: null };
     } catch (error) {
       // Postgres 失败：物理删除刚写入的 Mongo 正文
@@ -706,24 +716,158 @@ export class DocumentService {
     return this.em.save(task);
   }
 
-  /** 返回当前用户最近的上传任务，并清理长时间没有推进的遗留任务。 */
+  private sweepTimer?: NodeJS.Timeout;
+  private sweeping = false;
+
+  async onApplicationBootstrap() {
+    // 与任务分表，列表和上传响应不会携带临时文件。完成与失败均清理。
+    await this.em.query(`CREATE TABLE IF NOT EXISTS kh_upload_checkpoint (
+      task_id uuid PRIMARY KEY REFERENCES kh_document_upload_task(id) ON DELETE CASCADE,
+      payload bytea NOT NULL, meta jsonb NOT NULL, owner uuid NOT NULL,
+      expires_at timestamptz NOT NULL, retries int NOT NULL DEFAULT 0
+    )`);
+    void this.recoverUploads();
+    this.sweepTimer = setInterval(() => void this.recoverUploads(), 10000);
+    this.sweepTimer.unref();
+  }
+
+  onModuleDestroy() {
+    clearInterval(this.sweepTimer);
+  }
+
+  private async recoverUploads() {
+    if (this.sweeping) return;
+    this.sweeping = true;
+    try {
+      await this.em
+        .query(`UPDATE kh_document_upload_task t SET status='failed',progress=100,
+        error_message='上传已中断，未保留完整文件，请重新选择文件上传',finished_at=now(),updated_at=now()
+        WHERE t.status IN ('uploading','parsing','saving') AND t.document_id IS NULL
+        AND updated_at < now() - CASE WHEN status='uploading' THEN interval '15 minutes' ELSE interval '1 minute' END
+        AND NOT EXISTS (SELECT 1 FROM kh_upload_checkpoint c WHERE c.task_id=t.id)`);
+      // 每次只取一个二进制文件，避免重启后大量文件同时占满内存。
+      const owner = randomUUID();
+      const rows: Array<{
+        task_id: string;
+        payload: Buffer;
+        meta: UploadParseDto;
+        retries: number;
+      }> = await this.em.query(
+        `
+        WITH stale AS (
+          SELECT c.task_id FROM kh_upload_checkpoint c JOIN kh_document_upload_task t ON t.id=c.task_id
+          WHERE c.expires_at<=now() AND t.status IN ('parsing','saving') AND t.document_id IS NULL
+          ORDER BY c.expires_at LIMIT 1 FOR UPDATE OF c SKIP LOCKED
+        ), claimed AS (
+          UPDATE kh_upload_checkpoint c SET owner=$1,expires_at=now()+interval '30 seconds',retries=retries+1
+          FROM stale WHERE stale.task_id=c.task_id RETURNING c.*
+        ) SELECT * FROM claimed`,
+        [owner],
+      );
+      const row = rows[0];
+      if (!row) return;
+      const task = await this.findUploadTaskForUser(
+        row.task_id,
+        row.meta.createBy ?? row.meta.authorId,
+      );
+      if (row.retries > 3) {
+        await this.failUpload(task, owner, '多次恢复中断，请重新上传');
+        return;
+      }
+      this.logger.log(`恢复上传任务 ${task.id}，第 ${row.retries} 次`);
+      await this.processUpload(
+        task,
+        owner,
+        {
+          originalname: task.fileName,
+          size: row.payload.length,
+          mimetype: task.contentType ?? undefined,
+          buffer: row.payload,
+        },
+        row.meta,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `上传恢复异常：${error instanceof Error ? error.name : 'unknown'}`,
+      );
+    } finally {
+      this.sweeping = false;
+    }
+  }
+
+  private async failUpload(
+    task: DocumentUploadTaskEntity,
+    owner: string,
+    message: string,
+  ) {
+    await this.em.transaction(async (tx) => {
+      await this.releaseCheckpoint(tx, task.id, owner);
+      await tx.update(DocumentUploadTaskEntity, task.id, {
+        status: 'failed',
+        progress: 100,
+        errorMessage: message.slice(0, 2000),
+        finishedAt: new Date(),
+      });
+    });
+  }
+
+  private async releaseCheckpoint(
+    tx: EntityManager,
+    id: string,
+    owner: string,
+  ) {
+    const removed: unknown[] = await tx.query(
+      `WITH released AS (DELETE FROM kh_upload_checkpoint WHERE task_id=$1 AND owner=$2 RETURNING task_id) SELECT * FROM released`,
+      [id, owner],
+    );
+    if (!removed.length) throw new Error('上传任务已由其他进程接管');
+  }
+
+  private async processUpload(
+    task: DocumentUploadTaskEntity,
+    owner: string,
+    file: MultipartFile,
+    meta: UploadParseDto,
+  ) {
+    const heartbeat = setInterval(() => {
+      void this.em
+        .query(
+          "UPDATE kh_upload_checkpoint SET expires_at=now()+interval '30 seconds' WHERE task_id=$1 AND owner=$2",
+          [task.id, owner],
+        )
+        .catch(() => this.logger.warn('上传续租失败'));
+    }, 10000);
+    try {
+      return await this.parseAndCreateDocument(
+        file,
+        meta,
+        async () => {
+          const changed: unknown[] = await this.em.query(
+            `WITH changed AS (
+          UPDATE kh_document_upload_task t SET status='saving',progress=80,updated_at=now()
+          FROM kh_upload_checkpoint c WHERE t.id=$1 AND c.task_id=t.id AND c.owner=$2 RETURNING t.id
+        ) SELECT * FROM changed`,
+            [task.id, owner],
+          );
+          if (!changed.length) throw new Error('上传任务已被接管');
+        },
+        { id: task.id, owner },
+      );
+    } catch (error) {
+      await this.failUpload(
+        task,
+        owner,
+        error instanceof Error ? error.message : String(error),
+      ).catch(() => this.logger.warn('无法更新上传状态，等待恢复检查'));
+      throw error;
+    } finally {
+      clearInterval(heartbeat);
+    }
+  }
+
   async listUploadTasks(userId?: string) {
     const normalizedUserId = this.normalizeUserId(userId);
     if (!normalizedUserId) return { items: [] };
-
-    await this.em.query(
-      `UPDATE kh_document_upload_task
-       SET status = 'failed',
-           progress = 100,
-           error_message = COALESCE(error_message, '上传任务长时间未更新，可能已被中断'),
-           finished_at = NOW(),
-           updated_at = NOW()
-       WHERE user_id = $1
-         AND status IN ('uploading', 'parsing', 'saving')
-         AND updated_at < NOW() - INTERVAL '15 minutes'`,
-      [normalizedUserId],
-    );
-
     const items = await this.em.find(DocumentUploadTaskEntity, {
       where: { userId: normalizedUserId },
       order: { createdAt: 'DESC' },
@@ -777,47 +921,45 @@ export class DocumentService {
         )
       : null;
 
+    if (!task) return this.parseAndCreateDocument(file, meta, async () => {});
+    const owner = randomUUID();
     try {
-      if (task) {
-        this.assertUploadMatchesTask(task, file);
-        await this.updateUploadTask(task, 'parsing', 45);
-      }
-
-      const result = await this.parseAndCreateDocument(file, meta, async () => {
-        if (task) await this.updateUploadTask(task, 'saving', 80);
+      this.assertUploadMatchesTask(task, file);
+      if (!file.buffer?.length || file.buffer.length !== task.fileSize)
+        throw new BadRequestException('上传内容不完整');
+      await this.em.transaction(async (tx) => {
+        const claim = await tx.update(
+          DocumentUploadTaskEntity,
+          { id: task.id, status: 'uploading' },
+          { status: 'parsing', progress: 45 },
+        );
+        if (!claim.affected) throw new BadRequestException('上传任务已处理');
+        await tx.query(
+          "INSERT INTO kh_upload_checkpoint(task_id,payload,meta,owner,expires_at) VALUES ($1,$2,$3,$4,now()+interval '30 seconds')",
+          [task.id, file.buffer, JSON.stringify(meta), owner],
+        );
       });
-
-      if (task) {
-        await this.updateUploadTask(task, 'success', 100, {
-          documentId: result.documentId,
-          finishedAt: new Date(),
-        });
-      }
-      return result;
     } catch (error) {
-      if (task) {
-        const message = error instanceof Error ? error.message : String(error);
-        try {
-          await this.updateUploadTask(task, 'failed', 100, {
-            errorMessage: message.slice(0, 2000),
-            finishedAt: new Date(),
-          });
-        } catch (statusError) {
-          const statusMessage =
-            statusError instanceof Error
-              ? statusError.message
-              : String(statusError);
-          this.logger.warn(`上传任务失败状态写入失败：${statusMessage}`);
-        }
-      }
+      await this.em.update(
+        DocumentUploadTaskEntity,
+        { id: task.id, status: 'uploading' },
+        {
+          status: 'failed',
+          progress: 100,
+          errorMessage: '文件接收失败，请重新上传',
+          finishedAt: new Date(),
+        },
+      );
       throw error;
     }
+    return this.processUpload(task, owner, file, meta);
   }
 
   private async parseAndCreateDocument(
     file: MultipartFile,
     meta: UploadParseDto,
     onSaving: () => Promise<void>,
+    upload?: { id: string; owner: string },
   ) {
     if (!file?.buffer?.length) {
       throw new BadRequestException('文件不能为空');
@@ -892,32 +1034,35 @@ export class DocumentService {
             },
           ];
 
-    const created = await this.create({
-      title,
-      content: parsedContent,
-      parseProvider: parseResult.provider,
-      parseMeta: {
-        ...parseResult.meta,
-        classification,
-        originalFile: {
-          name: originalFilename,
-          url: fileUrl,
-          extension,
-          contentType: file.mimetype || 'application/octet-stream',
-          size: file.size,
+    const created = await this.create(
+      {
+        title,
+        content: parsedContent,
+        parseProvider: parseResult.provider,
+        parseMeta: {
+          ...parseResult.meta,
+          classification,
+          originalFile: {
+            name: originalFilename,
+            url: fileUrl,
+            extension,
+            contentType: file.mimetype || 'application/octet-stream',
+            size: file.size,
+          },
         },
+        parseBlocks: parseResult.blocks,
+        parseAssets: [...originalFileAsset, ...(parseResult.assets ?? [])],
+        categoryId: meta.categoryId ?? classification.id,
+        teamId: meta.teamId,
+        authorId: meta.authorId,
+        tags: meta.tags,
+        remark: meta.remark,
+        createBy: meta.createBy,
+        isPublic: meta.isPublic,
+        status: DocumentStatus.Draft,
       },
-      parseBlocks: parseResult.blocks,
-      parseAssets: [...originalFileAsset, ...(parseResult.assets ?? [])],
-      categoryId: meta.categoryId ?? classification.id,
-      teamId: meta.teamId,
-      authorId: meta.authorId,
-      tags: meta.tags,
-      remark: meta.remark,
-      createBy: meta.createBy,
-      isPublic: meta.isPublic,
-      status: DocumentStatus.Draft,
-    });
+      upload,
+    );
 
     const previewLen = Math.min(200, parsedContent.length);
     const result = {
@@ -969,24 +1114,6 @@ export class DocumentService {
     if (fileName !== task.fileName || file.size !== task.fileSize) {
       throw new BadRequestException('上传文件与任务记录不一致');
     }
-  }
-
-  private async updateUploadTask(
-    task: DocumentUploadTaskEntity,
-    status: DocumentUploadTaskStatus,
-    progress: number,
-    extra: {
-      documentId?: string | null;
-      errorMessage?: string | null;
-      finishedAt?: Date | null;
-    } = {},
-  ) {
-    task.status = status;
-    task.progress = progress;
-    if ('documentId' in extra) task.documentId = extra.documentId;
-    if ('errorMessage' in extra) task.errorMessage = extra.errorMessage;
-    if ('finishedAt' in extra) task.finishedAt = extra.finishedAt;
-    return this.em.save(task);
   }
 
   /**

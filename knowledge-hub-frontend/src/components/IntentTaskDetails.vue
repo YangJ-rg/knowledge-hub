@@ -28,7 +28,7 @@ const tasks = computed(() => {
 </script>
 
 <template>
-  <details v-if="tasks.length" class="intent-task-details" open>
+  <details v-if="tasks.some(task => task.status !== 'succeeded')" class="intent-task-details" open>
     <summary>任务进度</summary>
     <ol aria-live="polite">
       <li v-for="task in tasks" :key="task.id">

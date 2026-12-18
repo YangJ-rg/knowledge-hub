@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   Logger,
@@ -7,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, Repository } from 'typeorm';
+import { IsNull, QueryFailedError, Repository } from 'typeorm';
 import { CreateMcpServiceDto } from './dto/create-mcp-service.dto';
 import { UpdateMcpServiceDto } from './dto/update-mcp-service.dto';
 import { McpServiceEntity } from './entities/mcp-service.entity';
@@ -146,10 +147,34 @@ export class McpServiceConfigService {
     return this.redact(await this.repository.save(row));
   }
 
-  async remove(id: string) {
-    const result = await this.repository.delete(id);
-    if (!result.affected) throw new NotFoundException('MCP 服务不存在');
-    return { id, deleted: true };
+  async remove(id: string, userId?: string) {
+    try {
+      const result = await this.repository.delete(id);
+      if (!result.affected) throw new NotFoundException('MCP 服务不存在');
+      return { id, deleted: true };
+    } catch (error) {
+      // 由外键原子地保护正在使用的服务，包括并发新增的工具绑定。
+      if (!(error instanceof QueryFailedError)) throw error;
+      const db = error.driverError as Error & { code?: string; constraint?: string };
+      if (db.code !== '23503' || db.constraint !== 'kh_published_mcp_tool_source_service_id_fkey') {
+        throw error;
+      }
+      const apps: { name: string }[] = await this.repository.query(
+        `SELECT DISTINCT a.name FROM kh_published_mcp_app a
+         JOIN kh_published_mcp_tool t ON t.app_id = a.id
+         WHERE t.source_service_id = $1 AND a.owner_user_id = $2
+         ORDER BY a.name`,
+        [id, userId],
+      );
+      const names = apps.map(app => '“' + app.name + '”').join('、');
+      throw new ConflictException({
+        statusCode: 409,
+        code: 'MCP_SERVICE_IN_USE',
+        message: names
+          ? `应用${names}仍在使用此服务。请前往「MCP 应用发布」，编辑对应应用，在「外部 MCP 工具」中移除该服务的全部工具并保存，再删除服务。`
+          : '此服务仍被 MCP 应用引用，请联系应用所有者解除工具绑定后再删除。',
+      });
+    }
   }
 
   async test(id: string) {

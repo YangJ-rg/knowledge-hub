@@ -39,6 +39,12 @@ export class AgenticToolExecutorService {
     @Optional() private readonly security?: AgentSecurityService,
   ) {}
 
+  async warmEmbedding(query: string) {
+    const normalized = query.normalize('NFKC').trim();
+    if (!normalized || (this.security && normalized.length > this.security.limits.maxQueryChars)) return;
+    await this.hybridRetriever.warmEmbedding(normalized);
+  }
+
   async execute(
     step: AgenticToolStep,
     round: number,

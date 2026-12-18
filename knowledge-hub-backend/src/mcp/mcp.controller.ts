@@ -2,6 +2,7 @@ import {
   Body,
   Delete,
   Get,
+  Logger,
   Param,
   Patch,
   Post,
@@ -74,8 +75,13 @@ export class McpController {
     @CurrentUser() user?: AuthenticatedUser,
   ) {
     await this.assertAccessible(id, user);
-    await this.client.close(id);
-    return this.services.remove(id);
+    const result = await this.services.remove(id, user?.id);
+    try {
+      await this.client.close(id);
+    } catch {
+      Logger.warn(`MCP 服务已删除，连接关闭失败：${id}`, McpController.name);
+    }
+    return result;
   }
 
   @Post(':id/test')

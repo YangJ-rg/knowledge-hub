@@ -1021,6 +1021,7 @@ function getUploadTaskStatusLabel(status) {
   if (status === 'parsing') return '正在解析';
   if (status === 'saving') return '正在保存';
   if (status === 'success') return '已完成';
+  if (status === 'superseded') return '已由后续上传替代';
   if (status === 'failed') return '处理失败';
   return '等待处理';
 }

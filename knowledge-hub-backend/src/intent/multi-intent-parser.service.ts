@@ -28,6 +28,7 @@ export class MultiIntentParserService {
     rewritten: string,
     context: string,
     signal?: AbortSignal,
+    onDocumentLookup?: () => void,
   ): Promise<IntentPlan | null> {
     if (this.config.get<string>('MULTI_INTENT_ENABLED') === 'false')
       return null;
@@ -53,7 +54,7 @@ export class MultiIntentParserService {
     const budget = PromptTokenBudget.fromConfig(this.config);
     const llm = new ChatOpenAI({
       apiKey: cfg.apiKey,
-      model: cfg.model,
+      model: process.env.QA_FAST_MODEL?.trim() || cfg.model,
       temperature: 0,
       maxTokens: budget.outputTokens,
       configuration: { baseURL: cfg.baseUrl },
@@ -102,7 +103,7 @@ export class MultiIntentParserService {
             AbortSignal.timeout(15000),
           ]),
         });
-      return routeIntentPlan(original, parsed);
+      return routeIntentPlan(original, parsed, onDocumentLookup);
     } catch (error) {
       this.logger.warn('多意图计划解析或校验失败');
       throw error;
@@ -114,6 +115,7 @@ export class MultiIntentParserService {
 export function routeIntentPlan(
   original: string,
   parsed: unknown,
+  onDocumentLookup?: () => void,
 ): IntentPlan | null {
   const plan = applyIntentRetrievalPolicy(validateIntentPlan(parsed), original);
   const [first] = plan.tasks;
@@ -123,6 +125,13 @@ export function routeIntentPlan(
     first.type !== 'memory_update' &&
     first.type !== 'business_query'
   ) {
+    // 只复用完整匹配原文的文档分类，模型生成的参数不参与授权或执行。
+    if (
+      first.type === 'knowledge_query' &&
+      first.parameters.scope === 'document' &&
+      first.sourceText.trim() === original.trim() &&
+      !first.dependsOn.length && !first.input.fromTaskIds?.length
+    ) onDocumentLookup?.();
     return null;
   }
 

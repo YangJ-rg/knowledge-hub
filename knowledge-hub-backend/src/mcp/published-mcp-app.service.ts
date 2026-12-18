@@ -55,6 +55,14 @@ export class PublishedMcpAppService {
     return this.view(row);
   }
 
+  async remove(id: string, ownerId: string) {
+    await this.getForOwner(id, ownerId);
+    // 由数据库级联清理应用凭据、审计记录和绑定，保留源文档及 MCP 服务。
+    const result = await this.apps.delete({ id, ownerUserId: ownerId });
+    if (!result.affected) throw new NotFoundException('MCP 应用不存在');
+    return { id, deleted: true };
+  }
+
   async update(id: string, dto: UpdatePublishedMcpAppDto, ownerId: string) {
     const row = await this.getForOwner(id, ownerId);
     if (dto.documentIds) {

@@ -1,3 +1,4 @@
+import { AsyncCache } from '../common/async-cache';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { MCP_CONFIG_NAMESPACE, McpConfig } from '../config/mcp.config';
@@ -11,6 +12,7 @@ import { McpToolRegistryService } from './mcp-tool-registry.service';
 @Injectable()
 export class McpAgentService {
   private readonly logger = new Logger(McpAgentService.name);
+  private readonly catalogs = new AsyncCache<Awaited<ReturnType<McpClientService['listTools']>>>(128, 30_000);
   private readonly config: McpConfig;
 
   constructor(
@@ -36,15 +38,19 @@ export class McpAgentService {
     const all = await Promise.all(
       services.map(async (service) => {
         try {
-          const tools = await this.client.listTools(service.id);
-          try {
-            await this.registry.sync(service.id, service.slug, tools);
-          } catch (error) {
-            // 目录同步失败不能让已授权工具从 AI 问答中消失；后续请求会再次尝试同步。
-            this.logger.warn(
-              `MCP 工具目录同步失败，继续使用实时工具定义：service=${service.slug}, ${error instanceof Error ? error.message : String(error)}`,
-            );
-          }
+          const key = JSON.stringify([service.id, service.updatedAt, service.slug]);
+          const tools = await this.catalogs.get(key, async () => {
+            const tools = await this.client.listTools(service.id);
+            try {
+              await this.registry.sync(service.id, service.slug, tools);
+            } catch (error) {
+              // 目录同步失败不能让已授权工具从 AI 问答中消失；目录过期后会再次尝试同步。
+              this.logger.warn(
+                `MCP 工具目录同步失败，继续使用实时工具定义：service=${service.slug}, ${error instanceof Error ? error.message : String(error)}`,
+              );
+            }
+            return tools;
+          });
           return tools.flatMap((tool) => {
             const schemaErrors = this.registry.validateTool(tool);
             if (schemaErrors.length) {

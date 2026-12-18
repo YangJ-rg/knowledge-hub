@@ -79,72 +79,125 @@ describe('DocumentService', () => {
     );
   });
 
-  it('tracks a file through parsing, saving and completion', async () => {
-    const task = {
-      id: 'task-1',
-      userId: '10001',
-      fileName: '制度.txt',
-      fileSize: 12,
-      status: 'uploading',
-      progress: 15,
-      documentId: null,
-      errorMessage: null,
-      finishedAt: null,
-    };
-    const taskStatuses: string[] = [];
-    const em = {
-      findOne: jest.fn().mockResolvedValue(task),
-      create: jest.fn((_entity, value) => value),
-      save: jest.fn(async (value) => {
-        if (typeof value.status === 'string') taskStatuses.push(value.status);
-        return value;
-      }),
-    };
-    const contentModel = {
-      create: jest.fn().mockResolvedValue({ _id: 'content-1' }),
-      deleteOne: jest.fn(),
-    };
-    const fileParserService = {
-      isSupported: jest.fn().mockReturnValue(true),
-      supportedList: jest.fn().mockReturnValue('txt'),
-      parseDetailed: jest.fn().mockResolvedValue({
-        markdown: '制度正文内容',
-        provider: 'builtin',
-        meta: { blockStats: { text: 1 } },
-        blocks: [],
-        assets: [],
-      }),
-    };
-    const rustfs = {
-      isEnabled: jest.fn().mockReturnValue(false),
-    };
-    const classificationService = {
-      classify: jest.fn().mockReturnValue({ id: '1', label: '制度规范' }),
-    };
-    const service = new DocumentService(
-      em as never,
-      contentModel as never,
-      fileParserService as never,
-      rustfs as never,
-      {} as DocumentPipelinePublisher,
-      classificationService as never,
-    );
+  it.each(['upload', 'recovery', 'lost lease'])(
+    'tracks parsing and atomic completion on %s',
+    async (scenario) => {
+      const task = {
+        id: 'task-1',
+        userId: '10001',
+        fileName: '制度.txt',
+        fileSize: 12,
+        status: 'uploading',
+        progress: 15,
+        documentId: null,
+        errorMessage: null,
+        finishedAt: null,
+      };
+      const taskStatuses: string[] = [];
+      const saved = jest.fn(async (value: unknown) => value);
+      const file = Buffer.from('hello world!');
+      const tx = {
+        save: saved,
+        update: jest.fn(
+          async (
+            _entity: unknown,
+            _where: unknown,
+            values: Partial<typeof task>,
+          ) => {
+            taskStatuses.push(values.status!);
+            Object.assign(task, values);
+            return { affected: 1 };
+          },
+        ),
+        query: jest.fn(async (sql: string) =>
+          sql.includes('released') && scenario === 'lost lease'
+            ? []
+            : [{ task_id: task.id }],
+        ),
+      };
+      const em = {
+        findOne: jest.fn().mockResolvedValue(task),
+        create: jest.fn((_entity, value) => value),
+        transaction: jest.fn(async (fn: (t: typeof tx) => Promise<unknown>) =>
+          fn(tx),
+        ),
+        query: jest.fn(async (sql: string) => {
+          if (sql.includes('claimed'))
+            return [
+              {
+                task_id: task.id,
+                meta: { createBy: '10001' },
+                payload: file,
+                retries: 1,
+              },
+            ];
+          if (sql.includes('changed')) taskStatuses.push('saving');
+          return [{ id: task.id }];
+        }),
+      };
+      const contentModel = {
+        create: jest.fn().mockResolvedValue({ _id: 'content-1' }),
+        deleteOne: jest.fn(),
+      };
+      const fileParserService = {
+        isSupported: jest.fn().mockReturnValue(true),
+        supportedList: jest.fn().mockReturnValue('txt'),
+        parseDetailed: jest.fn().mockResolvedValue({
+          markdown: '制度正文内容',
+          provider: 'builtin',
+          meta: { blockStats: { text: 1 } },
+          blocks: [],
+          assets: [],
+        }),
+      };
+      const rustfs = {
+        isEnabled: jest.fn().mockReturnValue(false),
+      };
+      const classificationService = {
+        classify: jest.fn().mockReturnValue({ id: '1', label: '制度规范' }),
+      };
+      const service = new DocumentService(
+        em as never,
+        contentModel as never,
+        fileParserService as never,
+        rustfs as never,
+        {} as DocumentPipelinePublisher,
+        classificationService as never,
+      );
 
-    const result = await service.uploadAndCreateDocument(
-      {
-        originalname: '制度.txt',
-        mimetype: 'text/plain',
-        size: 12,
-        buffer: Buffer.from('hello world!'),
-      },
-      { uploadTaskId: 'task-1', createBy: '10001' },
-    );
+      if (scenario === 'recovery') {
+        task.status = 'parsing';
+        await service['recoverUploads']();
+        expect(fileParserService.parseDetailed).toHaveBeenCalledWith(
+          expect.objectContaining({ buffer: file }),
+        );
+        expect(taskStatuses).toEqual(['saving', 'success']);
+        expect(saved).toHaveBeenCalledTimes(1);
+        return;
+      }
+      const upload = service.uploadAndCreateDocument(
+        {
+          originalname: '制度.txt',
+          mimetype: 'text/plain',
+          size: 12,
+          buffer: Buffer.from('hello world!'),
+        },
+        { uploadTaskId: 'task-1', createBy: '10001' },
+      );
 
-    expect(taskStatuses).toEqual(['parsing', 'saving', 'success']);
-    expect(task.documentId).toBe(result.documentId);
-    expect(task.progress).toBe(100);
-    expect(task.finishedAt).toBeInstanceOf(Date);
-  });
+      if (scenario === 'lost lease') {
+        await expect(upload).rejects.toThrow('接管');
+        expect(saved).not.toHaveBeenCalled();
+        expect(contentModel.deleteOne).toHaveBeenCalled();
+        return;
+      }
+      const result = await upload;
+      expect(taskStatuses).toEqual(['parsing', 'saving', 'success']);
+      expect(task.documentId).toBe(result.documentId);
+      expect(task.progress).toBe(100);
+      expect(task.finishedAt).toBeInstanceOf(Date);
+    },
+  );
 
   it('resets a failed upload task for a newly selected file', async () => {
     const task = {

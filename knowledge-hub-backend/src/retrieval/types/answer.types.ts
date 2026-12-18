@@ -117,6 +117,7 @@ export interface AskDocumentResponse {
   answer: string;
   /** 从收到问题到回答完成的端到端耗时。 */
   durationMs?: number;
+  firstTextMs?: number;
   citations: AnswerCitation[];
   confidence: AnswerConfidence;
   insufficientEvidence: boolean;

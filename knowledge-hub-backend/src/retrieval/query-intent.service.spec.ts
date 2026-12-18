@@ -31,6 +31,12 @@ describe('QueryIntentService', () => {
   const createService = (answer?: Partial<RetrievalConfig['answer']>) =>
     new QueryIntentService(createConfigService(answer));
 
+  it('uses a document hint only after deterministic rules', async () => {
+    const service = createService();
+    expect((await service.judge('例会频次', true)).reason).toBe('intent_plan_document_lookup');
+    expect((await service.judge('你好', true)).needsRetrieval).toBe(false);
+  });
+
   afterEach(() => {
     jest.restoreAllMocks();
   });

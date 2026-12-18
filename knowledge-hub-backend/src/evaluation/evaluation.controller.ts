@@ -31,6 +31,12 @@ import { resolveRequestUserId } from '../common/security/request-user';
 export class EvaluationController {
   constructor(private readonly service: EvaluationService) {}
 
+  @Get('chat-latency')
+  @RequirePermission(RBAC_PERMISSIONS.EVALUATION_READ)
+  chatLatency(@CurrentUser() user?: AuthenticatedUser) {
+    return this.service.chatLatency(this.access(user).userId);
+  }
+
   @Get('experiments')
   @RequirePermission(RBAC_PERMISSIONS.EVALUATION_READ)
   listExperiments(

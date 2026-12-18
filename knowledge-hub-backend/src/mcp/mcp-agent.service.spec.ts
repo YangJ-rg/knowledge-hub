@@ -71,10 +71,23 @@ describe('McpAgentService', () => {
         registry as never,
       ),
       client,
+      configs,
       security,
       registry,
     };
   };
+
+  it('shares discovery but rechecks service access and version on each request', async () => {
+    const { service, client, configs } = create();
+    const user = { userId: 'u1', permissionCodes: ['mcp:service_use'] };
+    await Promise.all([service.listAvailableTools(user), service.listAvailableTools(user)]);
+    expect(client.listTools).toHaveBeenCalledTimes(1);
+    configs.listAgentEligible.mockResolvedValueOnce([]);
+    expect(await service.listAvailableTools(user)).toEqual([]);
+    configs.listAgentEligible.mockResolvedValueOnce([{ id: 'service-1', slug: 'crm', updatedAt: new Date(), timeoutMs: 10000, blockedTools: ['search', 'delete'] }]);
+    expect(await service.listAvailableTools(user)).toEqual([]);
+    expect(client.listTools).toHaveBeenCalledTimes(2);
+  });
 
   it('only exposes tools allowed by the MCP service', async () => {
     const { service } = create();

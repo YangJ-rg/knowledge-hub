@@ -6255,8 +6255,7 @@ button {
 .graph-empty {
   position: absolute;
   inset: 0;
-  display: grid;
-  place-items: center;
+  --el-empty-description-margin-top: 20px;
   pointer-events: none;
 }
 

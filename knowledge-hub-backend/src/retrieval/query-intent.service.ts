@@ -68,7 +68,7 @@ export class QueryIntentService {
     this.llm = this.createLlm();
   }
 
-  async judge(query: string): Promise<QueryIntent> {
+  async judge(query: string, documentLookup = false): Promise<QueryIntent> {
     const rawQuery = String(query ?? '').trim();
     const normalized = this.normalize(query);
     if (!normalized) {
@@ -81,6 +81,14 @@ export class QueryIntentService {
 
     const ruleIntent = this.ruleJudge(rawQuery, normalized);
     if (ruleIntent) return ruleIntent;
+    if (documentLookup) {
+      return {
+        needsRetrieval: true,
+        intent: 'document_lookup',
+        reason: 'intent_plan_document_lookup',
+        rewrittenQuery: rawQuery,
+      };
+    }
 
     if (!this.llm) {
       return this.fallbackRetrievalIntent(rawQuery, 'router_llm_unavailable');
@@ -284,7 +292,7 @@ export class QueryIntentService {
     return registerPromptBudget(
       new ChatOpenAI({
         apiKey: this.config.apiKey,
-        model: this.config.model,
+        model: process.env.QA_FAST_MODEL?.trim() || this.config.model,
         maxTokens: this.promptBudget.outputTokens,
         temperature: 0,
         configuration: {

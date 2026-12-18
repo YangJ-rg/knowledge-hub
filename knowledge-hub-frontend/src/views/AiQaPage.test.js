@@ -85,17 +85,29 @@ it('hides an empty failed reply and keeps its error in the originating session',
   expect(wrapper.find('.stream-error').exists()).toBe(false);
 });
 
-it('displays completed text immediately without waiting for typewriter ticks', async () => {
+it('reveals a single large response one character at a time even after completion', async () => {
   let finish;
-  const chat = await openPage([pending], [], () => new Promise(resolve => { finish = resolve; }));
-  const text = '完整回答'.repeat(120);
-  chat.messages.value.push({ id: 'stream', role: 'assistant', parts: [{ type: 'text', text }] });
-  chat.messages.value.at(-1).parts.push({ type: 'data-done', data: { answer: text } });
-  await flushPromises();
-  expect(wrapper.get('.assistant .bubble').text()).toContain(text);
-  expect(wrapper.find('.processing-elapsed-status').exists()).toBe(false);
-  finish();
-  await flushPromises();
+  const history = [pending];
+  const chat = await openPage(history, [], () => new Promise(resolve => { finish = resolve; }));
+  const text = '第一位负责前端开发，第二位负责平台运营。';
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    chat.messages.value.push({ id: 'stream', role: 'assistant', parts: [
+      { type: 'text', text }, { type: 'data-done', data: { answer: text } },
+    ] });
+    history.push({ ...answer, content: text });
+    finish();
+    await flushPromises();
+    const bubble = () => wrapper.get('.assistant .bubble').text();
+    expect(bubble()).toBe('第');
+    expect(wrapper.find('.processing-elapsed-status').exists()).toBe(false);
+    await vi.advanceTimersByTimeAsync(18);
+    expect(bubble()).toBe('第一');
+    await vi.advanceTimersByTimeAsync(text.length * 18);
+    expect(bubble()).toBe(text);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('counts only until the first text and hides elapsed time thereafter', async () => {

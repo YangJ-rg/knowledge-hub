@@ -441,6 +441,7 @@ export class ChatService {
             insufficientEvidence: args.response.insufficientEvidence,
             llm: args.response.llm,
             durationMs: args.response.durationMs ?? null,
+            firstTextMs: args.response.firstTextMs ?? null,
             // 代码问答的证据与调用链保存在消息元数据中，历史会话重新打开时可恢复代码面板。
             code: args.response.code ?? null,
             multiIntent: args.response.multiIntent ?? null,

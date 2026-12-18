@@ -13,6 +13,10 @@ export class PublishedMcpAppController {
   constructor(private readonly apps: PublishedMcpAppService) {}
   @Get() list(@CurrentUser() user: AuthenticatedUser) { return this.apps.list(user.id); }
   @Post() create(@Body() dto: CreatePublishedMcpAppDto, @CurrentUser() user: AuthenticatedUser) { return this.apps.create(dto, user.id); }
+  @Delete(':id')
+  remove(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.apps.remove(id, user.id);
+  }
   @Patch(':id') update(@Param('id') id: string, @Body() dto: UpdatePublishedMcpAppDto, @CurrentUser() user: AuthenticatedUser) { return this.apps.update(id, dto, user.id); }
   @Post(':id/publish') publish(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) { return this.apps.setStatus(id, user.id, 'published'); }
   @Post(':id/pause') pause(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) { return this.apps.setStatus(id, user.id, 'paused'); }
