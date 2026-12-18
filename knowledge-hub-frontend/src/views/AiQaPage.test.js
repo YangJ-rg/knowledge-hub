@@ -133,3 +133,30 @@ it('counts only until the first text and hides elapsed time thereafter', async (
   finish();
   await flushPromises();
 });
+
+it('shows ordered previews before completion and continues into the final answer without replay', async () => {
+  let finish;
+  const history = [pending];
+  const chat = await openPage(history, [], () => new Promise(resolve => { finish = resolve; }));
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const preview = '张三负责研发';
+    const text = preview + '，李四负责设计';
+    chat.messages.value.push({ id: 'stream', role: 'assistant', parts: [
+      { type: 'data-intent-preview', data: preview },
+    ] });
+    await vi.advanceTimersByTimeAsync(180);
+    const bubble = () => wrapper.get('.assistant .bubble').text();
+    expect(bubble()).toBe(preview);
+    expect(wrapper.find('.processing-elapsed-status').exists()).toBe(false);
+    chat.messages.value.at(-1).parts.push({ type: 'text', text }, { type: 'data-done', data: { answer: text } });
+    history.push({ ...answer, content: text });
+    finish();
+    await flushPromises();
+    expect(bubble()).toBe(preview);
+    await vi.advanceTimersByTimeAsync(240);
+    expect(bubble()).toBe(text);
+  } finally {
+    vi.useRealTimers();
+  }
+});

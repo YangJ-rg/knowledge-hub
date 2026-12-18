@@ -5,6 +5,7 @@ import {
   HumanMessage,
   SystemMessage,
   type BaseMessage,
+  type AIMessageChunk,
 } from '@langchain/core/messages';
 import {
   RETRIEVAL_CONFIG_NAMESPACE,
@@ -36,6 +37,7 @@ export type ModelPromptObserver = (prompt: {
 }) => void;
 
 export interface AnswerGenerationOptions {
+  onPreview?: (text: string) => void;
   /** 提交预算检查后的实际模型提示词。 */
   onModelPrompt?: ModelPromptObserver;
   memoryContext?: string;
@@ -155,10 +157,10 @@ export class AnswerGenerationService {
     }
 
     try {
-      const response = await this.llm.invoke(
-        await this.buildMessages(query, context, options),
-        { signal: options.abortSignal },
-      );
+      const messages = await this.buildMessages(query, context, options);
+      const response = options.onPreview
+        ? await this.streamPreview(this.llm, messages, options.onPreview, options.abortSignal)
+        : await this.llm.invoke(messages, { signal: options.abortSignal });
       const answer = this.normalizeAnswer(response);
 
       const text = this.ensureCitation(answer, context);
@@ -179,6 +181,28 @@ export class AnswerGenerationService {
         message,
       );
     }
+  }
+
+  private async streamPreview(
+    model: ChatOpenAI,
+    messages: BaseMessage[],
+    preview: (text: string) => void,
+    signal?: AbortSignal,
+  ) {
+    let response: AIMessageChunk | undefined;
+    let lastSize = 0;
+    for await (const chunk of await model.stream(messages, { signal })) {
+      signal?.throwIfAborted();
+      response = response ? response.concat(chunk) : chunk;
+      if (typeof response.content !== 'string') continue;
+      const text = response.content.trimStart();
+      if (text.length >= lastSize + 6) {
+        preview(text);
+        lastSize = text.length;
+      }
+    }
+    if (!response) throw new Error('模型未返回正文');
+    return response;
   }
 
   async generateGeneral(

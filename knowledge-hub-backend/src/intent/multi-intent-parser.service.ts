@@ -1,3 +1,4 @@
+import { pairWorkPlan } from './pair-work-plan';
 import { isStandaloneLookup } from '../retrieval/utils/named-entity-lookup';
 import { PromptTokenBudget } from '../prompts/token-budget';
 import { Injectable, Logger, Optional } from '@nestjs/common';
@@ -21,6 +22,12 @@ export class MultiIntentParserService {
     private readonly config: ConfigService,
     @Optional() private readonly models?: ModelConfigService,
   ) {}
+
+  directPlan(original: string) {
+    return this.config.get<string>('MULTI_INTENT_ENABLED') === 'false'
+      ? null
+      : pairWorkPlan(original);
+  }
 
   /** @description 单一请求继续旧路由；复合请求使用结构化模型解析，失败时明确提示而非执行部分任务。 */
   async parse(

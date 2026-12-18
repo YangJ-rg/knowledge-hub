@@ -328,7 +328,7 @@ const displayMessages = computed(() => {
   const baseMessages = sourceMessages.map((message, index) => {
     const evaluation = getMessageEvaluation(message);
     const local = feedbackState.value[message.id] ?? {};
-    const fullContent = getMessageText(message);
+    const fullContent = getDisplayText(message);
     const animatedContent = isLiveSession && message.role === 'assistant'
       ? typewriterContent.value[getTypewriterMessageKey(message)]
       : undefined;
@@ -1090,7 +1090,7 @@ function syncCurrentAnswerTypewriter(messageList) {
 
   const assistant = messageList[assistantIndex];
   const messageId = getTypewriterMessageKey(assistant);
-  const target = getMessageText(assistant);
+  const target = getDisplayText(assistant);
   if (!messageId || !target) return;
 
   if (activeTypewriterMessageId && activeTypewriterMessageId !== messageId) {
@@ -1121,6 +1121,14 @@ function stopTypewriter() {
   if (typewriterTimer) window.clearTimeout(typewriterTimer);
   typewriterTimer = null;
   typewriterTargets.clear();
+}
+
+// 预览只用于展示，不参与持久化补偿、取消或完成状态判断。
+function getDisplayText(message) {
+  const text = getMessageText(message);
+  if (text || message.role !== 'assistant' || hasCompletedAnswer(message)) return text;
+  const preview = message.parts?.findLast(part => part.type === 'data-intent-preview');
+  return stripCitationMarkers(preview?.data ?? '');
 }
 
 function getMessageText(message) {

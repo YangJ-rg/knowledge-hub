@@ -42,6 +42,7 @@ export interface IntentOptions {
   memoryContext?: string;
   compactConversation?: (targetTokens: number) => Promise<string>;
   signal?: AbortSignal;
+  onPreview?: (id: string, text: string, complete: boolean) => void;
   onEvent?: (event: IntentEvent) => void;
   onMcpToolCall?: AgenticSearchOptions['onMcpToolCall'];
   onMcpInputRequired?: AgenticSearchOptions['onMcpInputRequired'];
@@ -71,11 +72,18 @@ export class MultiIntentService {
     return this.runPlan(dto, plan, options);
   }
 
+  directPlan(dto: AskDocumentDto) {
+    if (dto.knowledgeScope === 'code' || dto.codeRepositoryId || dto.skillId) return null;
+    return this.parser.directPlan(dto.query);
+  }
+
   parsePlan(
     dto: AskDocumentDto,
     options: Pick<IntentOptions, 'context' | 'rewrittenQuery' | 'signal'>,
     onDocumentLookup?: () => void,
   ) {
+    const direct = this.directPlan(dto);
+    if (direct) return Promise.resolve(direct);
     return this.langfuse.span(
       'intent.parse',
       {
@@ -373,15 +381,23 @@ export class MultiIntentService {
           status: 'insufficient_evidence',
           text: '没有找到足够证据',
         };
+      const brief = plan.outputRequirements.style === 'brief'
+        ? '用两三句话概括核心事实，保留关键证据引用和必要的不确定性说明，省略无关背景。'
+        : '';
+      // 首项在另一项仍在执行时即可展示，最终引用编号由汇总器统一生成。
+      const onPreview = options.onPreview && task.type === 'knowledge_query'
+        ? (text: string) => options.onPreview?.(task.id, text, false)
+        : undefined;
       const generated = await this.generation.generateDetailed(
-        `${task.instruction}\n仅回答当前子任务，不重复回答上下文中的其他问题。严格区分文档中的既有事实与计划、目标、申请或拟晋升信息；不得将目标职级当作当前职级，任职信息须以文档记载为准。\n输出要求：${outputRules}`,
+        `${task.instruction}\n仅回答当前子任务，不重复回答上下文中的其他问题。严格区分文档中的既有事实与计划、目标、申请或拟晋升信息；不得将目标职级当作当前职级，任职信息须以文档记载为准。${brief}\n输出要求：${outputRules}`,
         context,
-        generationOptions,
+        { ...generationOptions, onPreview },
       );
       if (generated.telemetry.fallbackReason === 'context_budget_exceeded')
         throw new PromptBudgetExceededError();
       if (generated.telemetry.fallback)
         throw new Error('回答模型不可用，任务未完成');
+      if (onPreview) options.onPreview?.(task.id, generated.text, true);
       const response = {
         query,
         answer: generated.text,

@@ -1,3 +1,4 @@
+import { orderedIntentPreview } from '../intent/intent-preview';
 import { isStandaloneLookup } from './utils/named-entity-lookup';
 import { MultiIntentService } from '../intent/multi-intent.service';
 import { Injectable, Logger, Optional } from '@nestjs/common';
@@ -402,16 +403,18 @@ export class DocumentAskService {
                 ),
               'retriever',
             );
+            const directPlan = this.multiIntent?.directPlan?.(dto);
+            const skipRewrite = Boolean(directPlan) || isStandaloneLookup(originalQuery);
             const conversation = await this.conversationContext.prepareForTurn(
               options.sessionId,
               originalQuery,
               {
                 onCompressionStatus: onContextCompressionStatus,
                 additionalQueryContext: shortTermMemoryContext,
-                skipRewrite: isStandaloneLookup(originalQuery),
+                skipRewrite,
               },
             );
-            const routingQuery = isStandaloneLookup(originalQuery)
+            const routingQuery = skipRewrite
               ? originalQuery
               : conversation.standaloneQuery || originalQuery;
             const mcpInputRequests: Array<
@@ -437,15 +440,23 @@ export class DocumentAskService {
                 () => this.buildMemoryContext(dto, routingQuery),
                 'retriever',
               ),
-              this.multiIntent?.parsePlan(dto, intentInput, () => {
+              directPlan ?? this.multiIntent?.parsePlan(dto, intentInput, () => {
                 documentLookup = true;
               }),
             ]);
             this.throwIfAborted(options.abortSignal);
             mark('planReady');
             if (this.multiIntent && plan) {
+              const onPreview = directPlan && this.security
+                ? orderedIntentPreview(plan, this.security, (preview) => {
+                    if (options.abortSignal?.aborted) return;
+                    mark('firstText');
+                    writer.write({ type: 'data-intent-preview', id: 'intent-preview', data: preview });
+                  })
+                : undefined;
               const multiResponse = await this.multiIntent.runPlan(dto, plan, {
                 ...intentInput,
+                onPreview,
                 sessionId: options.sessionId,
                 pendingQuestionId: options.pendingQuestionId,
                 memoryContext,
@@ -1761,6 +1772,7 @@ type KnowledgeAskUiMessage = UIMessage<
     };
     code: AskDocumentResponse['code'] | null;
     done: AskDocumentResponse;
+    'intent-preview': string;
     'intent-task': import('../intent/intent.types').IntentEvent;
     'mcp-call': import('./agentic/agentic.types').McpToolCallEvent;
     'mcp-input-request': Record<string, unknown> & { requestId: string };

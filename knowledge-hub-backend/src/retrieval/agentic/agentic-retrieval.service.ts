@@ -274,6 +274,10 @@ export class AgenticRetrievalService {
 
       if (decision.sufficient) break;
       if (toolCallCount >= maxToolCalls) break;
+      // 并行子任务共享预算，耗尽后再调用 Planner 也无法执行补检。
+      if (options.budget && options.budget.toolCalls >= Math.min(
+        options.budget.maxToolCalls, maxToolCalls,
+      )) break;
     }
 
     this.logger.log(
