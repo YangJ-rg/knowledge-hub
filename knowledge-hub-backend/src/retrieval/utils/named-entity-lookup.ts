@@ -7,7 +7,7 @@ export function namedEntitySubject(query: string): string | undefined {
   const match = String(query ?? '')
     .trim()
     .match(
-      /^(?:(?:请问|请介绍一下|介绍一下|介绍下|请介绍|介绍|我想知道|帮我查一下|查一下)\s*)?([^\r\n，,。！？?!：:；;]{1,60}?)\s*(?:是谁|是干啥的|是做什么的|是做啥的|是哪个公司的|属于哪个公司|在哪家公司|在哪个公司|在哪工作|做什么工作|负责什么|担任什么职位)[?？。!！\s]*$/u,
+      /^(?:(?:请问|请介绍一下|介绍一下|介绍下|请介绍|介绍|我想知道|帮我查一下|查一下)\s*)?([^\r\n，,。！？?!：:；;]{1,60}?)\s*(?:是谁|是干啥的|是做什么的|是做啥的|是哪个公司的|属于哪个公司|在哪家公司|在哪个公司|在哪工作|就职于哪个公司|的工作内容是什么|做什么工作|负责什么|担任什么职位)[?？。!！\s]*$/u,
     );
   if (!match) return undefined;
   const subject = match[1].trim();
@@ -61,7 +61,7 @@ export function isNamedRelationshipQuery(query: string): boolean {
 export function isStandaloneLookup(query: string): boolean {
   if (
     /公司|企业|部门|项目|团队|组织|平台|机构|系统|经理|负责人|同事是谁/.test(
-      query,
+      query.replace(/(?:就职于哪个公司|是哪个公司的|属于哪个公司|在哪家公司|在哪个公司)[?？。!！\s]*$/u, ''),
     )
   )
     return false;

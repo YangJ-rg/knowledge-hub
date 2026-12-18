@@ -107,7 +107,7 @@ export class AgenticRetrievalService {
         user: options.user,
         previousObservations: observations,
         mcpTools,
-      }));
+      }), round);
       const roundObservations: AgenticToolObservation[] = [];
       const maxToolCalls = this.security?.limits.maxToolCalls ?? 6;
       const remainingBudget = Math.max(0, maxToolCalls - toolCallCount);
@@ -305,7 +305,9 @@ export class AgenticRetrievalService {
         topK: options.topK,
         candidates,
         observations,
-      }));
+        terminal: round >= this.maxRounds || toolCallCount >= maxToolCalls ||
+          !!(options.budget && options.budget.toolCalls >= Math.min(options.budget.maxToolCalls, maxToolCalls)),
+      }), round);
 
       rounds.push({
         round,

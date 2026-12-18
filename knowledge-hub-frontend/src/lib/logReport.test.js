@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { timingSummary, findTurn } from './logReport';
+import { latencyClass, timingSummary, findTurn } from './logReport';
 it('counts overlapping calls once and separates text output from waiting', () => {
   expect(
     timingSummary(
@@ -38,16 +38,41 @@ it('reconciles two parallel batches, planning, output and finalization to the re
     [19398, 213],
     [19398, 14],
   ].map(([offsetMs, durationMs]) => ({ offsetMs, durationMs }));
-  const t = timingSummary(calls, { firstTextMs: 22778, lastTextMs: 26946 }, 26999);
-  expect(t.steps.map((s) => s.ms)).toEqual([11622, 131, 232, 7439, 187, 0]);
+  const stages = [
+    ['memory.short_term.retrieve', 8, 3],
+    ['conversation.context.load', 12, 6],
+    ['conversation.query_rewrite', 18, 1114],
+    ['memory.retrieve', 1132, 7],
+    ['intent.parse', 1134, 6407],
+    ['query.intent', 7541, 4],
+    ['retrieval.search', 7545, 14162],
+    ['retrieval.agentic', 7549, 14136],
+    ['mcp.discovery', 7549, 2],
+    ['agent.planner', 7551, 4027],
+    ['es.keyword', 11579, 43],
+    ['agent.judge', 11987, 2543],
+    ['agent.planner', 14530, 4867],
+    ['agent.judge', 19611, 2073],
+    ['retrieval.rrf_rank', 21685, 1],
+    ['retrieval.cross_encoder', 21686, 2],
+    ['answer.context_build', 21708, 2],
+    ['answer.generate_stream', 21710, 5249],
+    ['model.firstToken', 21770, 1008],
+  ].map(([name, offsetMs, durationMs]) => ({ name, offsetMs, durationMs }));
+  calls.forEach((c, i) => {
+    c.tool = ['keyword_search', 'semantic_search', 'graph_search'][i % 3];
+    stages.push({ ...c, name: c.tool });
+  });
+  const t = timingSummary(calls, { stages, firstTextMs: 22778, lastTextMs: 26946 }, 26999);
+  expect(t.steps.filter((s) => s.call).map((s) => s.ms)).toEqual([44, 131, 232, 27, 187, 0]);
+  expect(t.steps.filter((s) => s.label.includes('Planner')).map((s) => s.durationMs)).toEqual([4027, 4867]);
+  expect(t.steps.find((s) => s.final).durationMs).toBe(5249);
   expect(t.wait).toBe(621);
-  expect(t.outputMs).toBe(7388);
-  expect(t.steps.reduce((sum, s) => sum + s.ms, t.outputMs)).toBe(26999);
+  expect(t.steps.reduce((sum, s) => sum + s.ms, 0)).toBe(26999);
 });
-it('keeps missing timings unknown and handles parallel output and no tools', () => {
-  expect(timingSummary([], { firstTextMs: 3, lastTextMs: 6 }, 10).outputMs).toBe(10);
-  expect(timingSummary([], { firstTextMs: 3 }, 10, 1).outputMs).toBeNull();
+it('keeps missing timings unknown and counts overlap once', () => {
+  expect(timingSummary([{}], {}, 10).steps[0].ms).toBeUndefined();
   const t = timingSummary([{ offsetMs: 2, durationMs: 3 }], { firstTextMs: 4, lastTextMs: 9 }, 10);
-  expect(t.steps[0].ms).toBe(5);
-  expect(t.outputMs).toBe(5);
+  expect(t.steps.map((s) => s.ms)).toEqual([2, 3, 4, 1]);
+  expect([2000, 2001, 5000, 5001].map(latencyClass)).toEqual(['', 'slow', 'slow', 'very-slow']);
 });

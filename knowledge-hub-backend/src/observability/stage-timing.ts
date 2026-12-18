@@ -4,6 +4,8 @@ export type StageTiming = {
   name: string;
   offsetMs: number;
   durationMs: number;
+  round?: number;
+  status?: 'completed' | 'failed';
 };
 import type {
   AgenticToolObservation,
@@ -43,22 +45,38 @@ export function timedTurn<T>(
   return scope.run({ start, stages, tools }, fn);
 }
 
-export function measureStage<T>(name: string, fn: () => T): T {
+export function measureStage<T>(name: string, fn: () => T, round?: number): T {
   const current = scope.getStore();
   if (!current || current.stages.length >= 120) return fn();
   const started = Date.now();
-  const stage = { name, offsetMs: started - current.start, durationMs: 0 };
+  const stage: StageTiming = {
+    name,
+    round,
+    offsetMs: started - current.start,
+    durationMs: 0,
+  };
   current.stages.push(stage);
-  const finish = () => {
+  const finish = (status: 'completed' | 'failed') => {
+    stage.status = status;
     stage.durationMs = Math.max(0, Date.now() - started);
   };
   try {
     const result = fn();
-    if (result instanceof Promise) return result.finally(finish) as T;
-    finish();
+    if (result instanceof Promise)
+      return result.then(
+        (value) => {
+          finish('completed');
+          return value;
+        },
+        (error) => {
+          finish('failed');
+          throw error;
+        },
+      ) as T;
+    finish('completed');
     return result;
   } catch (error) {
-    finish();
+    finish('failed');
     throw error;
   }
 }

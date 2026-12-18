@@ -56,7 +56,14 @@ export class AgenticJudgeService {
     topK: number;
     candidates: RetrievalCandidate[];
     observations: AgenticToolObservation[];
+    terminal?: boolean;
   }): Promise<AgenticJudgeDecision> {
+    // 已无法追加检索时，纯内部查询只需记录规则判断；MCP 仍保留模型判断。
+    if (args.terminal && args.observations.length &&
+        args.observations.every(item => item.source === 'internal')) {
+      const decision = this.ruleJudge(args);
+      return {...decision, reason: '已达轮次或调用上限，规则检查：' + decision.reason};
+    }
     // 仅内部召回且各路全部零命中时，没有证据可交给模型判断，直接请求补检。
     if (!args.candidates.length && args.observations.length &&
       args.observations.every(item => item.source === 'internal' && !item.hitCount && !item.output && !item.topSnippet)) {

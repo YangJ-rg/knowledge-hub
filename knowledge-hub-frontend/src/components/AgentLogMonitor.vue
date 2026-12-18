@@ -1,5 +1,5 @@
 <script setup>
-import { findTurn, timingSummary } from '../lib/logReport';
+import { findTurn, timingSummary, latencyClass } from '../lib/logReport';
 import { ref, computed, onMounted, watch } from 'vue';
 import { Refresh, Search, CopyDocument } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
@@ -111,6 +111,14 @@ const meta = computed(() => selected.value?.metadata ?? {});
 const calls = computed(() => (meta.value.calls?.length ? meta.value.calls : (meta.value.mcpCalls ?? [])));
 const timing = computed(() =>
   timingSummary(calls.value, meta.value, selected.value?.latencyMs, selected.value?.toolCallCount),
+);
+const toolStages = new Set(['keyword_search', 'semantic_search', 'graph_search', 'mcp.call']);
+const visibleSteps = computed(() =>
+  timing.value.steps.filter(step => {
+    if (!Number.isFinite(step.ms) || step.ms <= 0) return false;
+    if (step.gap && step.label === '未记录区间') return false;
+    return Boolean(step.call) || toolStages.has(step.name) || step.ms > 2000;
+  }),
 );
 const textTime = computed(() => timing.value.text);
 async function view(row) {
@@ -259,7 +267,7 @@ onMounted(load);
         <template #default="{ row }">{{ seconds(row.latencyMs) }}</template>
       </el-table-column>
       <el-table-column prop="toolCallCount" label="工具数" width="78" align="center" />
-      <el-table-column label="报告" width="100" fixed="right" align="center">
+      <el-table-column label="报告" width="100" align="center">
         <template #default="{ row }"
           ><el-button link type="primary" @click="view(row)">查看详情</el-button></template
         >
@@ -319,60 +327,60 @@ onMounted(load);
         <h3>运行明细</h3>
         <b>本轮提问</b>
         <p class="question">{{ selected.queryPreview || '暂无提问摘要' }}</p>
+        <p class="timing-note">除工具调用外，仅显示步骤耗时超过 2 秒的记录。</p>
         <table class="steps">
           <thead>
             <tr>
               <th>日志步骤</th>
               <th>实际动作</th>
-              <th>回执状态</th>
+              <th>执行状态</th>
               <th>步骤耗时</th>
               <th>调用到回执</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="({ call, ms, before, overlap }, i) in timing.steps" :key="i">
+            <tr v-for="(step, i) in visibleSteps" :key="selected.id + '-' + i">
               <td>{{ i + 1 }}</td>
               <td>
-                {{ stageNames[call.tool] || call.tool }}
-                <p v-if="before">调用前等待 {{ seconds(before) }} 秒</p>
-                <p v-if="overlap">并行重叠 {{ seconds(overlap) }} 秒，已计入前序步骤</p>
-                <details>
+                {{ step.label }}
+                <span v-if="step.final && step.label !== '最终输出'"> · 最终输出</span>
+                <p v-if="step.overlap">与前序步骤重叠 {{ seconds(step.overlap) }} 秒</p>
+                <details v-if="step.call">
                   <summary>输入 / 输出</summary>
                   输入
-                  <pre>{{ call.input ?? '未记录' }}</pre>
+                  <pre>{{ step.call.input ?? '未记录' }}</pre>
                   输出
-                  <pre>{{ call.output ?? call.error ?? '未记录' }}</pre>
+                  <pre>{{ step.call.output ?? step.call.error ?? '未记录' }}</pre>
                 </details>
+                <template v-if="step.final">
+                  <p v-if="meta.finalOutput">{{ meta.finalOutput.length }} 字符</p>
+                  <details>
+                    <summary>查看最终输出</summary>
+                    <pre>{{ meta.finalOutput || selected.errorMessage || '未记录最终文本' }}</pre>
+                  </details>
+                </template>
               </td>
               <td>
                 {{
-                  call.status === 'completed'
-                    ? '已收到回执'
-                    : call.status === 'pending'
-                      ? '待补充参数'
-                      : auditStatusLabel(call.status)
+                  step.call
+                    ? step.call.status === 'completed'
+                      ? '已收到回执'
+                      : step.call.status === 'pending'
+                        ? '待补充参数'
+                        : auditStatusLabel(step.call.status)
+                    : step.gap
+                      ? '—'
+                      : step.status
+                        ? auditStatusLabel(step.status)
+                        : step.final && meta.finalOutput
+                          ? '文本事件'
+                          : '已记录'
                 }}
               </td>
-              <td>{{ seconds(ms) }}{{ ms == null ? '' : ' 秒' }}</td>
-              <td>{{ seconds(call.receiptMs) }}{{ call.receiptMs == null ? '' : ' 秒' }}</td>
-            </tr>
-            <tr>
-              <td>{{ calls.length + 1 }}</td>
-              <td>
-                <b>最终输出</b>
-                <p v-if="meta.finalOutput">
-                  {{ meta.finalOutput.length }} 字符
-                  <span v-if="timing.gap != null">· 输出前等待 {{ seconds(timing.gap) }} 秒</span>
-                  <span v-if="timing.tail">· 收尾 {{ seconds(timing.tail) }} 秒</span>
-                </p>
-                <details>
-                  <summary>查看最终输出</summary>
-                  <pre>{{ meta.finalOutput || selected.errorMessage || '未记录最终文本' }}</pre>
-                </details>
+              <td :class="latencyClass(step.ms)">
+                {{ seconds(step.ms) }}{{ step.ms == null ? '' : ' 秒' }}
               </td>
-              <td>{{ meta.finalOutput ? '文本事件' : '—' }}</td>
-              <td>{{ seconds(timing.outputMs) }}{{ timing.outputMs == null ? '' : ' 秒' }}</td>
-              <td>—</td>
+              <td>{{ seconds(step.call?.receiptMs) }}{{ step.call?.receiptMs == null ? '' : ' 秒' }}</td>
             </tr>
           </tbody>
         </table>
@@ -643,7 +651,7 @@ pre {
   background: #f5f8fc;
 }
 .steps th:nth-child(2) {
-  width: 48%;
+  width: 34%;
 }
 .steps p {
   color: #667992;
@@ -673,5 +681,18 @@ pre {
 .steps p {
   margin: 6px 0;
   font-size: 13px;
+}
+.timing-note {
+  font-size: 13px;
+  font-weight: 700;
+  color: #667992;
+}
+.slow {
+  color: #b45309;
+  font-weight: 600;
+}
+.very-slow {
+  color: #dc2626;
+  font-weight: 600;
 }
 </style>

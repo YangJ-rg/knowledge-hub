@@ -41,3 +41,10 @@ describe('双人工作查询', () => {
     expect(parser.directPlan('唐帅和杨家的工作内容是啥？')).toBeNull();
   });
 });
+
+it('accelerates explicit single-person questions only', () => {
+  expect(isStandaloneLookup('张三就职于哪个公司？')).toBe(true);
+  expect(isStandaloneLookup('张三的工作内容是什么？')).toBe(true);
+  expect(isStandaloneLookup('他就职于哪个公司？')).toBe(false);
+  expect(isStandaloneLookup('张三就职于哪个公司？再翻译成英文')).toBe(false);
+});

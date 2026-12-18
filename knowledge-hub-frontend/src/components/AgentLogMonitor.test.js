@@ -5,10 +5,11 @@ import AgentLogMonitor from './AgentLogMonitor.vue';
 
 it('shows overlapping stages by request offset and filters a session across dates', async () => {
   const item = {
-    id: 'req', sessionId: 'chat', latencyMs: 2000, status: 'completed',
-    metadata: { stages: [
-      { name: 'intent.parse', offsetMs: 500, durationMs: 1000 },
-      { name: 'memory.retrieve', offsetMs: 0, durationMs: 1000 },
+    id: 'req', sessionId: 'chat', latencyMs: 10000, status: 'completed',
+    metadata: { calls: [{tool:'keyword_search',offsetMs:7500,durationMs:44,status:'completed'}], stages: [
+      { name: 'intent.parse', offsetMs: 2500, durationMs: 4000 },
+      { name: 'memory.retrieve', offsetMs: 500, durationMs: 2000 },
+      { name: 'query.intent', offsetMs: 1000, durationMs: 500 },
     ] },
   };
   const fetch = vi.fn(async () => ({ok:true,json:async () => ({items:[item],total:1})}));
@@ -23,9 +24,20 @@ it('shows overlapping stages by request offset and filters a session across date
     expect(fetch.mock.calls.at(-1)[0]).not.toContain('date=');
     await wrapper.get('.id-link').trigger('click');
     await flushPromises();
+    expect(wrapper.findAll('.steps th').map(th => th.text())).toEqual([
+      '日志步骤', '实际动作', '执行状态', '步骤耗时', '调用到回执',
+    ]);
+    expect(wrapper.get('.steps').text()).not.toContain('长期记忆');
+    expect(wrapper.get('.steps').text()).toContain('多意图解析');
+    expect(wrapper.get('.steps').text()).toContain('关键词召回');
     const bars = wrapper.findAll('.track i');
-    expect(bars.map(bar => bar.element.style.left)).toEqual(['0%', '25%']);
-    expect(bars.map(bar => bar.element.style.width)).toEqual(['50%', '50%']);
+    expect(wrapper.get('.steps').text()).not.toContain('未记录区间');
+    expect(wrapper.get('.steps').text()).toContain('请求收尾');
+    expect(wrapper.get('.steps').text()).not.toContain('意图路由');
+    expect(wrapper.get('.steps').text()).not.toContain('最终输出');
+    expect(wrapper.findAll('.steps tbody td:first-child').map(td => td.text())).toEqual(['1','2','3']);
+    expect(bars.map(bar => bar.element.style.left)).toEqual(['5%', '10%', '25%']);
+    expect(bars.map(bar => bar.element.style.width)).toEqual(['20%', '5%', '40%']);
   } finally {
     wrapper.unmount();
     vi.unstubAllGlobals();

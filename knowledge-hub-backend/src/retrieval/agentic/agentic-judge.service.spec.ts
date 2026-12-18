@@ -46,6 +46,16 @@ describe('AgenticJudgeService', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  it('avoids model inference at the internal retrieval limit', async () => {
+    const invoke = mockStructuredOutput({ sufficient: true, reason: 'guess' });
+    const decision = await createService({ judgeLlmEnabled: true, apiKey: 'test-key' }).judge({
+      query: '合成问题', topK: 3, candidates: [], terminal:true,
+      observations: [{round:2, tool:'keyword_search', source:'internal', hitCount:1, query:'合成问题',reason:'',topDocuments:[]}],
+    });
+    expect(decision.reason).toContain('规则检查');
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   afterEach(() => {
     jest.restoreAllMocks();
   });

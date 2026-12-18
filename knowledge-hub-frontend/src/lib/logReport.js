@@ -1,36 +1,112 @@
-// 按请求时钟切分区间。父子阶段与并行工具的独立计时不能直接相加。
+import { stageNames } from './stageNames';
+
+const valid = (n) => Number.isFinite(n) && n >= 0;
+const timed = (c) => valid(c.offsetMs) && valid(c.durationMs);
+const byStart = (a, b) => a.offsetMs - b.offsetMs;
+const finish = (s) => s.offsetMs + s.durationMs;
+const aggregates = new Set([
+  'retrieval.search',
+  'retrieval.agentic',
+  'intent.task',
+  'document.ask.stream',
+  'document.ask',
+]);
+const generation = (name) => name === 'answer.generate_stream' || name === 'answer.generate';
+
 export function timingSummary(calls, metadata, total, expected = calls.length) {
-  const valid = (n) => Number.isFinite(n) && n >= 0;
-  const spans = calls
-    .filter((c) => valid(c.offsetMs) && valid(c.durationMs))
-    .sort((a, b) => a.offsetMs - b.offsetMs);
+  const spans = calls.filter(timed).sort(byStart);
   const complete = spans.length === calls.length && spans.length >= expected;
-  const first = metadata.firstTextMs;
-  const last = metadata.lastTextMs;
-  const text = valid(first) && valid(last) && last >= first ? last - first : null;
-  let end = 0;
-  let wait = 0;
-  // 保持发起顺序，已计入前面步骤的并行时间不再重复计时。
-  const steps = (complete ? spans : calls).map((call) => {
-    if (!complete) return { call, ms: null };
-    const before = Math.max(0, call.offsetMs - end);
-    const next = Math.max(end, call.offsetMs + call.durationMs);
-    const ms = next - end;
-    const overlap = call.durationMs - (ms - before);
-    wait += ms - before;
-    end = next;
-    return { call, ms, before, overlap };
-  });
-  const consistent = complete && valid(total) && end <= total;
+  let end = 0,
+    wait = 0;
+  for (const call of spans) {
+    wait += Math.max(0, finish(call) - Math.max(end, call.offsetMs));
+    end = Math.max(end, finish(call));
+  }
+  const first = metadata.firstTextMs,
+    last = metadata.lastTextMs;
   return {
     before: complete ? spans[0]?.offsetMs : null,
     wait: complete && spans.length ? wait : null,
-    steps,
-    text,
-    outputMs: consistent ? total - end : null,
+    text: valid(first) && valid(last) && last >= first ? last - first : null,
     gap: complete && valid(first) && first >= end ? first - end : null,
-    tail: consistent && valid(last) && last >= end && last <= total ? total - last : null,
+    steps: executionSteps(calls, metadata, total),
   };
+}
+
+function executionSteps(calls, meta, total) {
+  const stages = (meta.stages ?? []).filter(timed).sort(byStart);
+  const pending = new Set(calls);
+  const rounds = { 'agent.planner': 0, 'agent.judge': 0 };
+  const events = [];
+  const toolRow = (call, clock) => ({ ...clock, call, label: stageNames[call.tool] || call.tool });
+  for (const stage of stages) {
+    const { name } = stage;
+    // 父级流程、检索内部计时和首字标记仍可在时间线中查看。
+    if (
+      aggregates.has(name) &&
+      stages.some(
+        (s) =>
+          s !== stage &&
+          !aggregates.has(s.name) &&
+          s.offsetMs >= stage.offsetMs &&
+          finish(s) <= finish(stage),
+      )
+    )
+      continue;
+    if (name === 'model.firstToken' || name === 'embedding' || name.startsWith('es.')) continue;
+    const call = [...pending].find(
+      (c) =>
+        (name === c.tool || (name === 'mcp.call' && c.tool?.startsWith('mcp.'))) &&
+        (!timed(c) || (stage.offsetMs <= finish(c) + 1 && finish(stage) >= c.offsetMs - 1)),
+    );
+    if (call) {
+      pending.delete(call);
+      events.push(toolRow(call, timed(call) ? call : stage));
+      continue;
+    }
+    let label = stageNames[name] || name;
+    if (Object.hasOwn(rounds, name)) {
+      const kind = name === 'agent.planner' ? 'Planner' : 'Judge';
+      const sequence = ++rounds[name];
+      label += `（${kind}）· 第 ${stage.round ?? sequence} ${stage.round ? '轮' : '次'}`;
+    }
+    events.push({ ...stage, label });
+  }
+  for (const call of pending) if (timed(call)) events.push(toolRow(call, call));
+  events.sort(byStart);
+  const output = events.filter((e) => generation(e.name)).at(-1);
+  if (output && events.filter((e) => generation(e.name)).length === 1) output.final = true;
+  else if (valid(meta.firstTextMs) && valid(meta.lastTextMs) && meta.lastTextMs >= meta.firstTextMs) {
+    events.push({
+      label: '最终输出',
+      final: true,
+      offsetMs: meta.firstTextMs,
+      durationMs: meta.lastTextMs - meta.firstTextMs,
+    });
+    events.sort(byStart);
+  }
+  const steps = [];
+  let cursor = 0;
+  const gap = (until, label) => {
+    if (until > cursor) steps.push({ label, ms: until - cursor, offsetMs: cursor, gap: true });
+  };
+  // 节点按启动顺序计入已覆盖区间之外的新增时间，等待独立列出。
+  const consistent = valid(total) && events.every((e) => finish(e) <= total);
+  for (const event of events) {
+    if (consistent) gap(event.offsetMs, '未记录区间');
+    const ms = Math.max(0, finish(event) - Math.max(cursor, event.offsetMs));
+    steps.push({ ...event, ms: consistent ? ms : null, overlap: event.durationMs - ms });
+    cursor = Math.max(cursor, finish(event));
+  }
+  if (consistent && events.length) gap(total, '请求收尾');
+  for (const call of pending)
+    if (!timed(call)) steps.push({ call, label: stageNames[call.tool] || call.tool });
+  if (!steps.some((s) => s.final)) steps.push({ label: '最终输出', final: true });
+  return steps;
+}
+
+export function latencyClass(ms) {
+  return ms > 5000 ? 'very-slow' : ms > 2000 ? 'slow' : '';
 }
 
 export function findTurn(row, messages) {
