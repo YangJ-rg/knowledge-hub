@@ -58,6 +58,7 @@ export class AgenticToolExecutorService {
   }> {
     try {
       const validated = this.validateStep(step, options);
+      const sent = Date.now();
       const operation = this.runTool(validated, options);
       const result = this.security
         ? await this.security.withTimeout(
@@ -66,16 +67,17 @@ export class AgenticToolExecutorService {
             `Agent 检索工具 ${step.tool}`,
           )
         : await operation;
+      const receiptMs = Math.max(0, Date.now()-sent);
       const candidates = [...result.vector, ...result.bm25, ...result.graph];
 
       return {
         ...result,
-        observation: this.observe(
+        observation: {receiptMs, ...this.observe(
           validated,
           round,
           candidates,
           result.mcpEvidence,
-        ),
+        )},
       };
     } catch (error) {
       let inputRequestId: string | undefined;

@@ -5,14 +5,42 @@ export type StageTiming = {
   offsetMs: number;
   durationMs: number;
 };
-const scope = new AsyncLocalStorage<{ start: number; stages: StageTiming[] }>();
+import type {
+  AgenticToolObservation,
+  AgenticToolStep,
+} from '../retrieval/agentic/agentic.types';
+export type ToolRun = {
+  step: AgenticToolStep;
+  offsetMs: number;
+  durationMs?: number;
+  result?: AgenticToolObservation;
+  failed?: boolean;
+};
+export function beginTool(step: AgenticToolStep) {
+  const active = scope.getStore();
+  if (!active?.tools || active.tools.length >= 120) return;
+  const start = Date.now();
+  const run: ToolRun = { step, offsetMs: start - active.start };
+  active.tools.push(run);
+  return (result?: AgenticToolObservation) => {
+    run.durationMs = Math.max(0, Date.now() - start);
+    run.result = result;
+    run.failed = !result || !!result.error;
+  };
+}
+const scope = new AsyncLocalStorage<{
+  start: number;
+  tools?: ToolRun[];
+  stages: StageTiming[];
+}>();
 
 export function timedTurn<T>(
   start: number,
   stages: StageTiming[],
   fn: () => T,
+  tools?: ToolRun[],
 ) {
-  return scope.run({ start, stages }, fn);
+  return scope.run({ start, stages, tools }, fn);
 }
 
 export function measureStage<T>(name: string, fn: () => T): T {
@@ -42,6 +70,10 @@ export function startFirstToken() {
   return () => {
     if (recorded || !current || current.stages.length >= 120) return;
     recorded = true;
-    current.stages.push({name: 'model.firstToken', offsetMs: start-current.start, durationMs: Date.now()-start});
+    current.stages.push({
+      name: 'model.firstToken',
+      offsetMs: start - current.start,
+      durationMs: Date.now() - start,
+    });
   };
 }

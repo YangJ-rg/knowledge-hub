@@ -191,6 +191,8 @@ export class MultiIntentService {
     plan: IntentPlan,
     options: IntentOptions,
   ): IntentRuntime {
+    // 仅当前编排实例共享，恢复任务或下一次提问重新检索。
+    const sharedRecalls: NonNullable<AgenticSearchOptions['sharedRecalls']> = new Map();
     const signal = AbortSignal.any([
       ...(options.signal ? [options.signal] : []),
       AbortSignal.timeout(120000),
@@ -220,6 +222,7 @@ export class MultiIntentService {
               budget,
               executionId,
               saveBudget,
+              sharedRecalls,
             );
             signal.throwIfAborted();
             return result;
@@ -237,6 +240,7 @@ export class MultiIntentService {
     budget: import('./intent.types').IntentBudget,
     executionId: string,
     saveBudget: () => Promise<void>,
+    sharedRecalls: AgenticSearchOptions['sharedRecalls'],
   ): Promise<IntentResult> {
     if (
       options.readOnly &&
@@ -354,6 +358,7 @@ export class MultiIntentService {
         },
         {
           budget,
+          sharedRecalls,
           onBudgetChange: saveBudget,
           toolScope: task.type === 'business_query' ? 'mcp' : 'internal',
           abortSignal: options.signal,

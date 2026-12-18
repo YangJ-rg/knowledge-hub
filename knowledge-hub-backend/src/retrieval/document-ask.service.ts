@@ -1,4 +1,4 @@
-import { timedTurn, type StageTiming } from '../observability/stage-timing';
+import { timedTurn, type ToolRun, type StageTiming } from '../observability/stage-timing';
 import { orderedIntentPreview } from '../intent/intent-preview';
 import { isStandaloneLookup } from './utils/named-entity-lookup';
 import { MultiIntentService } from '../intent/multi-intent.service';
@@ -78,7 +78,9 @@ export class DocumentAskService {
           inspection,
         })
       : null;
-    const operation = this.langfuse.trace(
+    const tools: ToolRun[] = [];
+    const timings: StageTiming[] = [];
+    const operation = timedTurn(startedAt, timings, () => this.langfuse.trace(
       'document.ask',
       {
         input: this.traceInput(dto, originalQuery),
@@ -108,6 +110,7 @@ export class DocumentAskService {
         this.security?.secureResponse(response);
         if (auditId) {
           await this.security?.finishAudit(auditId, {
+            tools, timings,
             status: 'completed',
             startedAt,
             response,
@@ -125,10 +128,11 @@ export class DocumentAskService {
         return response;
       },
       this.traceContext(dto),
-    );
+    ), tools);
     return Promise.resolve(operation).catch(async (error) => {
       if (auditId) {
         await this.security?.finishAudit(auditId, {
+            tools, timings,
           status: 'failed',
           startedAt,
           error,
@@ -286,9 +290,12 @@ export class DocumentAskService {
     const apps: NonNullable<AskDocumentResponse['apps']> = [];
     const streamStartedAt = Date.now();
     const timings: StageTiming[] = [];
+    const tools: ToolRun[] = [];
     const stages: Record<string, number> = {};
     const mark = (stage: string) => {
-      stages[stage] ??= Date.now() - streamStartedAt;
+      const elapsed = Date.now() - streamStartedAt;
+      stages[stage] ??= elapsed;
+      if (stage === 'firstText') stages.lastText = elapsed;
     };
     const managedAbort = this.security?.createRequestAbortSignal(
       options.abortSignal,
@@ -310,6 +317,7 @@ export class DocumentAskService {
       onFinish: async (response, lifecycle) => {
         if (stages.firstText != null) response.firstTextMs = stages.firstText;
         if (apps.length) response.apps = apps;
+        if (auditId) response.observability = {...response.observability, auditId};
         response.stages = timings.slice();
         this.langfuse.update({ metadata: { stages: response.stages } });
         response.durationMs = Math.max(0, Date.now() - streamStartedAt);
@@ -323,6 +331,7 @@ export class DocumentAskService {
             await this.security?.finishAudit(auditId, {
               status: 'completed',
               startedAt: streamStartedAt,
+              tools, timings, lastTextMs: stages.lastText,
               response: secured,
             });
           }
@@ -332,6 +341,7 @@ export class DocumentAskService {
             await this.security?.finishAudit(auditId, {
               status: 'failed',
               startedAt: streamStartedAt,
+              tools, timings, lastTextMs: stages.lastText,
               response: secured,
               error,
             });
@@ -1207,13 +1217,14 @@ export class DocumentAskService {
             });
           },
           this.traceContext(dto, options.sessionId),
-        )),
+        ), tools),
       onError: (error) => {
         managedAbort?.dispose();
         if (auditId) {
           void this.security?.finishAudit(auditId, {
             status: options.abortSignal?.aborted ? 'aborted' : 'failed',
             startedAt: streamStartedAt,
+              tools, timings, lastTextMs: stages.lastText,
             error,
           });
         }

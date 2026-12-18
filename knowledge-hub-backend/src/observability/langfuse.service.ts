@@ -78,6 +78,11 @@ export class LangfuseService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+  async traceLink(id: string) {
+    if (!this.client || !/^[a-f0-9]{32}$/i.test(id)) return null;
+    return this.client.getTraceUrl(id).catch(() => null);
+  }
+
   get isEnabled() {
     return Boolean(
       this.config.enabled && this.config.publicKey && this.config.secretKey,

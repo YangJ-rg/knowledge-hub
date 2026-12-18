@@ -26,6 +26,7 @@ export interface AgenticRound {
 }
 
 export interface AgenticToolObservation {
+  receiptMs?: number;
   round: number;
   tool: string;
   query: string;
@@ -65,7 +66,13 @@ export interface AgenticRoundTrace {
   reason: string;
 }
 
+export type SharedRecalls = Map<
+  string,
+  ReturnType<import('./agentic-tool-executor.service').AgenticToolExecutorService['execute']>
+>;
+
 export interface AgenticSearchOptions {
+  sharedRecalls?: SharedRecalls;
   /** 服务端多意图请求共享预算；不接受客户端传入。 */
   budget?: import('../../intent/intent.types').IntentBudget;
   toolScope?: 'internal' | 'mcp';

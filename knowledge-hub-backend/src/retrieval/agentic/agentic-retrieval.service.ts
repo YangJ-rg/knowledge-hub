@@ -1,4 +1,4 @@
-import { measureStage } from '../../observability/stage-timing';
+import { beginTool, measureStage } from '../../observability/stage-timing';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
@@ -90,7 +90,7 @@ export class AgenticRetrievalService {
     for (let round = 1; round <= this.maxRounds; round++) {
       options.abortSignal?.throwIfAborted();
       const mcpTools = availableMcpTools;
-      if (options.budget && options.budget.toolCalls >= Math.min(
+      if (!options.sharedRecalls?.size && options.budget && options.budget.toolCalls >= Math.min(
         options.budget.maxToolCalls, this.security?.limits.maxToolCalls ?? 6,
       )) break;
       // 仅预热内部查询向量，不提前执行检索或外部工具。
@@ -111,6 +111,8 @@ export class AgenticRetrievalService {
       const roundObservations: AgenticToolObservation[] = [];
       const maxToolCalls = this.security?.limits.maxToolCalls ?? 6;
       const remainingBudget = Math.max(0, maxToolCalls - toolCallCount);
+      const shared = options.sharedRecalls;
+      const keys = new Map<AgenticToolStep, string>();
       const steps = this.limitSingleMcpStep(plan.steps, mcpTools)
         .filter(
           (step) =>
@@ -121,6 +123,16 @@ export class AgenticRetrievalService {
         .filter((step) => {
           const mcpTool = mcpTools.find((tool) => tool.alias === step.tool);
           if (options.toolScope === 'mcp' && !mcpTool) return false;
+          const key = !mcpTool && shared ? this.recallKey(step, options) : undefined;
+          const signature = key ?? this.toolCallSignature(step);
+          if (mcpTool || this.security || key) {
+            if (executedCalls.has(signature)) return false;
+            executedCalls.add(signature);
+          }
+          if (key) {
+            keys.set(step, key);
+            if (shared?.has(key)) return true;
+          }
           if (options.budget) {
             if (
               options.budget.toolCalls >=
@@ -128,13 +140,6 @@ export class AgenticRetrievalService {
             )
               return false;
             if (mcpTool && options.budget.mcpCalls >= 1) return false;
-          }
-          const signature = this.toolCallSignature(step);
-          // 外部 MCP 调用始终去重；否则未注入 AgentSecurity 时，多轮 Planner
-          // 可能对同一工具、同一入参重复发起真实请求。
-          if (mcpTool || this.security) {
-            if (executedCalls.has(signature)) return false;
-            executedCalls.add(signature);
           }
           if (mcpTool) {
             // 一次用户问答只允许一个 MCP 调用；即使后续 Planner 轮次
@@ -163,66 +168,99 @@ export class AgenticRetrievalService {
         });
         break;
       }
-      if (options.onBudgetChange) await options.onBudgetChange();
-      options.abortSignal?.throwIfAborted();
-      toolCallCount += steps.length;
+      const fresh = steps.filter(step => !shared?.has(keys.get(step) ?? ''));
+      toolCallCount += fresh.length;
+      // 先同步登记进行中的请求，再等待预算落库，避免并行任务在 await 间隙重复发起检索。
+      const ready = fresh.length && options.onBudgetChange ? options.onBudgetChange() : undefined;
 
       /*
        * 同一轮内的工具没有前后依赖，允许并发执行。
        * executor 自身已经会把单工具失败降级为空结果；这里再用 allSettled 兜住意外异常，
        * 避免一个工具异常影响同轮其它工具的有效召回。
        */
+      const execute = async (step: AgenticToolStep, index: number) => {
+        if (ready) await ready;
+        options.abortSignal?.throwIfAborted();
+        const mcpTool = mcpTools.find((tool) => tool.alias === step.tool);
+        const call = mcpTool
+          ? {
+              id: `${round}-${index}`,
+              tool: mcpTool.name,
+              service: mcpTool.serviceSlug ?? '',
+            }
+          : null;
+        const emit = (
+          status: 'started' | 'completed' | 'failed',
+          details: {
+            arguments?: Record<string, unknown>;
+            output?: string | null;
+            error?: string | null;
+          } = {},
+        ) => {
+          if (!call) return;
+          try {
+            options.onMcpToolCall?.({ ...call, status, ...details });
+          } catch (error) {
+            this.logger.warn(
+              `MCP 调用状态推送失败：${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+        };
+        const finishTool = beginTool(step);
+        emit('started', { arguments: step.arguments ?? {} });
+        try {
+          const result = await measureStage(mcpTool ? 'mcp.call' : step.tool, () => this.executor.execute(step, round, {
+            ...options,
+            originalQuery: query,
+            mcpTools,
+          }));
+          finishTool?.(result.observation);
+          emit(result.observation.error ? 'failed' : 'completed', {
+            arguments: result.observation.arguments ?? step.arguments ?? {},
+            output: result.observation.output ?? null,
+            error: result.observation.error ?? null,
+          });
+          return result;
+        } catch (error) {
+          finishTool?.();
+          emit('failed', {
+            arguments: step.arguments ?? {},
+            error: error instanceof Error ? error.message : String(error),
+            output: null,
+          });
+          throw error;
+        }
+      };
       const toolResults = await Promise.allSettled(
         steps.map(async (step, index) => {
-          const mcpTool = mcpTools.find((tool) => tool.alias === step.tool);
-          const call = mcpTool
-            ? {
-                id: `${round}-${index}`,
-                tool: mcpTool.name,
-                service: mcpTool.serviceSlug ?? '',
-              }
-            : null;
-          const emit = (
-            status: 'started' | 'completed' | 'failed',
-            details: {
-              arguments?: Record<string, unknown>;
-              output?: string | null;
-              error?: string | null;
-            } = {},
-          ) => {
-            if (!call) return;
-            try {
-              options.onMcpToolCall?.({ ...call, status, ...details });
-            } catch (error) {
-              this.logger.warn(
-                `MCP 调用状态推送失败：${error instanceof Error ? error.message : String(error)}`,
-              );
+          const key = keys.get(step);
+          if (shared && key) {
+            const existing = shared.get(key);
+            if (existing) {
+              const result = structuredClone(await existing);
+              Object.assign(result.observation, {
+                round, reason: step.reason, subQuestion: step.subQuestion ?? null,
+                expectedEvidence: step.expectedEvidence ?? null, dependsOn: step.dependsOn ?? null,
+              });
+              return result;
             }
-          };
-          emit('started', { arguments: step.arguments ?? {} });
-          try {
-            const result = await measureStage(mcpTool ? 'mcp.call' : step.tool, () => this.executor.execute(step, round, {
-              ...options,
-              originalQuery: query,
-              mcpTools,
-            }));
-            emit(result.observation.error ? 'failed' : 'completed', {
-              arguments: result.observation.arguments ?? step.arguments ?? {},
-              output: result.observation.output ?? null,
-              error: result.observation.error ?? null,
-            });
-            return result;
-          } catch (error) {
-            emit('failed', {
-              arguments: step.arguments ?? {},
-              error: error instanceof Error ? error.message : String(error),
-              output: null,
-            });
-            throw error;
+            const pending = execute(step, index);
+            shared.set(key, pending);
+            try {
+              const result = await pending;
+              if (result.observation.error) shared.delete(key);
+              return structuredClone(result);
+            } catch (error) {
+              shared.delete(key);
+              throw error;
+            }
           }
+          return execute(step, index);
         }),
       );
 
+      if (ready) await ready;
+      options.abortSignal?.throwIfAborted();
       for (const [index, settled] of toolResults.entries()) {
         if (settled.status === 'rejected') {
           const step = steps[index];
@@ -289,6 +327,20 @@ export class AgenticRetrievalService {
     );
 
     return { vector, bm25, graph, rounds, mcpEvidence };
+  }
+
+  private recallKey(step: AgenticToolStep, options: AgenticSearchOptions) {
+    const limits: Record<string, number | undefined> = {
+      keyword_search: options.bm25RecallK,
+      semantic_search: options.vectorRecallK,
+      graph_search: options.graphRecallK,
+    };
+    if (!Object.hasOwn(limits, step.tool)) return undefined;
+    return JSON.stringify([
+      step.tool, String(step.query ?? '').normalize('NFKC').trim(),
+      limits[step.tool] ?? options.recallK, options.user,
+      options.documentIds?.slice().sort(),
+    ]);
   }
 
   private toolCallSignature(step: {

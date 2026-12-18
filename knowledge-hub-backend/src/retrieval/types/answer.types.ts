@@ -154,6 +154,7 @@ export interface AskDocumentResponse {
   /** 仅当 knowledgeScope=code 时返回；普通文档问答保持原有字段和行为。 */
   code?: CodeAskResult;
   observability?: {
+    auditId?: string;
     traceId?: string;
     qaRecordId?: string;
   };

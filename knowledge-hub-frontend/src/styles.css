@@ -2181,8 +2181,11 @@ button {
   border-color: var(--app-primary-active);
 }
 
-.citation-drawer .el-drawer__header {
+.el-drawer__header {
   margin-bottom: 0;
+}
+
+.citation-drawer .el-drawer__header {
   padding: 18px 22px 14px;
   border-bottom: 1px solid #e6ebf3;
   background: #ffffff;
@@ -3167,17 +3170,6 @@ button {
 .system-role-toolbar-actions .el-select {
   width: 126px;
 }
-.agent-audit-toolbar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  width: min(650px, 62%);
-}
-.agent-audit-toolbar > .el-button + .el-button {
-  margin-left: 0;
-}
-
 .system-data-table {
   width: 100%;
   overflow: hidden;

@@ -1,0 +1,659 @@
+<script setup>
+import { findTurn, timingSummary } from '../lib/logReport';
+import { ref, computed, onMounted, watch } from 'vue';
+import { Refresh, Search, CopyDocument } from '@element-plus/icons-vue';
+import { ElMessage } from 'element-plus';
+import { useLatestRequest, requestJson } from '../lib/requests';
+import { stageNames } from '../lib/stageNames';
+
+function auditStatusLabel(status) {
+  return (
+    {
+      started: '处理中',
+      completed: '已完成',
+      blocked: '已拦截',
+      failed: '失败',
+      aborted: '已中止',
+    }[status] || status
+  );
+}
+
+function auditStatusType(status) {
+  return status === 'completed'
+    ? 'success'
+    : status === 'started'
+      ? 'primary'
+      : status === 'aborted'
+        ? 'info'
+        : 'danger';
+}
+
+function formatDateTime(value) {
+  if (!value) return '-';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? '-'
+    : new Intl.DateTimeFormat('zh-CN', {
+        timeZone: 'Asia/Shanghai',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+      }).format(date);
+}
+
+const defaults = () => ({
+  requestId: '',
+  sessionId: '',
+  keyword: '',
+  date: new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date()),
+});
+const filters = ref(defaults());
+const applied = ref({ ...filters.value });
+const page = ref(1);
+const size = ref(10);
+const logs = ref([]);
+const total = ref(0);
+const loading = ref(false);
+const error = ref('');
+const selected = ref(null);
+const open = ref(false);
+const latest = useLatestRequest();
+const seconds = (ms) => (ms == null ? '—' : (ms / 1000).toFixed(3));
+const stages = computed(() =>
+  [...(selected.value?.metadata?.stages ?? [])].sort((a, b) => a.offsetMs - b.offsetMs),
+);
+const duration = computed(() =>
+  Math.max(1, selected.value?.latencyMs ?? 0, ...stages.value.map((s) => s.offsetMs + s.durationMs)),
+);
+const pct = (ms) => (ms / duration.value) * 100 + '%';
+
+async function load() {
+  const signal = latest();
+  loading.value = true;
+  error.value = '';
+  const params = new URLSearchParams({ page: page.value, pageSize: size.value });
+  for (const [key, value] of Object.entries(applied.value)) {
+    if (value?.trim()) params.set(key, value.trim());
+  }
+  try {
+    const data = await requestJson('/api/security/agent-audit-logs?' + params, { signal });
+    if (signal.aborted) return;
+    logs.value = data.items;
+    total.value = data.total;
+  } catch (e) {
+    if (signal.aborted) return;
+    logs.value = [];
+    total.value = 0;
+    error.value = e.message;
+  } finally {
+    if (!signal.aborted) loading.value = false;
+  }
+}
+function query() {
+  applied.value = { ...filters.value };
+  page.value = 1;
+}
+function reset() {
+  filters.value = defaults();
+  query();
+}
+const detailRequest = useLatestRequest();
+const history = ref([]);
+const historyError = ref('');
+const historyOpen = ref(false);
+const traceUrl = ref('');
+const raw = ref('');
+const meta = computed(() => selected.value?.metadata ?? {});
+const calls = computed(() => (meta.value.calls?.length ? meta.value.calls : (meta.value.mcpCalls ?? [])));
+const timing = computed(() => timingSummary(calls.value, meta.value));
+const textTime = computed(() => timing.value.text);
+const outputDuration = computed(() =>
+  textTime.value != null && timing.value.gap != null ? timing.value.gap + textTime.value : null,
+);
+async function view(row) {
+  const signal = detailRequest();
+  selected.value = row;
+  raw.value = JSON.stringify(
+    row,
+    (key, value) =>
+      /^(ticket|authorization|cookie|password|apiKey|token|secret)$/i.test(key) ? '[REDACTED]' : value,
+    2,
+  );
+  history.value = [];
+  historyError.value = '';
+  historyOpen.value = false;
+  traceUrl.value = '';
+  open.value = true;
+  if (row.sessionId) {
+    try {
+      const messages = await requestJson(
+        '/api/chat/sessions/' + encodeURIComponent(row.sessionId) + '/messages',
+        { signal },
+      );
+      if (signal.aborted) return;
+      history.value = Array.isArray(messages) ? messages : [];
+      const { answer, question } = findTurn(row, history.value);
+      if (answer) {
+        const m = answer.metadata ?? {};
+        selected.value = {
+          ...row,
+          queryPreview: question?.content ?? row.queryPreview,
+          metadata: {
+            stages: m.stages,
+            firstTextMs: m.firstTextMs,
+            traceId: m.langfuseTraceId,
+            finalOutput: answer.content,
+            ...row.metadata,
+            calls: row.metadata?.calls?.length
+              ? row.metadata.calls
+              : answer.retrieval?.agent?.rounds?.flatMap((r) =>
+                  r.steps.map((step) => ({
+                    tool: step.tool,
+                    input: JSON.stringify(step.arguments ?? step.query, null, 2),
+                    output: step.error ?? step.output ?? step.topSnippet ?? JSON.stringify(step.topDocuments),
+                    status: step.error ? 'failed' : step.inputRequestId ? 'pending' : 'completed',
+                  })),
+                ),
+          },
+        };
+      }
+    } catch (e) {
+      if (signal.aborted) return;
+      historyError.value = e.message;
+    }
+  }
+  const trace = meta.value.traceId;
+  if (trace) {
+    try {
+      const data = await requestJson('/api/security/agent-audit-logs/trace/' + encodeURIComponent(trace), {
+        signal,
+      });
+      if (!signal.aborted && /^https?:\/\//i.test(data.url)) traceUrl.value = data.url;
+    } catch {
+      /* Trace ID remains available for manual lookup. */
+    }
+  }
+}
+function download() {
+  const url = URL.createObjectURL(new Blob([raw.value], { type: 'application/json' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'agent-' + selected.value.id + '.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function session(sessionId) {
+  filters.value = { ...defaults(), date: '', sessionId };
+  query();
+}
+async function copy(value) {
+  try {
+    await navigator.clipboard.writeText(value);
+    ElMessage.success('已复制');
+  } catch {
+    ElMessage.warning('复制失败，请手动选择文本');
+  }
+}
+watch([applied, page, size], load);
+onMounted(load);
+</script>
+
+<template>
+  <section class="system-list-page monitor">
+    <header>
+      <h2 class="system-list-page-title">Agent日志监控</h2>
+      <el-button :icon="Refresh" :loading="loading" @click="load">刷新列表</el-button>
+    </header>
+    <form class="filters" @submit.prevent="query">
+      <el-input v-model="filters.requestId" clearable placeholder="请求 ID" aria-label="请求 ID" />
+      <el-input v-model="filters.sessionId" clearable placeholder="会话 ID" aria-label="会话 ID" />
+      <el-input
+        v-model="filters.keyword"
+        clearable
+        :prefix-icon="Search"
+        placeholder="问题摘要或用户 ID"
+        aria-label="问题摘要或用户 ID"
+      />
+      <el-date-picker
+        v-model="filters.date"
+        type="date"
+        value-format="YYYY-MM-DD"
+        placeholder="全部日期"
+        aria-label="请求日期（北京时间）"
+      />
+      <div class="filter-buttons">
+        <el-button type="primary" native-type="submit">查询</el-button>
+        <el-button @click="reset">重置</el-button>
+      </div>
+    </form>
+    <el-alert v-if="error" type="error" :title="error" :closable="false" />
+    <el-table
+      v-loading="loading"
+      :data="logs"
+      class="system-data-table"
+      row-key="id"
+      empty-text="暂无匹配日志"
+    >
+      <el-table-column label="请求时间（北京时间）" width="183">
+        <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
+      </el-table-column>
+      <el-table-column label="请求 ID" min-width="134" show-overflow-tooltip>
+        <template #default="{ row }"
+          ><button class="id-link" @click="view(row)">{{ row.id }}</button></template
+        >
+      </el-table-column>
+      <el-table-column label="会话 ID" min-width="134" show-overflow-tooltip>
+        <template #default="{ row }"
+          ><button v-if="row.sessionId" class="id-link" @click="session(row.sessionId)">
+            {{ row.sessionId }}</button
+          ><span v-else>—</span></template
+        >
+      </el-table-column>
+      <el-table-column label="本轮提问" min-width="215" show-overflow-tooltip>
+        <template #default="{ row }">{{ row.queryPreview || '—' }}</template>
+      </el-table-column>
+      <el-table-column label="总耗时（秒）" width="118" align="right">
+        <template #default="{ row }">{{ seconds(row.latencyMs) }}</template>
+      </el-table-column>
+      <el-table-column prop="toolCallCount" label="工具数" width="78" align="center" />
+      <el-table-column label="报告" width="100" fixed="right" align="center">
+        <template #default="{ row }"
+          ><el-button link type="primary" @click="view(row)">查看详情</el-button></template
+        >
+      </el-table-column>
+    </el-table>
+    <div class="system-pagination">
+      <span>共 {{ total }} 条</span>
+      <el-pagination
+        v-model:current-page="page"
+        v-model:page-size="size"
+        :page-sizes="[10, 20, 50]"
+        :total="total"
+        layout="sizes, prev, pager, next, jumper"
+        @size-change="page = 1"
+      />
+    </div>
+    <el-drawer v-model="open" title="请求详情" size="min(1050px, 100%)" append-to-body>
+      <article v-if="selected" class="report">
+        <el-button type="primary" link @click="open = false">← 返回运行列表</el-button>
+        <header>
+          <h3>请求 {{ selected.id }}</h3>
+          <el-tag :type="auditStatusType(selected.status)">{{ auditStatusLabel(selected.status) }}</el-tag>
+        </header>
+        <p>
+          {{ formatDateTime(selected.createdAt) }} · {{ selected.modelName || '模型未记录' }} ·
+          {{ selected.toolCallCount }} 次工具调用 · {{ selected.mcpToolCallCount }} 次 MCP 调用
+        </p>
+        <div class="metrics">
+          <div
+            v-for="(ms, label) in {
+              总耗时: selected.latencyMs,
+              发出工具前等待: timing.before,
+              工具回执等待: timing.wait,
+              首个文本: meta.firstTextMs,
+              最后文本段输出: textTime,
+            }"
+            :key="label"
+          >
+            {{ label }}<strong>{{ seconds(ms) }}{{ ms == null ? '' : ' 秒' }}</strong>
+          </div>
+        </div>
+        <nav class="actions">
+          <el-button link type="primary" @click="download">下载原始 JSON</el-button>
+          <a v-if="traceUrl" :href="traceUrl" target="_blank" rel="noopener noreferrer"
+            >在 Langfuse 查看本次 Trace</a
+          >
+          <span v-else>暂无 Trace 链接</span>
+          <el-button link type="primary" :disabled="!history.length" @click="historyOpen = true"
+            >会话历史记录</el-button
+          >
+        </nav>
+        <p v-if="historyError">会话加载失败 · {{ historyError }}</p>
+        <details :key="selected.id">
+          <summary>展开原始 JSON</summary>
+          <pre>{{ raw }}</pre>
+        </details>
+        <h3>运行明细</h3>
+        <b>本轮提问</b>
+        <p class="question">{{ selected.queryPreview || '暂无提问摘要' }}</p>
+        <table class="steps">
+          <thead>
+            <tr>
+              <th>日志步骤</th>
+              <th>实际动作</th>
+              <th>回执状态</th>
+              <th>步骤耗时</th>
+              <th>调用到回执</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(call, i) in calls" :key="i">
+              <td>{{ i + 1 }}</td>
+              <td>
+                {{ stageNames[call.tool] || call.tool }}
+                <details>
+                  <summary>输入 / 输出</summary>
+                  输入
+                  <pre>{{ call.input ?? '未记录' }}</pre>
+                  输出
+                  <pre>{{ call.output ?? call.error ?? '未记录' }}</pre>
+                </details>
+              </td>
+              <td>
+                {{
+                  call.status === 'completed'
+                    ? '已收到回执'
+                    : call.status === 'pending'
+                      ? '待补充参数'
+                      : auditStatusLabel(call.status)
+                }}
+              </td>
+              <td>{{ seconds(call.durationMs) }}{{ call.durationMs == null ? '' : ' 秒' }}</td>
+              <td>{{ seconds(call.receiptMs) }}{{ call.receiptMs == null ? '' : ' 秒' }}</td>
+            </tr>
+            <tr>
+              <td>{{ calls.length + 1 }}</td>
+              <td>
+                <b>最终输出</b>
+                <p v-if="meta.finalOutput">
+                  {{ meta.finalOutput.length }} 字符 <span v-if="timing.gap != null">· 输出前等待 {{ seconds(timing.gap) }} 秒</span>
+                </p>
+                <details>
+                  <summary>查看最终输出</summary>
+                  <pre>{{ meta.finalOutput || selected.errorMessage || '未记录最终文本' }}</pre>
+                </details>
+              </td>
+              <td>{{ meta.finalOutput ? '文本事件' : '—' }}</td>
+              <td>{{ seconds(outputDuration) }}{{ outputDuration == null ? '' : ' 秒' }}</td>
+              <td>—</td>
+            </tr>
+          </tbody>
+        </table>
+        <details>
+          <summary>请求信息与风险信号</summary>
+          <dl>
+            <template
+              v-for="(id, label) in {
+                '请求 ID': selected.id,
+                '会话 ID': selected.sessionId,
+                '用户 ID': selected.userId,
+                'Trace ID': selected.metadata?.traceId,
+              }"
+              :key="label"
+            >
+              <dt v-if="id">{{ label }}</dt>
+              <dd v-if="id">
+                {{ id }}
+                <el-button
+                  link
+                  type="primary"
+                  :icon="CopyDocument"
+                  :aria-label="'复制' + label"
+                  @click="copy(id)"
+                />
+              </dd>
+            </template>
+            <dt>请求时间</dt>
+            <dd>{{ formatDateTime(selected.createdAt) }}（北京时间）</dd>
+            <dt>模型</dt>
+            <dd>{{ selected.modelName || '—' }}</dd>
+            <dt>检索计划</dt>
+            <dd>{{ selected.retrievalPlan || '—' }} · 召回 {{ selected.retrievalCount }} 条</dd>
+            <dt>风险等级</dt>
+            <dd>{{ selected.riskLevel }} {{ selected.riskSignals?.join('、') }}</dd>
+          </dl>
+        </details>
+        <el-alert
+          v-if="selected.errorMessage || selected.errorCode"
+          :title="selected.errorMessage || selected.errorCode"
+          :closable="false"
+          type="error"
+        />
+        <template v-if="selected.metadata?.mcpCalls?.length">
+          <h3>MCP 调用明细</h3>
+          <el-table :data="selected.metadata.mcpCalls" class="system-data-table">
+            <el-table-column label="服务" prop="service" />
+            <el-table-column label="工具" prop="tool" />
+            <el-table-column label="回执状态"
+              ><template #default="{ row }">{{ auditStatusLabel(row.status) }}</template></el-table-column
+            >
+          </el-table>
+        </template>
+        <h3>执行时间线</h3>
+        <template v-if="stages.length">
+          <div class="line legend">
+            <span>日志步骤</span><span>相对请求开始时间（秒）</span><span>耗时（秒）</span>
+          </div>
+          <div v-for="(stage, i) in stages" :key="i" class="line">
+            <span :title="stage.name">{{ stageNames[stage.name] || stage.name }}</span>
+            <div class="track" :title="'开始于 ' + seconds(stage.offsetMs) + ' 秒'">
+              <i :style="{ left: pct(stage.offsetMs), width: pct(stage.durationMs) }" />
+            </div>
+            <span>{{ seconds(stage.durationMs) }}</span>
+          </div>
+          <div class="line scale">
+            <span />
+            <div>
+              <span>0</span><span>{{ seconds(duration / 2) }}</span
+              ><span>{{ seconds(duration) }}</span>
+            </div>
+          </div>
+        </template>
+        <p v-else class="question">该请求暂无阶段耗时记录</p>
+      </article>
+    </el-drawer>
+    <el-drawer v-model="historyOpen" title="会话历史记录" append-to-body size="min(740px,100%)">
+      <section v-for="m in history" :key="m.id">
+        <b>{{ m.role === 'user' ? '用户' : '智能助手' }} · {{ formatDateTime(m.createdAt) }}</b>
+        <pre>{{ m.content }}</pre>
+      </section>
+    </el-drawer>
+  </section>
+</template>
+<style scoped>
+.monitor {
+  overflow: auto;
+  font-variant-numeric: tabular-nums;
+}
+header,
+.scale div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.monitor header {
+  padding-top: 16px;
+}
+.monitor h2 {
+  padding: 0;
+}
+.filters {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.3fr 155px auto;
+  gap: 10px;
+  margin: 20px 0 16px;
+}
+.filter-buttons {
+  display: flex;
+  gap: 10px;
+}
+.filters :deep(.el-date-editor) {
+  width: 100%;
+}
+.id-link {
+  font: inherit;
+  color: var(--el-color-primary);
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+}
+.id-link:hover {
+  text-decoration: underline;
+}
+.report {
+  font-size: 14px;
+  color: #243b5a;
+  font-variant-numeric: tabular-nums;
+}
+.report h3 {
+  font-size: 16px;
+  margin: 20px 0 12px;
+}
+.report header h3 {
+  margin: 0;
+}
+.question {
+  background: #f5f8fc;
+  padding: 14px;
+  border-radius: 8px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+dl {
+  display: grid;
+  grid-template-columns: 88px 1fr;
+  gap: 10px;
+}
+dt,
+.legend,
+.scale,
+.metrics {
+  color: #667992;
+}
+dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  background: #f4f8ff;
+  border-radius: 10px;
+  margin: 18px 0;
+  padding: 16px;
+  gap: 12px;
+  font-size: 13px;
+}
+strong {
+  display: block;
+  margin-top: 6px;
+  font-size: 20px;
+  color: #243b5a;
+}
+.line {
+  display: grid;
+  grid-template-columns: minmax(90px, 26%) 1fr 72px;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid #edf1f7;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.line span:last-child {
+  text-align: right;
+}
+.track {
+  position: relative;
+  height: 10px;
+  background: #eef4fb;
+  border-radius: 3px;
+  overflow: hidden;
+}
+.track i {
+  position: absolute;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--el-color-primary);
+  min-width: 2px;
+}
+.scale {
+  border: 0;
+  font-size: 12px;
+}
+@media (max-width: 1190px) {
+  .filters {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 750px) {
+  .filters,
+  .metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .line {
+    gap: 5px;
+  }
+  .system-pagination {
+    overflow: auto;
+  }
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: center;
+  margin: 15px 0;
+}
+.actions .el-button {
+  margin: 0;
+}
+summary,
+.actions a {
+  cursor: pointer;
+  color: var(--el-color-primary);
+  padding: 6px 0;
+}
+pre,
+.question {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+pre {
+  background: #f4f7fc;
+  padding: 14px;
+  line-height: 1.6;
+  max-height: 420px;
+  overflow: auto;
+  border-radius: 8px;
+}
+.steps {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  overflow-wrap: anywhere;
+}
+.steps th,
+.steps td {
+  text-align: left;
+  border-bottom: 1px solid #e6ecf4;
+  padding: 14px 8px;
+  vertical-align: top;
+}
+.steps th {
+  background: #f5f8fc;
+}
+.steps th:nth-child(2) {
+  width: 48%;
+}
+.steps p {
+  color: #667992;
+}
+@media (max-width: 680px) {
+  .steps {
+    font-size: 12px;
+  }
+  .steps th:nth-child(2) {
+    width: 33%;
+  }
+  .report h3 {
+    overflow-wrap: anywhere;
+  }
+}
+</style>

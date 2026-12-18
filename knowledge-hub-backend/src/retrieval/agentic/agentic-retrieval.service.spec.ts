@@ -15,6 +15,34 @@ describe('AgenticRetrievalService', () => {
       ),
     }) as never;
 
+  it('shares three recalls across concurrent intents while judging each question independently', async () => {
+    const tools = ['keyword_search', 'semantic_search', 'graph_search'];
+    const plan = jest.fn(async ({query}) => ({
+      steps: tools.map(tool => ({tool, query:'同一人物', reason:query, subQuestion:query})),
+    }));
+    const execute = jest.fn(async step => ({
+      vector:[], bm25:[], graph:[], observation:{...step, hitCount:0, topDocuments:[]},
+    }));
+    const judge = jest.fn(async () => ({sufficient:true, reason:'ok'}));
+    const service = new AgenticRetrievalService({plan} as never, {execute} as never,
+      {judge} as never, {rank:()=>[]} as never, createConfigService());
+    const budget = {toolCalls:0, mcpCalls:0, maxToolCalls:3};
+    const onBudgetChange = jest.fn(async () => {});
+    const options = {topK:5, recallK:20, sharedRecalls:new Map(), budget, onBudgetChange};
+    const results = await Promise.all(['公司','职责'].map(q=>service.retrieve(q,options)));
+    expect(execute).toHaveBeenCalledTimes(3);
+    expect(onBudgetChange).toHaveBeenCalledTimes(1);
+    expect(budget.toolCalls).toBe(3);
+    expect(judge).toHaveBeenCalledTimes(2);
+    expect(results.map(r=>r.rounds[0].steps.map(s=>s.subQuestion))).toEqual([
+      ['公司','公司','公司'],['职责','职责','职责'],
+    ]);
+    await service.retrieve('职责',{...options, budget:undefined,documentIds:['doc']});
+    expect(execute).toHaveBeenCalledTimes(6);
+    await service.retrieve('职责',{...options, budget:undefined,sharedRecalls:new Map()});
+    expect(execute).toHaveBeenCalledTimes(9);
+  });
+
   it('stops after the first round when judge says sufficient', async () => {
     const service = new AgenticRetrievalService(
       {

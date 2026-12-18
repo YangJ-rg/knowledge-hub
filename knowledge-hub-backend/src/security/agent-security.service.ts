@@ -321,11 +321,22 @@ export class AgentSecurityService {
     return id;
   }
 
+  private preview(value: unknown) {
+    try {
+      const text = typeof value === 'string' ? value : JSON.stringify(value, (key, item) =>
+        /token|password|secret|cookie|authorization|api[_-]?key|ticket|ppu/i.test(key) ? '[REDACTED]' : item);
+      return this.redactSecrets(text ?? '').slice(0, 2000);
+    } catch { return '[无法序列化]'; }
+  }
+
   async finishAudit(
     id: string,
     args: {
       status: AgentAuditStatus;
       startedAt: number;
+      tools?: import('../observability/stage-timing').ToolRun[];
+      timings?: import('../observability/stage-timing').StageTiming[];
+      lastTextMs?: number;
       response?: AskDocumentResponse;
       error?: unknown;
     },
@@ -357,21 +368,30 @@ export class AgentSecurityService {
         status: args.status,
         retrievalPlan: response?.retrieval.plan ?? null,
         retrievalCount: response?.retrieval.returned ?? 0,
-        toolCallCount,
+        toolCallCount: args.tools?.length || toolCallCount,
         mcpToolCallCount: mcpCalls.length,
-        metadata: response?.retrieval.agent?.mcpEvidence?.length
-          ? {
-              mcpCalls,
-              mcpTools: response.retrieval.agent.mcpEvidence.map((item) => ({
-                service: item.service,
-                tool: item.tool,
-                alias: item.alias,
-                truncated: item.truncated,
-              })),
-            }
-          : mcpCalls.length
-            ? { mcpCalls }
-            : {},
+        metadata: {
+          stages: response?.stages ?? args.timings,
+          lastTextMs: args.lastTextMs,
+          finalOutput: response ? this.redactSecrets(response.answer) : undefined,
+          calls: args.tools?.map(({step, result, offsetMs, durationMs, failed}) => ({
+            tool: step.tool, offsetMs, durationMs, receiptMs: result?.receiptMs,
+            status: result?.inputRequestId ? 'pending' : failed ? 'failed' : result ? 'completed' : 'started',
+            input: this.preview(result?.arguments ?? step.arguments ?? step.query),
+            output: result ? this.preview(result.error ?? result.output ?? {
+              hitCount:result.hitCount, topDocuments:result.topDocuments, topSnippet:result.topSnippet
+            }) : undefined,
+          })),
+          firstTextMs: response?.firstTextMs,
+          traceId: response?.observability?.traceId,
+          ...(mcpCalls.length ? { mcpCalls } : {}),
+          mcpTools: response?.retrieval.agent?.mcpEvidence?.map((item) => ({
+            service: item.service,
+            tool: item.tool,
+            alias: item.alias,
+            truncated: item.truncated,
+          })),
+        },
         modelName: response?.llm.model ?? null,
         latencyMs: Math.max(0, Date.now() - args.startedAt),
         errorCode:

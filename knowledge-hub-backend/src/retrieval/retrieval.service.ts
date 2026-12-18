@@ -58,6 +58,7 @@ export class RetrievalService {
       onApp?: AgenticSearchOptions['onApp'];
       onMcpToolCall?: (event: McpToolCallEvent) => void;
       onMcpInputRequired?: AgenticSearchOptions['onMcpInputRequired'];
+      sharedRecalls?: AgenticSearchOptions['sharedRecalls'];
       budget?: AgenticSearchOptions['budget'];
       onBudgetChange?: () => Promise<void>;
       toolScope?: AgenticSearchOptions['toolScope'];
@@ -114,6 +115,7 @@ export class RetrievalService {
             user,
             documentIds: dto.documentIds,
             mcpToolBindings: dto.mcpToolBindings,
+            sharedRecalls: hooks.sharedRecalls,
             budget: hooks.budget,
             onBudgetChange: hooks.onBudgetChange,
             toolScope: hooks.toolScope,

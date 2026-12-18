@@ -1,4 +1,5 @@
 <script setup>
+import { stageNames } from '../lib/stageNames';
 import { useLatestRequest, requestJson as fetchJson } from '../lib/requests';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -24,18 +25,6 @@ const experiments = ref([]);
 const latency = ref(null);
 const visibleMs = ref(null);
 try { visibleMs.value = sessionStorage.getItem('qa-first-visible:' + user.id); } catch { /* 本地可选指标 */ }
-const stageNames = {
-  'model.firstToken': '模型首个输出',
-  'conversation.context.load': '加载上下文', 'conversation.query_rewrite': '问题改写',
-  'conversation.context.compact': '上下文压缩', 'intent.task': '子任务', 'intent.parse': '多意图解析',
-  'query.intent': '意图路由', 'memory.short_term.retrieve': '短期记忆', 'memory.retrieve': '长期记忆',
-  'agent.planner': '工具规划', 'agent.judge': '证据判断', 'retrieval.agentic': '智能检索',
-  'retrieval.hybrid': '混合检索', 'retrieval.search': '检索', 'retrieval.graph': '图谱检索',
-  'retrieval.cross_encoder': '重排序', 'retrieval.rrf_rank': '融合排序', 'mcp.call': 'MCP 调用',
-  'mcp.discovery': 'MCP 工具发现', embedding: '查询向量化', 'es.vector': '向量查询', 'es.keyword': '关键词查询',
-  graph_search: '图谱召回', keyword_search: '关键词召回', semantic_search: '语义召回',
-  'answer.context_build': '构建回答上下文', 'answer.generate': '生成回答', 'answer.generate_stream': '流式回答',
-};
 const seconds = (ms) => ms == null ? '—' : (ms / 1000).toFixed(2) + ' 秒';
 const percentage = (rate) => rate == null ? '—' : (rate * 100).toFixed(1) + '%';
 const selectedId = ref('');

@@ -464,6 +464,7 @@ export class ChatService {
             llm: args.response.llm,
             durationMs: args.response.durationMs ?? null,
             firstTextMs: args.response.firstTextMs ?? null,
+            auditId: args.response.observability?.auditId,
             stages: args.response.stages,
             apps: args.response.apps,
             // 代码问答的证据与调用链保存在消息元数据中，历史会话重新打开时可恢复代码面板。

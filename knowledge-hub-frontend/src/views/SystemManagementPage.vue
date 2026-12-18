@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue';
+import { computed, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   CirclePlus,
@@ -8,6 +8,7 @@ import {
   Key,
   Search,
 } from '@element-plus/icons-vue';
+import AgentLogMonitor from '../components/AgentLogMonitor.vue';
 import AppHeader from '../components/AppHeader.vue';
 import McpConfigurationPanel from '../components/McpConfigurationPanel.vue';
 import PublishedMcpAppPanel from '../components/PublishedMcpAppPanel.vue';
@@ -19,7 +20,7 @@ const systemSections = [
   { key: 'mcp', label: 'MCP服务列表', icon: Connection, path: '/system/mcp' },
   { key: 'published-mcp', label: 'MCP 应用发布', icon: Connection, path: '/system/published-mcp' },
   { key: 'skills', label: 'Skill 管理', icon: Key, path: '/system/skills' },
-  { key: 'agent-audit', label: 'Agent 审计', icon: DataAnalysis, path: '/system/agent-audit' },
+  { key: 'agent-audit', label: 'Agent日志监控', icon: DataAnalysis, path: '/system/agent-audit' },
 ];
 
 const systemRoutePath = window.location.hash.replace(/^#\//, '').split('?')[0];
@@ -31,12 +32,6 @@ const activeTab = ref(systemTabs.has(systemRouteTab) ? systemRouteTab : 'mcp');
 const users = ref([]);
 const roles = ref([]);
 const permissions = ref([]);
-const agentAuditLogs = ref([]);
-const agentAuditTotal = ref(0);
-const agentAuditPage = ref(1);
-const agentAuditPageSize = ref(10);
-const agentAuditKeywordInput = ref('');
-const agentAuditStatusInput = ref('all');
 const selectedUserId = ref('');
 const selectedRoleCode = ref('');
 const assignmentRoleCode = ref('');
@@ -219,38 +214,6 @@ async function loadData() {
   }
 }
 
-async function loadAgentAuditLogs() {
-  try {
-    const params = new URLSearchParams({
-      page: String(agentAuditPage.value),
-      pageSize: String(agentAuditPageSize.value),
-    });
-    if (agentAuditKeywordInput.value.trim())
-      params.set('keyword', agentAuditKeywordInput.value.trim());
-    if (agentAuditStatusInput.value !== 'all')
-      params.set('status', agentAuditStatusInput.value);
-    const data = await requestJson(
-      `/api/security/agent-audit-logs?${params.toString()}`,
-    );
-    agentAuditLogs.value = Array.isArray(data.items) ? data.items : [];
-    agentAuditTotal.value = Number(data.total || 0);
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : 'Agent 审计记录加载失败');
-  }
-}
-
-function queryAgentAuditFilters() {
-  agentAuditPage.value = 1;
-  void loadAgentAuditLogs();
-}
-
-function resetAgentAuditFilters() {
-  agentAuditKeywordInput.value = '';
-  agentAuditStatusInput.value = 'all';
-  agentAuditPage.value = 1;
-  void loadAgentAuditLogs();
-}
-
 const linkedService = ref('');
 function showLinkedApps(id) {
   switchSection('published-mcp');
@@ -261,50 +224,6 @@ function switchSection(key) {
   activeTab.value = key;
   const target = systemSections.find((item) => item.key === key)?.path;
   if (target && window.location.hash !== `#${target}`) window.location.hash = target;
-  if (key === 'agent-audit') void loadAgentAuditLogs();
-}
-
-onMounted(() => {
-  if (activeTab.value === 'agent-audit') void loadAgentAuditLogs();
-});
-
-function auditStatusLabel(status) {
-  return {
-    started: '处理中',
-    completed: '已完成',
-    blocked: '已拦截',
-    failed: '失败',
-    aborted: '已中止',
-  }[status] || status;
-}
-
-function auditStatusType(status) {
-  return status === 'completed'
-    ? 'success'
-    : status === 'started'
-      ? 'primary'
-      : status === 'aborted'
-        ? 'info'
-        : 'danger';
-}
-
-function formatDateTime(value) {
-  if (!value) return '-';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? '-' : new Intl.DateTimeFormat('zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit',
-    hour12: false,
-  }).format(date);
-}
-
-function formatAuditLatency(value) {
-  const milliseconds = Number(value);
-  if (value == null || !Number.isFinite(milliseconds)) return '-';
-  if (milliseconds < 1000) return `${Math.max(0, Math.round(milliseconds))} ms`;
-  if (milliseconds < 60000) return `${(milliseconds / 1000).toFixed(1)} 秒`;
-  return `${Math.floor(milliseconds / 60000)} 分 ${((milliseconds % 60000) / 1000).toFixed(1)} 秒`;
 }
 
 async function loadRolePermissions() {
@@ -692,48 +611,7 @@ function clearPermissions() {
                 </section>
               </template>
 
-              <template v-else-if="activeTab === 'agent-audit'">
-                <section class="system-list-page">
-                  <h2 class="system-list-page-title">Agent 审计</h2>
-                  <div class="system-list-page-toolbar">
-                    <div class="agent-audit-toolbar system-filter-actions">
-                      <el-input v-model="agentAuditKeywordInput" clearable placeholder="搜索问题摘要或用户 ID" :prefix-icon="Search" @keyup.enter="queryAgentAuditFilters" />
-                      <el-select v-model="agentAuditStatusInput" aria-label="按审计状态筛选">
-                        <el-option label="全部状态" value="all" />
-                        <el-option label="处理中" value="started" />
-                        <el-option label="已完成" value="completed" />
-                        <el-option label="已拦截" value="blocked" />
-                        <el-option label="失败" value="failed" />
-                        <el-option label="已中止" value="aborted" />
-                      </el-select>
-                      <el-button type="primary" @click="queryAgentAuditFilters">查询</el-button>
-                      <el-button @click="resetAgentAuditFilters">重置</el-button>
-                    </div>
-                  </div>
-                  <el-table :data="agentAuditLogs" class="system-data-table" empty-text="暂无审计记录">
-                    <el-table-column prop="queryPreview" label="问题摘要" min-width="250" show-overflow-tooltip />
-                    <el-table-column prop="userId" label="用户 ID" min-width="150" show-overflow-tooltip />
-                    <el-table-column label="状态" width="100">
-                      <template #default="{ row }"><el-tag :type="auditStatusType(row.status)" effect="light">{{ auditStatusLabel(row.status) }}</el-tag></template>
-                    </el-table-column>
-                    <el-table-column prop="riskLevel" label="风险等级" width="100" />
-                    <el-table-column prop="retrievalPlan" label="检索计划" width="130"><template #default="{ row }">{{ row.retrievalPlan || '-' }}</template></el-table-column>
-                    <el-table-column prop="toolCallCount" label="Agent 步骤" width="105" />
-                    <el-table-column prop="mcpToolCallCount" label="MCP 调用" width="105" />
-                    <el-table-column label="MCP 工具" min-width="180" show-overflow-tooltip>
-                      <template #default="{ row }">
-                        {{ (row.metadata?.mcpCalls || []).map((item) => `${item.tool}${item.status === 'failed' ? '（失败）' : ''}`).join('、') || '-' }}
-                      </template>
-                    </el-table-column>
-                    <el-table-column prop="latencyMs" label="总耗时" width="130"><template #default="{ row }">{{ formatAuditLatency(row.latencyMs) }}</template></el-table-column>
-                    <el-table-column label="请求时间（北京时间）" min-width="190"><template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template></el-table-column>
-                  </el-table>
-                  <div class="system-pagination">
-                    <span>共 {{ agentAuditTotal }} 条</span>
-                    <el-pagination v-model:current-page="agentAuditPage" v-model:page-size="agentAuditPageSize" :page-sizes="[10, 20, 50]" :total="agentAuditTotal" layout="sizes, prev, pager, next, jumper" @current-change="loadAgentAuditLogs" @size-change="agentAuditPage = 1; loadAgentAuditLogs()" />
-                  </div>
-                </section>
-              </template>
+              <AgentLogMonitor v-else-if="activeTab === 'agent-audit'" />
 
               <template v-else-if="activeTab === 'mcp'">
                 <McpConfigurationPanel @view-apps="showLinkedApps" />
