@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { DocumentService } from '../document/document.service';
 import { CreatePublishedMcpAppDto, PublishedMcpToolBindingDto } from './dto/create-published-mcp-app.dto';
 import { UpdatePublishedMcpAppDto } from './dto/update-published-mcp-app.dto';
@@ -32,7 +32,20 @@ export class PublishedMcpAppService {
 
   async list(ownerId: string) {
     const rows = await this.apps.find({ where: { ownerUserId: ownerId }, order: { updatedAt: 'DESC' } });
-    return Promise.all(rows.map((row) => this.view(row)));
+    if (!rows.length) return [];
+    const appId = In(rows.map(row => row.id));
+    const [resources, credentials, tools] = await Promise.all([
+      this.resources.find({ where: { appId, enabled: true, resourceType: 'document' } }),
+      this.credentials.find({ where: { appId }, select: { appId: true } }),
+      this.tools.find({ where: { appId, enabled: true }, order: { publicToolName: 'ASC' } }),
+    ]);
+    const groups = new Map(rows.map(row => [row.id, {
+      documentIds: [] as string[], tools: [] as PublishedMcpToolEntity[], credentialCount: 0,
+    }]));
+    for (const resource of resources) groups.get(resource.appId)!.documentIds.push(resource.resourceId);
+    for (const credential of credentials) groups.get(credential.appId)!.credentialCount++;
+    for (const tool of tools) groups.get(tool.appId)!.tools.push(tool);
+    return rows.map(row => this.formatView(row, groups.get(row.id)!));
   }
 
   async getForOwner(id: string, ownerId: string) {
@@ -186,6 +199,12 @@ export class PublishedMcpAppService {
       this.documentIds(row.id), this.credentials.count({ where: { appId: row.id } }),
       this.toolBindings(row.id),
     ]);
+    return this.formatView(row, { documentIds, credentialCount, tools });
+  }
+
+  private formatView(row: PublishedMcpAppEntity, {documentIds, credentialCount, tools}: {
+    documentIds: string[]; credentialCount: number; tools: PublishedMcpToolEntity[];
+  }) {
     const endpointPath = `/mcp/apps/${row.slug}`;
     return { ...row, documentIds, tools: tools.map(({ sourceServiceId, sourceToolName, publicToolName, description }) => ({ sourceServiceId, sourceToolName, publicToolName, description })), credentialCount, endpoint: this.publicBaseUrl ? `${this.publicBaseUrl}${endpointPath}` : endpointPath };
   }

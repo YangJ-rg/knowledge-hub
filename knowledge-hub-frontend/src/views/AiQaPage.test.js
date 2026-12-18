@@ -160,3 +160,32 @@ it('shows ordered previews before completion and continues into the final answer
     vi.useRealTimers();
   }
 });
+
+it('allows revealing a completed answer without waiting for every tick', async () => {
+  let finish;
+  const chat = await openPage([pending], [], () => new Promise(resolve => { finish = resolve; }));
+  const text = '已完成的内容'.repeat(60);
+  chat.messages.value.push({ id: 's', role: 'assistant', parts: [
+    { type: 'text', text }, { type: 'data-done', data: { answer: text } },
+  ] });
+  await flushPromises();
+  await wrapper.get('.assistant .chat-jump').trigger('click');
+  expect(wrapper.get('.assistant .bubble').text()).toBe(text);
+  expect(wrapper.find('.assistant .chat-jump').exists()).toBe(false);
+  finish();
+  await flushPromises();
+});
+
+it('prepends older history without sending a question', async () => {
+  const recent = Array.from({ length: 30 }, (_, i) => ({
+    ...answer, id: String(i + 5), sequenceNo: i + 5,
+  }));
+  const chat = await openPage(recent, []);
+  const earlier = vi.fn(async () => ({ok: true, json: async () => [{ ...answer, id: '4', sequenceNo: 4, content: '更早回答' }]}));
+  vi.stubGlobal('fetch', earlier);
+  await wrapper.get('.messages .chat-jump').trigger('click');
+  await flushPromises();
+  expect(earlier.mock.calls[0][0]).toContain('beforeSequence=5');
+  expect(wrapper.findAll('.assistant .bubble')[0].text()).toBe('更早回答');
+  expect(chat.sendMessage).not.toHaveBeenCalled();
+});

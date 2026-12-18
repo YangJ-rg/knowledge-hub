@@ -81,11 +81,17 @@ export class ChatController {
   listMessages(
     @Param('id') id: string,
     @CurrentUser() user?: AuthenticatedUser,
+    @Query('limit') limit?: string,
+    @Query('beforeSequence') before?: string,
   ) {
-    return this.chatService.listMessages(
-      id,
-      resolveRequestUserId(user, undefined, { required: Boolean(user) }),
-    );
+    const owner = resolveRequestUserId(user, undefined, { required: Boolean(user) });
+    return this.chatService.listMessages(id, owner, limit, before);
+  }
+
+  @Get('sessions/:id/turns/:questionId')
+  @RequirePermission(RBAC_PERMISSIONS.CHAT_READ)
+  turn(@Param('id') id: string, @Param('questionId') questionId: string, @CurrentUser() user?: AuthenticatedUser) {
+    return this.chatService.turn(id, questionId, resolveRequestUserId(user, undefined, { required: true }));
   }
 
   @Get('sessions/:id/short-term-memories')

@@ -1,5 +1,6 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue';
+import { useLatestRequest, requestJson as fetchJson } from '../lib/requests';
+import { computed, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import {
   ArrowDown,
@@ -76,6 +77,17 @@ const activeDocument = ref(null);
 const searchHistory = ref(loadSearchHistory());
 const user = getCurrentUserContext();
 
+const preferencesKey = 'search-view:' + user.id;
+try {
+  const saved = JSON.parse(sessionStorage.getItem(preferencesKey) || '{}');
+  if (['grid', 'list'].includes(saved.view)) viewMode.value = saved.view;
+  if (['relevance', 'updatedAt'].includes(saved.sort)) sortBy.value = saved.sort;
+  if (typeof saved.filters === 'boolean') advancedVisible.value = saved.filters;
+} catch { /* 浏览器未开放存储时使用默认值 */ }
+watch([viewMode, sortBy, advancedVisible], ([view, sort, filters]) => {
+  try { sessionStorage.setItem(preferencesKey, JSON.stringify({ view, sort, filters })); } catch { /* 可选缓存 */ }
+});
+
 const hotSearches = computed(() => {
   const countMap = new Map();
   for (const item of searchHistory.value) {
@@ -110,6 +122,10 @@ const filteredResults = computed(() => {
   });
 });
 
+const latestRequest = useLatestRequest();
+const latestDetail = useLatestRequest();
+let pendingSearch = '';
+const searchError = ref('');
 async function runSearch(keyword = query.value) {
   const text = String(keyword ?? '').trim();
   if (!text) {
@@ -117,12 +133,17 @@ async function runSearch(keyword = query.value) {
     return;
   }
 
+  if (loading.value && pendingSearch === text) return;
+  pendingSearch = text;
+  searchError.value = '';
   query.value = text;
   loading.value = true;
   searched.value = true;
   const startedAt = performance.now();
+  const signal = latestRequest();
   try {
-    const payload = await fetchJson('/api/documents/search', {
+    const payload = await fetchJson('/api/documents/search?metadata=true', {
+      signal,
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -133,14 +154,17 @@ async function runSearch(keyword = query.value) {
         teamIds: user.teamIds,
       }),
     });
+    if (signal.aborted) return;
     const normalized = normalizeSearchResults(payload?.results);
-    results.value = await enrichResults(deduplicateSearchResults(normalized));
+    results.value = enrichResults(deduplicateSearchResults(normalized), payload.documents);
     elapsedSeconds.value = (performance.now() - startedAt) / 1000;
     rememberSearch(text);
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '智能搜索失败');
+    if (signal.aborted) return;
+    results.value = [];
+    searchError.value = err instanceof Error ? err.message : '智能搜索失败';
   } finally {
-    loading.value = false;
+    if (!signal.aborted) loading.value = false;
   }
 }
 
@@ -152,18 +176,20 @@ function resetFilters() {
 }
 
 async function openDocument(row) {
+  const signal = latestDetail();
   previewVisible.value = true;
   previewLoading.value = true;
   activeDocument.value = null;
   try {
-    activeDocument.value =
+    const detail =
       row.document && typeof row.document.content === 'string'
         ? row.document
-        : await fetchJson(withUserContextUrl(`/api/documents/${row.documentId}`));
+        : await fetchJson(withUserContextUrl(`/api/documents/${row.documentId}`), { signal });
+    if (!signal.aborted) activeDocument.value = detail;
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '文档详情加载失败');
+    if (!signal.aborted) ElMessage.error(err instanceof Error ? err.message : '文档详情加载失败');
   } finally {
-    previewLoading.value = false;
+    if (!signal.aborted) previewLoading.value = false;
   }
 }
 
@@ -185,16 +211,9 @@ async function loadCategories() {
   }
 }
 
-async function enrichResults(rows) {
-  const documentIds = [...new Set(rows.map((row) => row.documentId).filter(Boolean))];
-  if (!documentIds.length) return rows;
-
-  const params = new URLSearchParams({ ids: documentIds.join(',') });
-  const payload = await fetchJson(
-    withUserContextUrl(`/api/documents/batch?${params.toString()}`),
-  );
+function enrichResults(rows, documents) {
   const detailMap = new Map();
-  for (const document of Array.isArray(payload.items) ? payload.items : []) {
+  for (const document of Array.isArray(documents) ? documents : []) {
     detailMap.set(String(document.id), document);
   }
 
@@ -259,13 +278,7 @@ function deduplicateSearchResults(rows) {
   );
 }
 
-async function fetchJson(url, options) {
-  const response = await fetch(url, options);
-  if (!response.ok) {
-    throw new Error((await response.text()) || '请求失败');
-  }
-  return response.json();
-}
+
 
 function rememberSearch(text) {
   const next = [
@@ -579,6 +592,9 @@ onMounted(() => {
             </div>
           </div>
 
+          <el-alert v-if="searchError" type="error" :title="searchError" :closable="false">
+            <el-button link type="primary" @click="runSearch()">重新搜索</el-button>
+          </el-alert>
           <div v-loading="loading" :class="['smart-result-list', viewMode]">
             <article
               v-for="item in filteredResults"

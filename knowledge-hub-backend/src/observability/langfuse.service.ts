@@ -1,3 +1,4 @@
+import { measureStage } from './stage-timing';
 import {
   Injectable,
   Logger,
@@ -142,7 +143,7 @@ export class LangfuseService implements OnModuleInit, OnModuleDestroy {
     fn: () => T,
     type: LangfuseObservationType = 'span',
   ): T {
-    return this.observe(name, type, attributes, fn);
+    return measureStage(name, () => this.observe(name, type, attributes, fn));
   }
 
   update(attributes: ObservationInput) {

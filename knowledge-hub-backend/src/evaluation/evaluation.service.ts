@@ -37,8 +37,8 @@ export class EvaluationService {
   ) {}
 
   async chatLatency(userId: string) {
-    const rows: { duration: number; first: number | null }[] = await this.em.query(
-      `SELECT m.metadata->'durationMs' AS duration, m.metadata->'firstTextMs' AS first
+    const rows: { duration: number; first: number | null; stages?: unknown }[] = await this.em.query(
+      `SELECT m.metadata->'durationMs' AS duration, m.metadata->'firstTextMs' AS first, m.metadata->'stages' AS stages
        FROM kh_chat_message m JOIN kh_chat_session s ON s.id = m.session_id
        WHERE s.user_id = $1 AND NOT s.deleted AND m.role = 'assistant'
          AND jsonb_typeof(m.metadata->'durationMs') = 'number'
@@ -50,6 +50,7 @@ export class EvaluationService {
       ...latencySummary(rows.map(row => row.duration)),
       firstTextP95Ms: first.p95Ms,
       firstTextCount: first.count,
+      stages: rows.find(row => Array.isArray(row.stages) && row.stages.length)?.stages ?? [],
     };
   }
 

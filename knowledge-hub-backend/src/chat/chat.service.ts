@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ForbiddenException,
   Injectable,
   Logger,
@@ -6,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { InjectEntityManager } from '@nestjs/typeorm';
 import { randomUUID } from 'crypto';
-import { EntityManager } from 'typeorm';
+import { EntityManager, LessThan } from 'typeorm';
 import { nextSnowflakeId } from '../common/snowflake-id';
 import { MemoryService } from '../memory/memory.service';
 import { ShortTermMemoryService } from '../memory/short-term-memory.service';
@@ -101,13 +102,34 @@ export class ChatService {
     return session;
   }
 
-  async listMessages(sessionId: string, userId?: string) {
+  async listMessages(sessionId: string, userId?: string, limit?: string, before?: string) {
     await this.getSession(sessionId, userId);
-
-    return this.em.find(ChatMessageEntity, {
-      where: { sessionId },
-      order: { sequenceNo: 'ASC' },
+    if (limit === undefined && before === undefined) {
+      return this.em.find(ChatMessageEntity, { where: { sessionId }, order: { sequenceNo: 'ASC' } });
+    }
+    const take = Number(limit ?? 30);
+    if (!Number.isInteger(take) || take < 1 || take > 100 ||
+      (before !== undefined && (!Number.isInteger(+before) || +before < 1 || +before > 2147483647)))
+      throw new BadRequestException('无效的消息分页参数');
+    const rows = await this.em.find(ChatMessageEntity, {
+      where: { sessionId, ...(before ? { sequenceNo: LessThan(+before) } : {}) },
+      order: { sequenceNo: 'DESC' }, take,
     });
+    return rows.reverse();
+  }
+
+  async turn(sessionId: string, questionId: string, userId?: string) {
+    await this.getSession(sessionId, userId);
+    const question = await this.em.findOne(ChatMessageEntity, {
+      where: { id: questionId, sessionId, role: ChatMessageRole.User },
+      select: { id: true, turnId: true },
+    });
+    if (!question?.turnId) throw new NotFoundException('未找到本轮问题');
+    const answer = await this.em.findOne(ChatMessageEntity, {
+      where: { sessionId, turnId: question.turnId, role: ChatMessageRole.Assistant },
+      order: { sequenceNo: 'DESC' },
+    });
+    return { answer };
   }
 
   async removeSession(id: string, userId?: string) {
@@ -442,6 +464,7 @@ export class ChatService {
             llm: args.response.llm,
             durationMs: args.response.durationMs ?? null,
             firstTextMs: args.response.firstTextMs ?? null,
+            stages: args.response.stages,
             // 代码问答的证据与调用链保存在消息元数据中，历史会话重新打开时可恢复代码面板。
             code: args.response.code ?? null,
             multiIntent: args.response.multiIntent ?? null,

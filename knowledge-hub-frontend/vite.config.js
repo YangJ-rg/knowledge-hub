@@ -18,7 +18,6 @@ export default defineConfig(({ mode }) => {
       rollupOptions: {
         output: {
           manualChunks(id) {
-            if (id.includes('node_modules/mermaid')) return 'mermaid';
             if (id.includes('node_modules/echarts')) return 'echarts';
             if (id.includes('node_modules/element-plus')) return 'element-plus';
             if (id.includes('node_modules/vue')) return 'vue';

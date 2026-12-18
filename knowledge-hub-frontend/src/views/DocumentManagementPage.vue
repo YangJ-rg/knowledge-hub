@@ -1,4 +1,5 @@
 <script setup>
+import { useLatestRequest, createQueue } from '../lib/requests';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
@@ -533,6 +534,7 @@ function resetCodeRepositoryPolling() {
   }
   if (activeScope.value === 'code-mine' || activeScope.value === 'code-public') {
     codeRepositoryPollTimer = setInterval(() => {
+      if (document.hidden) return;
       void loadCodeRepositories({ silent: true });
     }, 1200);
   }
@@ -686,6 +688,7 @@ function stopCodeAnalysisPolling() {
 function startCodeAnalysisPolling(repositoryId) {
   stopCodeAnalysisPolling();
   codeAnalysisPollTimer = setInterval(() => {
+      if (document.hidden) return;
     void loadCodeAnalysisTask(repositoryId, { silent: true });
   }, 2000);
 }
@@ -776,8 +779,10 @@ async function deleteCodeRepository(repository) {
   }
 }
 
+const latestRequest = useLatestRequest();
 async function loadDocuments() {
   loading.value = true;
+  const signal = latestRequest();
   try {
     const params = new URLSearchParams({
       page: String(page.value),
@@ -792,10 +797,12 @@ async function loadDocuments() {
     params.set('scope', activeScope.value === 'public' ? 'public' : 'mine');
     appendUserContextToSearchParams(params);
 
-    const payload = await fetchJson(`/api/documents?${params.toString()}`);
+    const payload = await fetchJson(`/api/documents?${params.toString()}`, { signal });
+    if (signal.aborted) return;
     documents.value = Array.isArray(payload.items) ? payload.items : [];
     total.value = Number(payload.total ?? 0);
   } catch (err) {
+    if (signal.aborted) return;
     const message = err instanceof Error ? err.message : '';
     ElMessage.error(
       message.toLowerCase() === 'internal server error'
@@ -803,7 +810,7 @@ async function loadDocuments() {
         : message || '文档列表加载失败',
     );
   } finally {
-    loading.value = false;
+    if (!signal.aborted) loading.value = false;
   }
 }
 
@@ -902,11 +909,13 @@ function resetUploadTaskPolling() {
   }
   if (activeUploadTaskCount.value > 0) {
     uploadTaskPollTimer = setInterval(() => {
+      if (document.hidden) return;
       void loadUploadTasks({ silent: true });
     }, 2500);
   }
 }
 
+const enqueueUpload = createQueue(3);
 async function uploadSingleFile(file) {
   const task = await createUploadTask(file);
   uploadTasks.value = [
@@ -923,7 +932,7 @@ async function handleFileChange(event) {
   if (!files.length) return;
 
   try {
-    const results = await Promise.allSettled(files.map((file) => uploadSingleFile(file)));
+    const results = await Promise.allSettled(files.map((file) => enqueueUpload(() => uploadSingleFile(file))));
     const succeeded = results
       .filter((result) => result.status === 'fulfilled')
       .map((result) => result.value);
@@ -1377,6 +1386,8 @@ function getFileTypeLabel(row) {
   return ext.toUpperCase();
 }
 
+const buildTargets = { search: '全文索引', rag: '向量索引', kg: '知识图谱' };
+const buildLabels = { pending: '排队中', running: '构建中', success: '完成', failed: '失败', skipped: '已跳过' };
 function getStatusLabel(status) {
   if (status === 2) return '已归档';
   if (status === 1) return '已发布';
@@ -1910,6 +1921,12 @@ onBeforeUnmount(() => {
                 <el-tag :type="getStatusType(row.status)" effect="light">
                   {{ getStatusLabel(row.status) }}
                 </el-tag>
+                <details v-if="row.latestBuild" style="font-size:12px">
+                  <summary style="cursor:pointer">最近构建</summary>
+                  <div v-for="(name, key) in buildTargets" :key="key">
+                    {{ name }} · {{ buildLabels[row.latestBuild[key]] || '暂无记录' }}
+                  </div>
+                </details>
               </template>
             </el-table-column>
             <el-table-column v-if="activeScope === 'mine'" label="审核状态" width="120">

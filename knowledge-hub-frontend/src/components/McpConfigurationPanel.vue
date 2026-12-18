@@ -1,4 +1,5 @@
 <script setup>
+const emit = defineEmits(['view-apps']);
 import { computed, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import {
@@ -432,10 +433,12 @@ async function removeService(service) {
   } catch (error) {
     if (error === "cancel" || error === "close") return;
     if (error?.code === "MCP_SERVICE_IN_USE") {
-      await ElMessageBox.alert(error.message, "服务仍被应用引用", {
+      const view = await ElMessageBox.confirm(error.message, "服务仍被应用引用", {
         type: "warning",
-        confirmButtonText: "知道了",
-      });
+        confirmButtonText: "查看关联应用",
+        cancelButtonText: "取消",
+      }).then(() => true, () => false);
+      if (view) emit('view-apps', service.id);
       return;
     }
     ElMessage.error(

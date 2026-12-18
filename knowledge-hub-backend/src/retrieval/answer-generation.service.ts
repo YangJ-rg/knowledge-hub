@@ -1,3 +1,4 @@
+import { startFirstToken } from '../observability/stage-timing';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ChatOpenAI } from '@langchain/openai';
@@ -189,6 +190,7 @@ export class AnswerGenerationService {
     preview: (text: string) => void,
     signal?: AbortSignal,
   ) {
+    const firstToken = startFirstToken();
     let response: AIMessageChunk | undefined;
     let lastSize = 0;
     for await (const chunk of await model.stream(messages, { signal })) {
@@ -196,6 +198,7 @@ export class AnswerGenerationService {
       response = response ? response.concat(chunk) : chunk;
       if (typeof response.content !== 'string') continue;
       const text = response.content.trimStart();
+      if (text) firstToken();
       if (text.length >= lastSize + 6) {
         preview(text);
         lastSize = text.length;
@@ -349,6 +352,7 @@ export class AnswerGenerationService {
         new HumanMessage(codeUser),
       ]);
       options.onModelPrompt?.({ system: codeSystem, user: codeUser });
+      const firstToken = startFirstToken();
       const result = streamText({
         model: provider.chat(this.config.model),
         system: codeSystem,
@@ -359,6 +363,7 @@ export class AnswerGenerationService {
       });
       for await (const delta of result.textStream) {
         if (!delta) continue;
+        firstToken();
         completionStartTime ??= new Date();
         answer += delta;
         yield { type: 'delta', text: delta };
@@ -458,6 +463,7 @@ export class AnswerGenerationService {
         options,
       );
       options.onModelPrompt?.(promptParts);
+      const firstToken = startFirstToken();
       const result = streamText({
         model: provider.chat(this.config.model),
         system: promptParts.system,
@@ -468,6 +474,7 @@ export class AnswerGenerationService {
       });
       for await (const delta of result.textStream) {
         if (!delta) continue;
+        firstToken();
         completionStartTime ??= new Date();
         answer += delta;
         yield { type: 'delta', text: delta };
@@ -546,6 +553,7 @@ export class AnswerGenerationService {
       });
       const promptParts = await this.buildGeneralPromptParts(query, options);
       options.onModelPrompt?.(promptParts);
+      const firstToken = startFirstToken();
       const result = streamText({
         model: provider.chat(this.config.model),
         system: promptParts.system,
@@ -557,6 +565,7 @@ export class AnswerGenerationService {
 
       for await (const delta of result.textStream) {
         if (!delta) continue;
+        firstToken();
         completionStartTime ??= new Date();
         answer += delta;
         yield { type: 'delta', text: delta };

@@ -36,6 +36,16 @@ describe('AgenticJudgeService', () => {
   const createService = (agentic?: Partial<RetrievalConfig['agentic']>) =>
     new AgenticJudgeService(createConfigService(agentic));
 
+  it('requests more evidence without a model call for zero internal hits', async () => {
+    const invoke = mockStructuredOutput({ sufficient: true, reason: 'guess' });
+    const decision = await createService({ judgeLlmEnabled: true, apiKey: 'test-key' }).judge({
+      query: '合成问题', topK: 3, candidates: [],
+      observations: [{ round: 1, tool: 'keyword_search', source: 'internal', hitCount: 0, query: '合成问题', reason: '', topDocuments: [] }],
+    });
+    expect(decision.sufficient).toBe(false);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   afterEach(() => {
     jest.restoreAllMocks();
   });

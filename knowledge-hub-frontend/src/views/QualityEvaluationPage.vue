@@ -1,4 +1,5 @@
 <script setup>
+import { useLatestRequest, requestJson as fetchJson } from '../lib/requests';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
@@ -21,6 +22,20 @@ import { getCurrentUserContext } from '../lib/userContext';
 const user = getCurrentUserContext();
 const experiments = ref([]);
 const latency = ref(null);
+const visibleMs = ref(null);
+try { visibleMs.value = sessionStorage.getItem('qa-first-visible:' + user.id); } catch { /* 本地可选指标 */ }
+const stageNames = {
+  'model.firstToken': '模型首个输出',
+  'conversation.context.load': '加载上下文', 'conversation.query_rewrite': '问题改写',
+  'conversation.context.compact': '上下文压缩', 'intent.task': '子任务', 'intent.parse': '多意图解析',
+  'query.intent': '意图路由', 'memory.short_term.retrieve': '短期记忆', 'memory.retrieve': '长期记忆',
+  'agent.planner': '工具规划', 'agent.judge': '证据判断', 'retrieval.agentic': '智能检索',
+  'retrieval.hybrid': '混合检索', 'retrieval.search': '检索', 'retrieval.graph': '图谱检索',
+  'retrieval.cross_encoder': '重排序', 'retrieval.rrf_rank': '融合排序', 'mcp.call': 'MCP 调用',
+  'mcp.discovery': 'MCP 工具发现', embedding: '查询向量化', 'es.vector': '向量查询', 'es.keyword': '关键词查询',
+  graph_search: '图谱召回', keyword_search: '关键词召回', semantic_search: '语义召回',
+  'answer.context_build': '构建回答上下文', 'answer.generate': '生成回答', 'answer.generate_stream': '流式回答',
+};
 const seconds = (ms) => ms == null ? '—' : (ms / 1000).toFixed(2) + ' 秒';
 const percentage = (rate) => rate == null ? '—' : (rate * 100).toFixed(1) + '%';
 const selectedId = ref('');
@@ -221,30 +236,48 @@ async function loadExperiments(preferredId = selectedId.value) {
   }
 }
 
-async function selectExperiment(id) {
+const latestRequest = useLatestRequest();
+async function selectExperiment(id, silent = false) {
   if (!id) return;
+  const changed = selectedId.value !== id;
   selectedId.value = id;
-  detailLoading.value = true;
+  clearTimeout(pollTimer);
+  detailLoading.value = !silent;
+  const signal = latestRequest();
   try {
+    if (silent) {
+      if (selectedExperiment.value?.syncStatus === 'syncing') {
+        const data = await fetchJson(`/api/evaluations/experiments/${id}`, { signal });
+        if (!signal.aborted) detail.value = data;
+      } else {
+        const data = await fetchJson(`/api/evaluations/experiments/${id}/runs`, { signal });
+        if (!signal.aborted) {
+          runs.value = data;
+          detail.value = { ...detail.value, latestRun: data[0] ?? null };
+        }
+      }
+      return;
+    }
     const [detailPayload, casePayload, runPayload] = await Promise.all([
-      fetchJson(`/api/evaluations/experiments/${id}`),
-      fetchJson(`/api/evaluations/experiments/${id}/cases`),
-      fetchJson(`/api/evaluations/experiments/${id}/runs`),
+      fetchJson(`/api/evaluations/experiments/${id}`, { signal }),
+      fetchJson(`/api/evaluations/experiments/${id}/cases`, { signal }),
+      fetchJson(`/api/evaluations/experiments/${id}/runs`, { signal }),
     ]);
+    if (signal.aborted) return;
     detail.value = detailPayload;
     cases.value = Array.isArray(casePayload) ? casePayload : [];
     runs.value = Array.isArray(runPayload) ? runPayload : [];
-    casesPage.value = 1;
-    runsPage.value = 1;
-    resetPolling();
+    if (changed) casesPage.value = runsPage.value = 1;
   } catch (error) {
-    ElMessage.error(errorMessage(error, '评估实验详情加载失败'));
+    if (signal.aborted) return;
+    if (!silent) ElMessage.error(errorMessage(error, '评估实验详情加载失败'));
   } finally {
-    detailLoading.value = false;
+    if (!signal.aborted) { detailLoading.value = false; resetPolling(); }
   }
 }
 
 function clearDetail() {
+  latestRequest();
   selectedId.value = '';
   detail.value = null;
   cases.value = [];
@@ -260,7 +293,7 @@ function resetPolling() {
     pollTimer = null;
   }
   if (selectedId.value && activeJob.value) {
-    pollTimer = setInterval(() => selectExperiment(selectedId.value), 3000);
+    pollTimer = setTimeout(refreshVisible, 3000);
   }
 }
 
@@ -626,11 +659,7 @@ function errorMessage(error, fallback) {
   return error instanceof Error ? error.message : fallback;
 }
 
-async function fetchJson(url, options) {
-  const response = await fetch(url, options);
-  if (!response.ok) throw new Error((await response.text()) || '请求失败');
-  return response.json();
-}
+
 
 onMounted(() => {
   loadExperiments();
@@ -638,7 +667,14 @@ onMounted(() => {
     .then((data) => { latency.value = data; })
     .catch(() => { latency.value = null; });
 });
-onBeforeUnmount(() => pollTimer && clearInterval(pollTimer));
+function refreshVisible() {
+  if (!document.hidden && activeJob.value && !detailLoading.value) void selectExperiment(selectedId.value, true);
+}
+onMounted(() => document.addEventListener('visibilitychange', refreshVisible));
+onBeforeUnmount(() => {
+  clearTimeout(pollTimer);
+  document.removeEventListener('visibilitychange', refreshVisible);
+});
 </script>
 
 <template>
@@ -689,6 +725,18 @@ onBeforeUnmount(() => pollTimer && clearInterval(pollTimer));
           <span>总耗时 P95 {{ seconds(latency.p95Ms) }}</span>
           <span>10 秒内完成 {{ percentage(latency.within10s) }}</span>
           <small>按服务端已完成的回答统计</small>
+          <small v-if="visibleMs">本标签页最近一次首字渲染约 {{ seconds(visibleMs) }}</small>
+          <details v-if="latency.stages?.length" style="width:100%">
+            <summary style="cursor:pointer">最近一条有记录的问答 · 阶段耗时</summary>
+            <p>各阶段可能并行执行，起点为本轮问答开始时间。</p>
+            <el-table :data="latency.stages" max-height="320">
+              <el-table-column label="处理阶段" min-width="160">
+                <template #default="{ row }">{{ stageNames[row.name] || row.name }}</template>
+              </el-table-column>
+              <el-table-column prop="offsetMs" label="开始时间（ms）" />
+              <el-table-column prop="durationMs" label="耗时（ms）" />
+            </el-table>
+          </details>
         </section>
         <el-empty v-if="!selectedExperiment" :image-size="120" description="请先创建或选择一个评估实验" />
 

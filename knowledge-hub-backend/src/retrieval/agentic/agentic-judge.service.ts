@@ -57,6 +57,11 @@ export class AgenticJudgeService {
     candidates: RetrievalCandidate[];
     observations: AgenticToolObservation[];
   }): Promise<AgenticJudgeDecision> {
+    // 仅内部召回且各路全部零命中时，没有证据可交给模型判断，直接请求补检。
+    if (!args.candidates.length && args.observations.length &&
+      args.observations.every(item => item.source === 'internal' && !item.hitCount && !item.output && !item.topSnippet)) {
+      return this.ruleJudge(args);
+    }
     if (!this.canUseLlm()) return this.ruleJudge(args);
 
     try {

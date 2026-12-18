@@ -118,6 +118,7 @@ export interface AskDocumentResponse {
   /** 从收到问题到回答完成的端到端耗时。 */
   durationMs?: number;
   firstTextMs?: number;
+  stages?: import('../../observability/stage-timing').StageTiming[];
   citations: AnswerCitation[];
   confidence: AnswerConfidence;
   insufficientEvidence: boolean;

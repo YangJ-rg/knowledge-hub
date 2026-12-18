@@ -1,4 +1,6 @@
 <script setup>
+import AnswerText from '../components/AnswerText.vue';
+import { useLatestRequest, requestJson } from '../lib/requests';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useChat } from '@ai-sdk/vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -198,6 +200,7 @@ let activeTypewriterSessionId = '';
 let activeTypewriterMessageId = '';
 const typewriterContent = ref({});
 const typewriterTargets = new Map();
+const typingIds = ref(new Set());
 const TYPEWRITER_INTERVAL_MS = 18;
 let typewriterTimer = null;
 const mcpAnswerUserMessageIds = new Map();
@@ -229,6 +232,11 @@ const { messages, status, error, sendMessage, stop, clearError } = useChat({
     if (stopRequested.value) return;
   },
   onData: (part) => {
+    lastStreamActivity = Date.now();
+    if (part.type === 'data-done') {
+      stopMcpInputRecovery();
+      stopAnswerDeliveryRecovery();
+    }
     if (part.type === 'data-pending-question') {
       activePendingQuestion.value = part.data;
       if (activeAnswerUserMessageId && part.data?.messageId) {
@@ -241,7 +249,7 @@ const { messages, status, error, sendMessage, stop, clearError } = useChat({
           part.data.messageId,
         );
       }
-      scheduleMcpInputRecovery(part.data);
+
       return;
     }
     if (part.type === 'data-intent-task') {
@@ -261,6 +269,8 @@ const { messages, status, error, sendMessage, stop, clearError } = useChat({
       return;
     }
     if (part.type === 'data-mcp-call') {
+      if (part.data?.status === 'started' && activePendingQuestion.value)
+        scheduleMcpInputRecovery(activePendingQuestion.value);
       registerMcpCallEvent(part.data);
       const tool = part.data?.tool;
       if (typeof tool === 'string' && tool) {
@@ -329,16 +339,16 @@ const displayMessages = computed(() => {
     const evaluation = getMessageEvaluation(message);
     const local = feedbackState.value[message.id] ?? {};
     const fullContent = getDisplayText(message);
-    const animatedContent = isLiveSession && message.role === 'assistant'
-      ? typewriterContent.value[getTypewriterMessageKey(message)]
-      : undefined;
-    const content = animatedContent ?? fullContent;
-    const isTyping = animatedContent !== undefined && content !== fullContent;
+    const key = getTypewriterMessageKey(message);
+    const isTyping = isLiveSession && typingIds.value.has(key);
+    const content = fullContent;
     return {
       id: message.id,
       role: message.role,
       content,
       isTyping,
+      progress: isTyping ? () => typewriterContent.value[key] : undefined,
+      canReveal: isTyping && hasCompletedAnswer(message),
       hasAnswerText: Boolean(fullContent.trim()),
       code: getMessageCode(),
       multiIntent: [...(message.parts ?? [])].reverse().find(part => part?.type === 'data-done')?.data?.multiIntent ?? null,
@@ -615,12 +625,15 @@ async function dispatchQuestion(
   if (runId !== activeQuestionRunId) {
     return;
   }
+  followAnswer.value = true;
   conversation.title = question;
   const sessionId = String(conversation.id);
   messagesSessionId.value = sessionId;
   activeAnswerUserMessageId = visibleUserMessage.id;
   activeTypewriterSessionId = sessionId;
   activeTypewriterMessageId = '';
+  lastStreamActivity = Date.now();
+  firstVisibleStart = performance.now();
   scheduleAnswerDeliveryRecovery(visibleUserMessage, runId);
   await nextTick();
   scrollToBottom();
@@ -637,10 +650,10 @@ async function dispatchQuestion(
     },
   );
   if (runId === activeQuestionRunId) {
-    const recovered = await recoverMissingAssistantMessage(
-      visibleUserMessage,
-      runId,
-    );
+    const { assistantIndex } = findLocalQuestionMessages(visibleUserMessage);
+    const answer = messages.value[assistantIndex];
+    const recovered = (answer && hasCompletedAnswer(answer) && getMessageText(answer)) ||
+      await recoverMissingAssistantMessage(visibleUserMessage, runId);
     if (recovered || hasPendingMcpInputRequest(visibleUserMessage.id)) {
       stopAnswerDeliveryRecovery();
     } else {
@@ -663,23 +676,20 @@ async function recoverMissingAssistantMessage(userMessage, runId) {
   if (hasPendingMcpInputRequest(userMessage.id)) return false;
 
   try {
-    const persistedMessages = await fetchJson(
-      `/api/chat/sessions/${encodeURIComponent(sessionId)}/messages?_=${Date.now()}`,
-      { cache: 'no-store' },
-    );
+    const questionId = pendingQuestionIdsByLocalMessageId.get(userMessage.id) || userMessage.pendingQuestionId;
+    const persistedAssistant = questionId
+      ? (await fetchJson(`/api/chat/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(questionId)}`)).answer
+      : findPersistedAssistantForQuestion(await fetchJson(
+          `/api/chat/sessions/${encodeURIComponent(sessionId)}/messages?limit=30`,
+        ), userMessage);
     if (runId !== activeQuestionRunId || messagesSessionId.value !== sessionId) return false;
-
-    const persistedAssistant = findPersistedAssistantForQuestion(
-      persistedMessages,
-      userMessage,
-    );
     if (!persistedAssistant?.content) return false;
     if (persistedAssistant.content.startsWith('为继续调用 ')) return false;
 
-    // 流式协议和 UI SDK 在结束时可能各自保留一份消息快照。只替换单条助手
-    // 消息仍会让 displayMessages 读取到旧快照，因此这里以已确认的会话记录为准，
-    // 一次性同步当前会话，确保新一轮问答立即可见。
-    const recoveredMessages = persistedMessages.map(toUiMessage);
+    const { userIndex, assistantIndex } = findLocalQuestionMessages(userMessage);
+    if (userIndex < 0) return false;
+    const recoveredMessages = [...messages.value];
+    recoveredMessages.splice(userIndex + 1, assistantIndex < 0 ? 0 : 1, toUiMessage(persistedAssistant));
     messages.value = recoveredMessages;
     messagesSessionId.value = String(sessionId);
     sessionMessageCache.value = {
@@ -755,6 +765,8 @@ function hasPendingMcpInputRequest(userMessageId) {
   );
 }
 
+let lastStreamActivity = 0;
+let firstVisibleStart = null;
 function scheduleAnswerDeliveryRecovery(userMessage, runId) {
   stopAnswerDeliveryRecovery();
   let attempt = 0;
@@ -769,11 +781,15 @@ function scheduleAnswerDeliveryRecovery(userMessage, runId) {
     const localAssistant = assistantIndex >= 0
       ? messages.value[assistantIndex]
       : null;
-    if (localAssistant && getMessageText(localAssistant)) {
+    if (localAssistant && hasCompletedAnswer(localAssistant) && getMessageText(localAssistant)) {
       stopAnswerDeliveryRecovery();
       return;
     }
 
+    if (document.hidden || Date.now() - lastStreamActivity < 7000) {
+      answerDeliveryRecoveryTimer = window.setTimeout(poll, 4000);
+      return;
+    }
     const recovered = await recoverMissingAssistantMessage(
       userMessage,
       runId,
@@ -796,14 +812,14 @@ function scheduleAnswerDeliveryRecovery(userMessage, runId) {
       return;
     }
 
-    if (attempt++ < 30) {
-      answerDeliveryRecoveryTimer = window.setTimeout(poll, 1000);
+    if (attempt++ < 16) {
+      answerDeliveryRecoveryTimer = window.setTimeout(poll, Math.min(8000, 1000 * 2 ** attempt));
     } else {
       stopAnswerDeliveryRecovery();
     }
   };
 
-  answerDeliveryRecoveryTimer = window.setTimeout(poll, 1000);
+  answerDeliveryRecoveryTimer = window.setTimeout(poll, 8000);
 }
 
 function stopAnswerDeliveryRecovery() {
@@ -1033,9 +1049,31 @@ function setFeedbackState(messageId, state) {
   };
 }
 
+const followAnswer = ref(true);
+let scrollFrame;
+function revealAnswer(message) {
+  typewriterTargets.delete(message.id);
+  typingIds.value.delete(message.id);
+  typewriterContent.value[message.id] = message.content;
+  void nextTick().then(scrollToBottom);
+}
 function scrollToBottom() {
-  if (!messageList.value) return;
-  messageList.value.scrollTop = messageList.value.scrollHeight;
+  if (!messageList.value || !followAnswer.value || scrollFrame != null) return;
+  scrollFrame = requestAnimationFrame(() => {
+    scrollFrame = null;
+    const el = messageList.value;
+    if (el && followAnswer.value) el.scrollTop = el.scrollHeight;
+  });
+}
+function jumpToLatest() {
+  followAnswer.value = true;
+  scrollToBottom();
+}
+function onMessageScroll() {
+  const el = messageList.value;
+  if (!el || loadingEarlier.value) return;
+  followAnswer.value = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+  if (el.scrollTop < 32 && !followAnswer.value && hasEarlier.value) void loadEarlier();
 }
 
 function getTypewriterMessageKey(message) {
@@ -1059,7 +1097,10 @@ function runTypewriterTick() {
       nextContent[messageId] = next;
       changed = true;
     }
-    if (next === target) typewriterTargets.delete(messageId);
+    if (next === target) {
+      typewriterTargets.delete(messageId);
+      typingIds.value.delete(messageId);
+    }
   }
 
   if (changed) {
@@ -1091,18 +1132,32 @@ function syncCurrentAnswerTypewriter(messageList) {
   const assistant = messageList[assistantIndex];
   const messageId = getTypewriterMessageKey(assistant);
   const target = getDisplayText(assistant);
+  if (target && target !== typewriterTargets.get(messageId)) lastStreamActivity = Date.now();
   if (!messageId || !target) return;
+  if (firstVisibleStart !== null) {
+    const start = firstVisibleStart;
+    firstVisibleStart = null;
+    const id = activeTypewriterSessionId;
+    void nextTick().then(() => requestAnimationFrame(() => {
+      if (document.hidden || String(activeConversation.value?.id) !== id) return;
+      try {
+        sessionStorage.setItem('qa-first-visible:' + getCurrentUserContext().id, String(Math.round(performance.now() - start)));
+      } catch { /* 计时失败不影响回答 */ }
+    }));
+  }
 
   if (activeTypewriterMessageId && activeTypewriterMessageId !== messageId) {
     typewriterContent.value = transferTypewriterProgress(
       typewriterContent.value, activeTypewriterMessageId, messageId, target,
     );
     typewriterTargets.delete(activeTypewriterMessageId);
+    typingIds.value.delete(activeTypewriterMessageId);
   }
   activeTypewriterMessageId = messageId;
   // 多任务回答可能一次收到全部正文和完成事件，流结束后仍按字素展示剩余内容。
   const current = typewriterContent.value[messageId];
   if (current === target) {
+    typingIds.value.delete(messageId);
     typewriterTargets.delete(messageId);
     return;
   }
@@ -1113,6 +1168,7 @@ function syncCurrentAnswerTypewriter(messageList) {
     };
   }
 
+  typingIds.value.add(messageId);
   typewriterTargets.set(messageId, target);
   scheduleTypewriterTick();
 }
@@ -1121,6 +1177,7 @@ function stopTypewriter() {
   if (typewriterTimer) window.clearTimeout(typewriterTimer);
   typewriterTimer = null;
   typewriterTargets.clear();
+  typingIds.value.clear();
 }
 
 // 预览只用于展示，不参与持久化补偿、取消或完成状态判断。
@@ -1203,9 +1260,14 @@ function scheduleMcpInputRecovery(pendingQuestion) {
       stopMcpInputRecovery();
       return;
     }
+    if (document.hidden || Date.now() - lastStreamActivity < 4000) {
+      mcpInputRecoveryTimer = window.setTimeout(poll, 4000);
+      return;
+    }
     const requests = await fetchJson(
       `/api/chat/mcp-input-requests?sessionId=${encodeURIComponent(sessionId)}`,
     ).catch(() => []);
+    if (runId !== activeQuestionRunId || !isAnswering.value) return;
     const currentRequests = requests.filter(
       (request) =>
         request.sourceMessageId === sourceMessageId &&
@@ -1220,16 +1282,15 @@ function scheduleMcpInputRecovery(pendingQuestion) {
       return;
     }
     if (attempt++ < 32) {
-      // 前几次尽快覆盖工具规划完成后的写库延迟；随后降低频率，支持较慢的
-      // 检索/规划路径，同时不让普通问答产生高频后台请求。
-      const delay = attempt <= 4 ? 300 : 1000;
+      // SSE 长时间无活动后再检查补参，并逐步降低频率。
+      const delay = Math.min(8000, 2000 * 2 ** attempt);
       mcpInputRecoveryTimer = window.setTimeout(poll, delay);
     } else {
       stopMcpInputRecovery();
     }
   };
 
-  mcpInputRecoveryTimer = window.setTimeout(poll, 300);
+  mcpInputRecoveryTimer = window.setTimeout(poll, 4000);
 }
 
 function stopMcpInputRecovery() {
@@ -1684,8 +1745,42 @@ async function createChatSession(title) {
   });
 }
 
+const historyRequest = useLatestRequest();
+const cursors = ref({});
+const loadingEarlier = ref(false);
+const hasEarlier = computed(() => Boolean(cursors.value[activeConversation.value?.id]));
+function setCursor(id, rows) {
+  cursors.value[id] = rows.length === 30 && rows[0]?.sequenceNo > 1 ? rows[0].sequenceNo : null;
+}
+async function loadEarlier() {
+  const id = String(activeConversation.value?.id);
+  if (loadingEarlier.value || !hasEarlier.value || isConversationHistoryLoading.value) return;
+  const signal = historyRequest();
+  loadingEarlier.value = true;
+  try {
+    const rows = await requestJson(`/api/chat/sessions/${id}/messages?limit=30&beforeSequence=${cursors.value[id]}`, { signal });
+    if (signal.aborted || String(activeConversation.value?.id) !== id) return;
+    const el = messageList.value;
+    const height = el.scrollHeight;
+    followAnswer.value = false;
+    const combined = [...rows.map(toUiMessage), ...visibleMessages.value];
+    if (messagesSessionId.value === id) messages.value = combined;
+    else sessionMessageCache.value[id] = combined;
+    setCursor(id, rows);
+    await nextTick();
+    if (!signal.aborted) el.scrollTop += el.scrollHeight - height;
+  } catch (err) {
+    if (!signal.aborted) ElMessage.error(err.message);
+  } finally {
+    if (!signal.aborted) loadingEarlier.value = false;
+  }
+}
+
 async function openConversation(conversation, { resumeOnLoad = false } = {}) {
   const revision = ++conversationOpenRevision;
+  const signal = historyRequest();
+  loadingEarlier.value = false;
+  followAnswer.value = true;
   isConversationHistoryLoading.value = true;
   clearContextCompressionStatus();
   const existing = conversations.value.find(
@@ -1712,12 +1807,13 @@ async function openConversation(conversation, { resumeOnLoad = false } = {}) {
 
   let loadedMessages = [];
   try {
-    const persistedMessages = await fetchJson(
-      `/api/chat/sessions/${conversation.id}/messages`,
+    const persistedMessages = await requestJson(
+      `/api/chat/sessions/${conversation.id}/messages?limit=30`, { signal },
     );
     if (revision !== conversationOpenRevision) return;
+    setCursor(sessionId, persistedMessages);
     loadedMessages = persistedMessages.map(toUiMessage);
-    await restoreMcpInputRequests(conversation.id, loadedMessages);
+    await restoreMcpInputRequests(conversation.id, signal);
     if (revision !== conversationOpenRevision) return;
 
     if (isAnswering.value) {
@@ -1742,6 +1838,7 @@ async function openConversation(conversation, { resumeOnLoad = false } = {}) {
     await nextTick();
     scrollToBottom();
   } catch (err) {
+    if (signal.aborted) return;
     if (revision === conversationOpenRevision && isMissingChatSessionError(err)) {
       conversations.value = conversations.value.filter(
         (item) => item.id !== String(conversation.id),
@@ -1773,10 +1870,11 @@ async function openConversation(conversation, { resumeOnLoad = false } = {}) {
   }
 }
 
-async function restoreMcpInputRequests(sessionId) {
+async function restoreMcpInputRequests(sessionId, signal) {
   const requests = await fetchJson(
-    `/api/chat/mcp-input-requests?sessionId=${encodeURIComponent(sessionId)}`,
+    `/api/chat/mcp-input-requests?sessionId=${encodeURIComponent(sessionId)}`, { signal },
   ).catch(() => []);
+  if (signal?.aborted) return;
   for (const request of requests) {
     registerMcpInputRequest(request);
     if (request.sourceMessageId) {
@@ -1822,9 +1920,10 @@ async function resumePendingQuestion(pendingQuestion, sessionId) {
     // 持久化消息，确保页面不会停留在只有用户问题的旧快照上。
     try {
       const latestMessages = await fetchJson(
-        `/api/chat/sessions/${sessionId}/messages`,
+        `/api/chat/sessions/${sessionId}/messages?limit=30`,
       );
       if (messagesSessionId.value === sessionId && runId === activeQuestionRunId) {
+        setCursor(sessionId, latestMessages);
         messages.value = latestMessages.map(toUiMessage);
         await nextTick();
         scrollToBottom();
@@ -2100,6 +2199,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  if (scrollFrame != null) cancelAnimationFrame(scrollFrame);
   stopTypewriter();
   stopMcpInputRecovery();
   stopAnswerDeliveryRecovery();
@@ -2238,7 +2338,10 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div ref="messageList" class="messages">
+        <div ref="messageList" class="messages" @scroll.passive="onMessageScroll">
+          <button v-if="hasEarlier" class="chat-jump" :disabled="loadingEarlier" @click="loadEarlier">
+            {{ loadingEarlier ? '加载中…' : '加载更早的消息' }}
+          </button>
           <section
             v-if="!isConversationHistoryLoading && !displayMessages.length"
             class="chat-welcome"
@@ -2269,14 +2372,10 @@ onBeforeUnmount(() => {
             <div class="message-stack">
               <div class="bubble" :class="{ 'is-typing': message.isTyping }">
                 <template v-if="message.content || !message.mcpInputRequests.length">
-                  <p
-                    v-for="(line, lineIndex) in (
-                      message.content || (message.isLiveAnswer && !message.hasAnswerText ? waitingAnswerMessage : '')
-                    ).split('\n')"
-                    :key="`${index}-${lineIndex}`"
-                  >
-                    {{ line || '\u00A0' }}
-                  </p>
+                  <AnswerText
+                    :text="message.content || (message.isLiveAnswer && !message.hasAnswerText ? waitingAnswerMessage : '')"
+                    :progress="message.progress"
+                  />
                 </template>
 
                 <McpInputRequestCard
@@ -2327,6 +2426,7 @@ onBeforeUnmount(() => {
                   </details>
                 </section>
               </div>
+              <button v-if="message.canReveal" class="chat-jump" @click="revealAnswer(message)">立即展示全文</button>
               <IntentTaskDetails v-if="message.role === 'assistant'" :summary="message.multiIntent" :events="message.intentEvents" />
               <div v-if="message.mcpCalls.length" class="mcp-call-list">
                 <McpCallDetails
@@ -2482,6 +2582,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="composer-region">
+          <button v-if="!followAnswer" class="chat-jump jump-latest" @click="jumpToLatest">↓ 回到最新消息</button>
           <el-alert
             v-if="errorMessage"
             class="stream-error"
@@ -2801,6 +2902,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.messages { overflow-anchor: none; }
+.composer-region { position: relative; }
+.chat-jump { display: block; margin: 8px auto; border-radius: 18px; border: 1px solid var(--el-border-color); padding: 6px 14px; color: var(--el-color-primary); background: white; cursor: pointer; }
+.jump-latest { position: absolute; z-index: 3; bottom: 100%; left: 50%; transform: translateX(-50%); box-shadow: 0 3px 12px #1e3a5f14; }
 .model-config-entry { margin: 12px 16px 16px; padding: 12px 14px; border: 1px solid rgba(148,163,184,.22); border-radius: 12px; background: rgba(255,255,255,.06); color: #d8e5f6; display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; text-align: left; cursor: pointer; }
 .model-config-entry:hover { background: rgba(59,130,246,.18); }
 .model-config-entry small { grid-column: 2; color: #91a4bf; font-size: 11px; }

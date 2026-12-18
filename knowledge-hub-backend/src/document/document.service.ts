@@ -249,9 +249,24 @@ export class DocumentService {
       ]),
     );
 
+    const builds = new Map<string, Record<string, string>>();
+    if (items.length) {
+      const rows = await this.em.query(
+        `SELECT DISTINCT ON (document_id, target) document_id, target, status
+         FROM kh_document_build_status WHERE document_id = ANY($1::varchar[]) AND action = 'index'
+         ORDER BY document_id, target, created_at DESC`,
+        [items.map(item => String(item.id))],
+      );
+      for (const row of rows) {
+        const states = builds.get(row.document_id) ?? {};
+        states[row.target] = row.status;
+        builds.set(row.document_id, states);
+      }
+    }
     return {
       items: items.map((item) => ({
         ...item,
+        latestBuild: builds.get(String(item.id)),
         uploaderName:
           uploaderNameMap.get(String(item.createBy ?? '')) ??
           uploaderNameMap.get(String(item.authorId ?? '')) ??

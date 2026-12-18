@@ -251,7 +251,13 @@ function resetAgentAuditFilters() {
   void loadAgentAuditLogs();
 }
 
+const linkedService = ref('');
+function showLinkedApps(id) {
+  switchSection('published-mcp');
+  linkedService.value = id;
+}
 function switchSection(key) {
+  linkedService.value = '';
   activeTab.value = key;
   const target = systemSections.find((item) => item.key === key)?.path;
   if (target && window.location.hash !== `#${target}`) window.location.hash = target;
@@ -730,11 +736,11 @@ function clearPermissions() {
               </template>
 
               <template v-else-if="activeTab === 'mcp'">
-                <McpConfigurationPanel />
+                <McpConfigurationPanel @view-apps="showLinkedApps" />
               </template>
 
               <template v-else-if="activeTab === 'published-mcp'">
-                <PublishedMcpAppPanel />
+                <PublishedMcpAppPanel :linked-service="linkedService" />
               </template>
 
               <template v-else-if="activeTab === 'skills'">

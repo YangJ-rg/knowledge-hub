@@ -1,3 +1,4 @@
+import { measureStage } from '../../observability/stage-timing';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
@@ -73,7 +74,7 @@ export class AgenticRetrievalService {
       options.toolScope === 'internal'
         ? []
         : this.mcpAgent
-          ? await this.mcpAgent.listAvailableTools(options.user, query)
+          ? await measureStage('mcp.discovery', () => this.mcpAgent!.listAvailableTools(options.user, query))
           : (options.mcpTools ?? []);
     // Skill 只会进一步收缩已有的服务级工具许可，绝不扩大调用面。
     const availableMcpTools = options.mcpToolBindings
@@ -89,6 +90,9 @@ export class AgenticRetrievalService {
     for (let round = 1; round <= this.maxRounds; round++) {
       options.abortSignal?.throwIfAborted();
       const mcpTools = availableMcpTools;
+      if (options.budget && options.budget.toolCalls >= Math.min(
+        options.budget.maxToolCalls, this.security?.limits.maxToolCalls ?? 6,
+      )) break;
       // 仅预热内部查询向量，不提前执行检索或外部工具。
       if (
         round === 1 && process.env.QA_PREFETCH_EMBEDDING === 'true' &&
@@ -98,12 +102,12 @@ export class AgenticRetrievalService {
       ) {
         void this.executor.warmEmbedding(query).catch(() => undefined);
       }
-      const plan = await this.planner.plan({
+      const plan = await measureStage('agent.planner', () => this.planner.plan({
         query,
         user: options.user,
         previousObservations: observations,
         mcpTools,
-      });
+      }));
       const roundObservations: AgenticToolObservation[] = [];
       const maxToolCalls = this.security?.limits.maxToolCalls ?? 6;
       const remainingBudget = Math.max(0, maxToolCalls - toolCallCount);
@@ -197,11 +201,11 @@ export class AgenticRetrievalService {
           };
           emit('started', { arguments: step.arguments ?? {} });
           try {
-            const result = await this.executor.execute(step, round, {
+            const result = await measureStage(mcpTool ? 'mcp.call' : step.tool, () => this.executor.execute(step, round, {
               ...options,
               originalQuery: query,
               mcpTools,
-            });
+            }));
             emit(result.observation.error ? 'failed' : 'completed', {
               arguments: result.observation.arguments ?? step.arguments ?? {},
               output: result.observation.output ?? null,
@@ -258,12 +262,12 @@ export class AgenticRetrievalService {
         bm25,
         graph,
       ]);
-      const decision = await this.judge.judge({
+      const decision = await measureStage('agent.judge', () => this.judge.judge({
         query,
         topK: options.topK,
         candidates,
         observations,
-      });
+      }));
 
       rounds.push({
         round,

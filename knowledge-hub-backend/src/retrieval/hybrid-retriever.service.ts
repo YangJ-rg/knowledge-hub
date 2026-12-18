@@ -1,3 +1,4 @@
+import { measureStage } from '../observability/stage-timing';
 import { createHash } from 'node:crypto';
 import { retrievalPhrases } from './utils/retrieval-phrases';
 import { Injectable, Logger } from '@nestjs/common';
@@ -112,7 +113,7 @@ export class HybridRetrieverService {
     },
   ) {
     // 向量召回需要先把用户问题转换成 embedding，再走 ES dense_vector kNN。
-    const vector = await this.embeddingService.embed(query);
+    const vector = await measureStage('embedding', () => this.embeddingService.embed(query));
     const topK = options.vectorTopK ?? options.topK;
     const filters = {
       k: topK,
@@ -130,7 +131,7 @@ export class HybridRetrieverService {
     };
     const hits = await this.searchOnce(
       ['Vector', vector, filters], options.user,
-      () => this.vectorIndexService.searchChunksByVector(vector, filters),
+      () => measureStage('es.vector', () => this.vectorIndexService.searchChunksByVector(vector, filters)),
     );
 
     return this.toCandidates(hits, 'vector');
@@ -158,7 +159,7 @@ export class HybridRetrieverService {
     };
     const hits = await this.searchOnce(
       ['Keyword', query, filters], options.user,
-      () => this.vectorIndexService.searchChunksByKeyword(query, filters),
+      () => measureStage('es.keyword', () => this.vectorIndexService.searchChunksByKeyword(query, filters)),
     );
 
     return this.toCandidates(hits, 'bm25');

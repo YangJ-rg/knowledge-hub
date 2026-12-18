@@ -181,16 +181,22 @@ export class DocumentController {
     RBAC_PERMISSIONS.DOCUMENT_SEARCH,
     RBAC_PERMISSIONS.DOCUMENT_READ_ALL,
   )
-  search(
+  async search(
     @Body() dto: SearchDocumentDto,
     @CurrentUser() user?: AuthenticatedUser,
+    @Query('metadata') metadata?: string,
   ) {
-    return this.retrievalService.search({
+    const result = await this.retrievalService.search({
       ...dto,
       userId: resolveRequestUserId(user, dto.userId),
       teamIds: resolveRequestTeams(user),
       role: undefined,
     });
+    if (metadata !== 'true') return result;
+    const ids = [...new Set(result.results.map(row => row.documentId))];
+    const data = await this.documentService.findManyByIds(ids, resolveRequestUserId(user, dto.userId))
+      .catch(() => ({ items: [] }));
+    return { ...result, documents: data.items };
   }
 
   /** 审核工作台：查询文档审核队列。 */

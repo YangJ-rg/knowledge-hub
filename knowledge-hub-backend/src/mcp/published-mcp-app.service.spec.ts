@@ -49,3 +49,38 @@ describe('Published MCP app deletion', () => {
     await expect(remove()).rejects.toMatchObject({ status: 404 });
   });
 });
+
+it('loads two apps with four queries and groups resources by app', async () => {
+  const repo = (values: object[]) => ({
+    find: jest.fn().mockResolvedValue(values),
+  });
+  const apps = repo([{ id: 'a' }, { id: 'b' }]);
+  const docs = repo([{ appId: 'a', resourceId: 'd' }]);
+  const keys = repo([{ appId: 'b' }, { appId: 'b' }]);
+  const tools = repo([{ appId: 'b', sourceServiceId: 'svc' }]);
+  const u = {} as never;
+  const service = new PublishedMcpAppService(
+    apps as never,
+    docs as never,
+    keys as never,
+    u,
+    tools as never,
+    u,
+    u,
+    u,
+    { get: jest.fn() } as never,
+  );
+  expect(await service.list('owner')).toMatchObject([
+    { documentIds: ['d'], credentialCount: 0, tools: [] },
+    {
+      documentIds: [],
+      credentialCount: 2,
+      tools: [{ sourceServiceId: 'svc' }],
+    },
+  ]);
+  for (const source of [apps, docs, keys, tools])
+    expect(source.find).toHaveBeenCalledTimes(1);
+  expect(apps.find).toHaveBeenCalledWith(
+    expect.objectContaining({ where: { ownerUserId: 'owner' } }),
+  );
+});

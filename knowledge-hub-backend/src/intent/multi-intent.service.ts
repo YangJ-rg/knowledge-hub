@@ -1,3 +1,4 @@
+import { measureStage } from '../observability/stage-timing';
 import { PromptBudgetExceededError } from '../prompts/token-budget';
 import { InjectEntityManager } from '@nestjs/typeorm';
 import { EntityManager } from 'typeorm';
@@ -388,11 +389,11 @@ export class MultiIntentService {
       const onPreview = options.onPreview && task.type === 'knowledge_query'
         ? (text: string) => options.onPreview?.(task.id, text, false)
         : undefined;
-      const generated = await this.generation.generateDetailed(
+      const generated = await measureStage('answer.generate', () => this.generation.generateDetailed(
         `${task.instruction}\n仅回答当前子任务，不重复回答上下文中的其他问题。严格区分文档中的既有事实与计划、目标、申请或拟晋升信息；不得将目标职级当作当前职级，任职信息须以文档记载为准。${brief}\n输出要求：${outputRules}`,
         context,
         { ...generationOptions, onPreview },
-      );
+      ));
       if (generated.telemetry.fallbackReason === 'context_budget_exceeded')
         throw new PromptBudgetExceededError();
       if (generated.telemetry.fallback)

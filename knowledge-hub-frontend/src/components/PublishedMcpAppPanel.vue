@@ -3,13 +3,15 @@ import { computed, onMounted, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { CirclePlus, Search } from '@element-plus/icons-vue';
 
+const props = defineProps({ linkedService: { type: String, default: '' } });
+const serviceFilter = ref(props.linkedService);
 const apps = ref([]); const documents = ref([]); const services = ref([]); const serviceTools = ref({}); const loading = ref(false); const dialog = ref(false); const audit = ref([]); const auditDialog = ref(false); const keyDialog = ref(false); const apiKey = ref('');
 const searchInput = ref(''); const statusInput = ref('all'); const search = ref(''); const statusFilter = ref('all'); const currentPage = ref(1); const pageSize = ref(10);
 const deletingId = ref('');
 const editingAppId = ref('');
 const form = ref({ name: '', slug: '', description: '', documentIds: [], tools: [], rateLimitPerMinute: 30, maxResultChars: 12000 });
 const dialogTitle = computed(() => editingAppId.value ? '编辑 MCP 应用' : '创建 MCP 应用');
-const filteredApps = computed(() => { const keyword = search.value.trim().toLowerCase(); return apps.value.filter((app) => (statusFilter.value === 'all' || app.status === statusFilter.value) && (!keyword || `${app.name || ''} ${app.slug || ''} ${app.description || ''}`.toLowerCase().includes(keyword))); });
+const filteredApps = computed(() => { const keyword = search.value.trim().toLowerCase(); return apps.value.filter((app) => (!serviceFilter.value || app.tools?.some(tool => tool.sourceServiceId === serviceFilter.value)) && (statusFilter.value === 'all' || app.status === statusFilter.value) && (!keyword || `${app.name || ''} ${app.slug || ''} ${app.description || ''}`.toLowerCase().includes(keyword))); });
 const pagedApps = computed(() => filteredApps.value.slice((currentPage.value - 1) * pageSize.value, currentPage.value * pageSize.value));
 function request(url, options = {}) { return fetch(url, options).then(async (response) => { const body = await response.json().catch(() => ({})); if (!response.ok) throw new Error(Array.isArray(body.message) ? body.message[0] : body.message || '请求失败'); return body; }); }
 async function load() { loading.value = true; try { [apps.value, documents.value, services.value] = await Promise.all([request('/api/mcp/apps'), request('/api/documents?page=1&pageSize=100'), request('/api/mcp/services')]); documents.value = documents.value.items || []; if (currentPage.value > Math.max(1, Math.ceil(filteredApps.value.length / pageSize.value))) currentPage.value = 1; } catch (e) { ElMessage.error(e.message); } finally { loading.value = false; } }
@@ -18,7 +20,7 @@ function openCreate() { editingAppId.value = ''; form.value = { name: '', slug: 
 async function openEdit(app) { editingAppId.value = app.id; form.value = { name: app.name || '', slug: app.slug || '', description: app.description || '', documentIds: [...(app.documentIds || [])].map(String), tools: (app.tools || []).map((tool) => ({ serviceId: tool.sourceServiceId, toolName: tool.sourceToolName, publicToolName: tool.publicToolName })), rateLimitPerMinute: Number(app.rateLimitPerMinute || 30), maxResultChars: Number(app.maxResultChars || 12000) }; dialog.value = true; await Promise.all(form.value.tools.map((tool) => loadTools(tool.serviceId))); }
 function addTool() { form.value.tools.push({ serviceId: '', toolName: '', publicToolName: '' }); }
 function queryApps() { search.value = searchInput.value; statusFilter.value = statusInput.value; currentPage.value = 1; }
-function resetFilters() { searchInput.value = ''; statusInput.value = 'all'; queryApps(); }
+function resetFilters() { serviceFilter.value = ''; searchInput.value = ''; statusInput.value = 'all'; queryApps(); }
 function statusLabel(status) { return { draft: '草稿', published: '已发布', paused: '已暂停', revoked: '已撤销' }[status] || status; }
 function statusType(status) { return status === 'published' ? 'success' : status === 'draft' ? 'info' : status === 'paused' ? 'warning' : 'danger'; }
 async function save() { try { const editing = Boolean(editingAppId.value); const { slug, ...editableFields } = form.value; const payload = { ...(editing ? editableFields : { ...editableFields, slug }), tools: form.value.tools.map(({ publicToolName, ...tool }) => publicToolName?.trim() ? { ...tool, publicToolName: publicToolName.trim() } : tool) }; const row = await request(editing ? `/api/mcp/apps/${editingAppId.value}` : '/api/mcp/apps', { method: editing ? 'PATCH' : 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) }); dialog.value = false; await load(); ElMessage.success(editing ? `MCP 应用已更新：${row.name}` : `已创建 MCP 应用：${row.name}`); } catch (e) { ElMessage.error(e.message); } }
@@ -63,6 +65,7 @@ onMounted(load);
         <el-button class="system-create-role-button" type="primary" size="small" @click="openCreate"><el-icon><CirclePlus /></el-icon><span>创建应用</span></el-button>
       </div>
     </div>
+    <el-alert v-if="serviceFilter" type="info" title="仅显示关联应用。编辑应用，在外部 MCP 工具中移除对应服务的工具并保存即可解绑。" @close="resetFilters" />
     <div v-loading="loading" class="mcp-table-wrapper">
       <el-table :data="pagedApps" class="system-data-table mcp-data-table" empty-text="暂无匹配的 MCP 应用">
         <el-table-column prop="name" label="应用" min-width="160" />

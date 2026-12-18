@@ -1,3 +1,4 @@
+import { timedTurn, type StageTiming } from '../observability/stage-timing';
 import { orderedIntentPreview } from '../intent/intent-preview';
 import { isStandaloneLookup } from './utils/named-entity-lookup';
 import { MultiIntentService } from '../intent/multi-intent.service';
@@ -283,6 +284,7 @@ export class DocumentAskService {
     };
     dto.query = inspection.normalized;
     const streamStartedAt = Date.now();
+    const timings: StageTiming[] = [];
     const stages: Record<string, number> = {};
     const mark = (stage: string) => {
       stages[stage] ??= Date.now() - streamStartedAt;
@@ -306,6 +308,8 @@ export class DocumentAskService {
       abortSignal: managedAbort?.signal ?? options.abortSignal,
       onFinish: async (response, lifecycle) => {
         if (stages.firstText != null) response.firstTextMs = stages.firstText;
+        response.stages = timings.slice();
+        this.langfuse.update({ metadata: { stages: response.stages } });
         response.durationMs = Math.max(0, Date.now() - streamStartedAt);
         this.logger.log(
           `问答耗时(ms) ${JSON.stringify({ ...stages, total: response.durationMs, over10s: response.durationMs > 10000 })}`,
@@ -339,7 +343,7 @@ export class DocumentAskService {
     const textId = `answer-${Date.now()}`;
     const stream = createUIMessageStream<KnowledgeAskUiMessage>({
       execute: async ({ writer }) =>
-        this.langfuse.trace(
+        timedTurn(streamStartedAt, timings, () => this.langfuse.trace(
           'document.ask.stream',
           {
             input: this.traceInput(dto, String(dto.query ?? '').trim()),
@@ -447,7 +451,11 @@ export class DocumentAskService {
             this.throwIfAborted(options.abortSignal);
             mark('planReady');
             if (this.multiIntent && plan) {
-              const onPreview = directPlan && this.security
+              const independentDocuments = !dto.skillId && dto.knowledgeScope !== 'code' && !dto.codeRepositoryId &&
+                !plan.clarification && plan.tasks.length > 1 &&
+                plan.tasks.every(task => task.type === 'knowledge_query' && task.parameters.scope === 'document' &&
+                  task.includeInFinal && !task.dependsOn.length && !task.input.fromTaskIds?.length);
+              const onPreview = independentDocuments && this.security
                 ? orderedIntentPreview(plan, this.security, (preview) => {
                     if (options.abortSignal?.aborted) return;
                     mark('firstText');
@@ -1190,7 +1198,7 @@ export class DocumentAskService {
             });
           },
           this.traceContext(dto, options.sessionId),
-        ),
+        )),
       onError: (error) => {
         managedAbort?.dispose();
         if (auditId) {

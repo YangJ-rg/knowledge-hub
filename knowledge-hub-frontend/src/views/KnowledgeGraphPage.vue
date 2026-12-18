@@ -1,4 +1,5 @@
 <script setup>
+import { useLatestRequest, requestJson as fetchJson } from '../lib/requests';
 import { GraphChart } from 'echarts/charts';
 import { LegendComponent, TooltipComponent } from 'echarts/components';
 import { init, use } from 'echarts/core';
@@ -229,8 +230,10 @@ async function loadGraph() {
   }
 }
 
+const latestRequest = useLatestRequest();
 async function loadNodes() {
   nodeLoading.value = true;
+  const signal = latestRequest();
   try {
     const params = new URLSearchParams({
       page: String(nodePage.value),
@@ -242,13 +245,15 @@ async function loadNodes() {
     if (filters.value.nodeType) params.set('nodeType', filters.value.nodeType);
     if (filters.value.source !== 'all') params.set('source', filters.value.source);
 
-    const payload = await fetchJson(`/api/graph/nodes?${params.toString()}`);
+    const payload = await fetchJson(`/api/graph/nodes?${params.toString()}`, { signal });
+    if (signal.aborted) return;
     nodeRows.value = Array.isArray(payload.items) ? payload.items : [];
     nodeTotal.value = Number(payload.total ?? 0);
   } catch (err) {
+    if (signal.aborted) return;
     ElMessage.error(err instanceof Error ? err.message : '节点列表加载失败');
   } finally {
-    nodeLoading.value = false;
+    if (!signal.aborted) nodeLoading.value = false;
   }
 }
 
@@ -662,14 +667,7 @@ function formatDate(value) {
   });
 }
 
-async function fetchJson(url, options) {
-  const response = await fetch(url, options);
-  if (!response.ok) {
-    const text = await response.text();
-    throw new Error(text || `请求失败：${response.status}`);
-  }
-  return response.json();
-}
+
 
 function resizeGraph() {
   graphChart?.resize();
