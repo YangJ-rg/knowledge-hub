@@ -104,7 +104,7 @@ export class DocumentAskService {
                 dto.codeRepositoryId,
                 dto.userId,
               )
-            : await this.askInternal(dto, originalQuery));
+            : await this.askInternal(dto, originalQuery, execution.readOnly));
         this.attachActiveTrace(response);
         this.recordAskScores(response, startedAt);
         this.security?.secureResponse(response);
@@ -145,6 +145,7 @@ export class DocumentAskService {
   private async askInternal(
     dto: AskDocumentDto,
     originalQuery: string,
+    readOnly = false,
   ): Promise<AskDocumentResponse> {
     const memoryContext = await this.langfuse.span(
       'memory.retrieve',
@@ -202,6 +203,7 @@ export class DocumentAskService {
       () =>
         this.retrievalService.search(
           this.withRetrievalQuery(dto, intent.rewrittenQuery),
+          ...(readOnly ? [{ toolScope: 'internal' as const }] : []),
         ),
       'retriever',
     );
@@ -950,6 +952,7 @@ export class DocumentAskService {
                     intent.rewrittenQuery || routingQuery,
                   ),
                   {
+                    documentIntent: documentLookup && !dto.skillId,
                     onApp,
                     onMcpToolCall: (event) => {
                       writer.write({

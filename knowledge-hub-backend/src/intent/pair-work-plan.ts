@@ -7,7 +7,7 @@ export function pairWorkPlan(original: string): IntentPlan | null {
   const match = original
     .trim()
     .match(
-      /^(?:请问|我想知道|帮我查一下|查一下)?\s*([\p{Script=Han}]{2,4}?)\s*[和与跟、]\s*([\p{Script=Han}]{2,4}?)\s*(?:分别|各自)?(?:的?(?:工作内容|工作职责|岗位职责)(?:分别|各自)?(?:是啥|是什么|有哪些|有什么)|是(?:干啥|干什么|做啥|做什么)的|做什么工作|负责什么)[？?。！!\s]*$/u,
+      /^(?:请问|我想知道|帮我查一下|查一下)?\s*([\p{Script=Han}]{2,4}?)\s*[和与跟、]\s*([\p{Script=Han}]{2,4}?)\s*(?:分别|各自)?(?:的?(?:工作内容|工作职责|岗位职责)(?:分别|各自)?(?:是啥|是什么|有哪些|有什么)|是(?:干啥|干什么|做啥|做什么)的|做什么工作|负责哪些工作|负责什么)[？?。！!\s]*$/u,
     );
   if (!match) return null;
   const names = match.slice(1);

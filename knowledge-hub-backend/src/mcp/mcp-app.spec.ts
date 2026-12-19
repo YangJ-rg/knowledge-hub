@@ -85,6 +85,8 @@ it('reads only the declared UI and rechecks revocation on replay without executi
   await expect(client.readApp(card, 'a', false)).resolves.toMatchObject({
     html: '<p>demo</p>',
   });
+  await client.readApp(card, 'a', false);
+  expect(readResource).toHaveBeenCalledTimes(1);
   row.trusted = false;
   await expect(client.readApp(card, 'a', false)).rejects.toMatchObject({
     status: 403,

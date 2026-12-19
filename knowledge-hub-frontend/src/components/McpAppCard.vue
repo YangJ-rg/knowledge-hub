@@ -2,9 +2,11 @@
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { requestJson } from '../lib/requests';
 
-const props = defineProps({ card: { type: Object, required: true } });
+const props = defineProps({ card: { type: Object, required: true }, lazy: Boolean });
 const emit = defineEmits(['compose']);
 const frame = ref(null);
+const host = ref(null);
+const active = ref(false);
 const height = ref(180);
 const error = ref('');
 const ready = ref(false);
@@ -97,13 +99,33 @@ async function load() {
     fail(err.message);
   }
 }
-watch(() => props.card.ticket, load, { immediate: true });
+watch([host, () => props.card.ticket], ([element], _, cleanup) => {
+  if (!element) return;
+  let observer;
+  function activate() {
+    observer?.disconnect();
+    active.value = true;
+    void load();
+  }
+  if (props.lazy && typeof IntersectionObserver !== 'undefined') {
+    observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) activate();
+    }, { rootMargin: '320px' });
+    observer.observe(element);
+  } else activate();
+  cleanup(() => {
+    observer?.disconnect();
+    active.value = false;
+    dispose();
+  });
+}, { flush: 'post' });
 onBeforeUnmount(dispose);
 </script>
 
 <template>
-  <section class="app-card" :aria-label="card.toolName">
-    <div v-if="error" role="alert">
+  <section ref="host" class="app-card" :aria-label="card.toolName">
+    <div v-if="!active" :style="{minHeight: height + 'px'}"></div>
+    <div v-else-if="error" role="alert">
       {{ error }} <button type="button" @click="load">重试加载</button>
     </div>
     <template v-else>

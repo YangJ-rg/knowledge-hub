@@ -1,4 +1,5 @@
 <script setup>
+import AgentOutput from './AgentOutput.vue';
 import { outputMetrics, findTurn, timingSummary, latencyClass } from '../lib/logReport';
 import { ref, computed, onMounted, watch } from 'vue';
 import { Refresh, Search, CopyDocument } from '@element-plus/icons-vue';
@@ -113,8 +114,10 @@ const timing = computed(() =>
   timingSummary(calls.value, meta.value, selected.value?.latencyMs, selected.value?.toolCallCount),
 );
 const toolStages = new Set(['keyword_search', 'semantic_search', 'graph_search', 'mcp.call']);
+const onlyErrors = ref(false);
 const visibleSteps = computed(() =>
-  timing.value.steps.filter(step => {
+  timing.value.steps.filter((step) => {
+    if (onlyErrors.value) return ['blocked', 'aborted', 'failed'].includes(step.call?.status ?? step.status);
     if (!Number.isFinite(step.ms) || step.ms <= 0) return false;
     if (step.gap && step.label === '未记录区间') return false;
     return Boolean(step.call) || toolStages.has(step.name) || step.ms > 2000;
@@ -122,61 +125,106 @@ const visibleSteps = computed(() =>
 );
 const textTime = computed(() => timing.value.text);
 const outputStats = computed(() => outputMetrics(meta.value, textTime.value));
-async function view(row) {
-  const signal = detailRequest();
-  selected.value = row;
-  raw.value = JSON.stringify(
-    row,
-    (key, value) =>
-      /^(ticket|authorization|cookie|password|apiKey|token|secret)$/i.test(key) ? '[REDACTED]' : value,
-    2,
-  );
-  history.value = [];
-  historyError.value = '';
-  historyOpen.value = false;
-  traceUrl.value = '';
-  open.value = true;
-  if (row.sessionId) {
-    try {
-      const messages = await requestJson(
-        '/api/chat/sessions/' + encodeURIComponent(row.sessionId) + '/messages',
-        { signal },
-      );
-      if (signal.aborted) return;
-      history.value = Array.isArray(messages) ? messages : [];
-      const { answer, question } = findTurn(row, history.value);
-      if (answer) {
-        const m = answer.metadata ?? {};
-        selected.value = {
-          ...row,
-          queryPreview: question?.content ?? row.queryPreview,
-          metadata: {
-            stages: m.stages,
-            firstTextMs: m.firstTextMs,
-            traceId: m.langfuseTraceId,
-            finalOutput: answer.content,
-            outputChars: typeof answer.content === 'string' ? Array.from(answer.content).length : undefined,
-            usage: m.llm?.usage,
-            multiIntent: Boolean(m.multiIntent),
-            ...row.metadata,
-            calls: row.metadata?.calls?.length
-              ? row.metadata.calls
-              : answer.retrieval?.agent?.rounds?.flatMap((r) =>
-                  r.steps.map((step) => ({
-                    tool: step.tool,
-                    input: JSON.stringify(step.arguments ?? step.query, null, 2),
-                    output: step.error ?? step.output ?? step.topSnippet ?? JSON.stringify(step.topDocuments),
-                    status: step.error ? 'failed' : step.inputRequestId ? 'pending' : 'completed',
-                  })),
-                ),
-          },
-        };
-      }
-    } catch (e) {
-      if (signal.aborted) return;
-      historyError.value = e.message;
-    }
+const historyRequest = useLatestRequest();
+const historyBusy = ref(false);
+const moreHistory = ref(true);
+const detailBusy = ref(false);
+const detailError = ref('');
+const auditPath = '/api/security/agent-audit-logs/';
+watch(open, (value) => {
+  if (!value) {
+    detailRequest();
+    historyRequest();
+    historyOpen.value = false;
   }
+});
+async function view(item) {
+  const signal = detailRequest();
+  historyRequest();
+  history.value = [];
+  historyBusy.value = false;
+  moreHistory.value = true;
+  historyOpen.value = false;
+  historyError.value = '';
+  detailError.value = '';
+  onlyErrors.value = false;
+  traceUrl.value = '';
+  selected.value = null;
+  open.value = true;
+  detailBusy.value = true;
+  try {
+    const row = await requestJson(auditPath + encodeURIComponent(item.id), { signal });
+    if (signal.aborted) return;
+    selected.value = row;
+    void loadTrace(signal);
+    raw.value = JSON.stringify(
+      row,
+      (key, value) =>
+        /^(ticket|authorization|cookie|password|apiKey|token|secret)$/i.test(key) ? '[REDACTED]' : value,
+      2,
+    );
+  } catch (e) {
+    if (!signal.aborted) detailError.value = e.message;
+  } finally {
+    if (!signal.aborted) detailBusy.value = false;
+  }
+}
+
+async function loadHistory() {
+  const row = selected.value;
+  if (!row?.sessionId || historyBusy.value || !moreHistory.value) return;
+  const signal = historyRequest();
+  const params = new URLSearchParams({ limit: '30' });
+  if (history.value.length) params.set('beforeSequence', history.value[0].sequenceNo);
+  historyBusy.value = true;
+  historyError.value = '';
+  try {
+    const messages = await requestJson(
+      '/api/chat/sessions/' + encodeURIComponent(row.sessionId) + '/messages?' + params,
+      { signal },
+    );
+    if (signal.aborted) return;
+    moreHistory.value = messages.length === 30 && messages[0].sequenceNo > 1;
+    history.value = [...messages, ...history.value];
+    const { answer, question } = findTurn(row, history.value);
+    if (answer) {
+      const m = answer.metadata ?? {};
+      selected.value = {
+        ...row,
+        queryPreview: question?.content ?? row.queryPreview,
+        metadata: {
+          stages: m.stages,
+          firstTextMs: m.firstTextMs,
+          traceId: m.langfuseTraceId,
+          finalOutput: answer.content,
+          outputChars: typeof answer.content === 'string' ? Array.from(answer.content).length : undefined,
+          usage: m.llm?.usage,
+          multiIntent: Boolean(m.multiIntent),
+          ...row.metadata,
+          ...(row.metadata?.outputTruncated && typeof answer.content === 'string'
+            ? { finalOutput: answer.content, outputTruncated: false }
+            : {}),
+          calls: row.metadata?.calls?.length
+            ? row.metadata.calls
+            : answer.retrieval?.agent?.rounds?.flatMap((r) =>
+                r.steps.map((step) => ({
+                  tool: step.tool,
+                  input: JSON.stringify(step.arguments ?? step.query, null, 2),
+                  output: step.error ?? step.output ?? step.topSnippet ?? JSON.stringify(step.topDocuments),
+                  status: step.error ? 'failed' : step.inputRequestId ? 'pending' : 'completed',
+                })),
+              ),
+        },
+      };
+    }
+    if (!row.metadata?.traceId && meta.value.traceId) void loadTrace(signal);
+  } catch (e) {
+    if (!signal.aborted) historyError.value = e.message;
+  } finally {
+    if (!signal.aborted) historyBusy.value = false;
+  }
+}
+async function loadTrace(signal) {
   const trace = meta.value.traceId;
   if (trace) {
     try {
@@ -289,6 +337,8 @@ onMounted(load);
       />
     </div>
     <el-drawer v-model="open" title="请求详情" size="min(1050px, 100%)" append-to-body>
+      <p v-if="detailBusy">正在加载请求详情…</p>
+      <p v-if="detailError" role="alert">{{ detailError }}</p>
       <article v-if="selected" class="report">
         <el-button type="primary" link @click="open = false">← 返回运行列表</el-button>
         <header>
@@ -319,11 +369,18 @@ onMounted(load);
             >在 Langfuse 查看本次 Trace</a
           >
           <span v-else>暂无 Trace 链接</span>
-          <el-button link type="primary" :disabled="!history.length" @click="historyOpen = true"
+          <el-button
+            link
+            type="primary"
+            :disabled="!selected.sessionId"
+            @click="
+              historyOpen = true;
+              if (!history.length) loadHistory();
+            "
             >会话历史记录</el-button
           >
         </nav>
-        <p v-if="historyError">会话加载失败 · {{ historyError }}</p>
+
         <details :key="selected.id">
           <summary>展开原始 JSON</summary>
           <pre>{{ raw }}</pre>
@@ -331,7 +388,10 @@ onMounted(load);
         <h3>运行明细</h3>
         <b>本轮提问</b>
         <p class="question">{{ selected.queryPreview || '暂无提问摘要' }}</p>
-        <p class="timing-note">除工具调用外，仅显示步骤耗时超过 2 秒的记录。</p>
+        <p class="timing-note">
+          <el-checkbox v-model="onlyErrors">仅查看异常</el-checkbox>
+          <span v-if="!onlyErrors">除工具调用外，仅显示步骤耗时超过 2 秒的记录。</span>
+        </p>
         <table class="steps">
           <thead>
             <tr>
@@ -343,7 +403,7 @@ onMounted(load);
             </tr>
           </thead>
           <tbody>
-            <tr v-for="(step, i) in visibleSteps" :key="selected.id + '-' + i">
+            <tr v-for="(step, i) in visibleSteps" :key="selected.id + '-' + onlyErrors + '-' + i">
               <td>{{ i + 1 }}</td>
               <td>
                 {{ step.label }}
@@ -356,18 +416,12 @@ onMounted(load);
                   输出
                   <pre>{{ step.call.output ?? step.call.error ?? '未记录' }}</pre>
                 </details>
-                <template v-if="step.final">
-                  <details>
-                    <summary>查看输出指标</summary>
-                    <div class="output-stats">
-                      <div v-for="(value, label) in outputStats" :key="label">{{ label }}：{{ value }}</div>
-                    </div>
-                  </details>
-                  <details>
-                    <summary>查看最终输出</summary>
-                    <pre>{{ meta.finalOutput || selected.errorMessage || '未记录最终文本' }}</pre>
-                  </details>
-                </template>
+                <AgentOutput
+                  :output-stats="outputStats"
+                  :meta="meta"
+                  :selected="selected"
+                  v-if="step.final"
+                />
               </td>
               <td>
                 {{
@@ -386,13 +440,19 @@ onMounted(load);
                           : '已记录'
                 }}
               </td>
-              <td :class="latencyClass(step.ms)">
-                {{ seconds(step.ms) }}{{ step.ms == null ? '' : ' 秒' }}
-              </td>
+              <td :class="latencyClass(step.ms)">{{ seconds(step.ms) }}{{ step.ms == null ? '' : ' 秒' }}</td>
               <td>{{ seconds(step.call?.receiptMs) }}{{ step.call?.receiptMs == null ? '' : ' 秒' }}</td>
             </tr>
           </tbody>
         </table>
+        <p v-if="onlyErrors && !visibleSteps.length">{{ selected.errorMessage || '暂无异常步骤' }}</p>
+        <AgentOutput
+          :output-stats="outputStats"
+          :meta="meta"
+          :selected="selected"
+          :key="selected.id"
+          v-if="!onlyErrors && !visibleSteps.some((step) => step.final)"
+        />
         <details>
           <summary>请求信息与风险信号</summary>
           <dl>
@@ -467,6 +527,11 @@ onMounted(load);
       </article>
     </el-drawer>
     <el-drawer v-model="historyOpen" title="会话历史记录" append-to-body size="min(740px,100%)">
+      <p v-if="historyError" role="alert">{{ historyError }}</p>
+      <el-button v-if="moreHistory" :loading="historyBusy" @click="loadHistory">{{
+        historyError ? '重试' : '加载更早记录'
+      }}</el-button>
+      <p v-if="!moreHistory && !history.length">暂无会话记录</p>
       <section v-for="m in history" :key="m.id">
         <b>{{ m.role === 'user' ? '用户' : '智能助手' }} · {{ formatDateTime(m.createdAt) }}</b>
         <pre>{{ m.content }}</pre>
@@ -624,18 +689,18 @@ strong {
 .actions .el-button {
   margin: 0;
 }
-summary,
+:deep(summary),
 .actions a {
   cursor: pointer;
   color: var(--el-color-primary);
   padding: 6px 0;
 }
-pre,
+:deep(pre),
 .question {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-pre {
+:deep(pre) {
   background: #f4f7fc;
   padding: 14px;
   line-height: 1.6;
@@ -662,7 +727,7 @@ pre {
 .steps th:nth-child(2) {
   width: 34%;
 }
-.output-stats {
+:deep(.output-stats) {
   margin: 6px 0;
   color: #526680;
   font-size: 13px;

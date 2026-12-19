@@ -358,6 +358,10 @@ export class MultiIntentService {
         },
         {
           budget,
+          pairedWork: !dto.skillId && plan.tasks.length === 2 && plan.tasks.every(t =>
+            t.type === 'knowledge_query' && !t.dependsOn.length &&
+            t.input.text === t.sourceText + '做什么工作' && /^[\p{Script=Han}]{2,4}$/u.test(t.sourceText)),
+          documentIntent: task.type === 'knowledge_query' && !inputs.length && !dto.skillId,
           sharedRecalls,
           onBudgetChange: saveBudget,
           toolScope: task.type === 'business_query' ? 'mcp' : 'internal',

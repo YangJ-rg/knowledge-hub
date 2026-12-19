@@ -86,6 +86,7 @@ async function main() {
     // release 是本次结果与部署版本关联的关键标签；runName 允许调用方显式指定，
     // 否则包含 release 与 ISO 时间，保证每次 Experiment 在 Langfuse 中唯一且可比较。
     const release = process.env.LANGFUSE_TRACING_RELEASE || 'local';
+    const durations = [];
     const result = await dataset.runExperiment({
       name: 'Knowledge Hub RAG release evaluation',
       runName:
@@ -98,14 +99,26 @@ async function main() {
       // 默认小并发是为了减少对 ES、LLM 和数据库等依赖的突发压力；可按环境容量调大。
       maxConcurrency: Number(process.env.RAG_EVAL_CONCURRENCY || 2),
       // input 是 Dataset Item 中同步的 input；直接交给真实问答服务，不走 HTTP/SSE。
-      task: async ({ input }) => documentAskService.ask(input),
+      task: async ({ input }) => {
+        const start = performance.now();
+        try {
+          return await documentAskService.ask(input, {readOnly: true});
+        } finally {
+          durations.push(Math.round(performance.now() - start));
+        }
+      },
       evaluators,
     });
 
     // 先打印逐题结果，便于从失败的平均指标快速下钻到具体问题和 citation。
     console.log(await result.format({ includeItemResults: true }));
     // 门禁放在 Experiment 完成之后执行：即使失败，完整结果也已保存到 Langfuse 供排查。
-    enforceThresholds(result.itemResults, Boolean(judge));
+    enforceThresholds(result.itemResults, Boolean(judge), {
+      datasetName,
+      judge: judge?.model ?? null,
+      cases: durations.length,
+      ...require('../src/observability/http-timing').percentiles(durations),
+    });
   } finally {
     // 无论实验、Judge 或门禁是否抛错，都尝试上报剩余 Langfuse 事件并释放 Nest
     // 资源。allSettled 保证其中一个清理动作失败时，不会阻止另一个动作执行。
@@ -215,7 +228,7 @@ function clampScore(value) {
  * 漏跑某个 Evaluator 时被“空集合”误判为通过。抛出错误后 main 的 catch 会设置
  * 非零退出码，CI/CD 可据此阻止发布。
  */
-function enforceThresholds(itemResults, semanticEnabled) {
+function enforceThresholds(itemResults, semanticEnabled, report) {
   const thresholds = {
     answer_term_recall: Number(
       process.env.RAG_EVAL_MIN_ANSWER_TERM_RECALL || 0.75,
@@ -247,6 +260,7 @@ function enforceThresholds(itemResults, semanticEnabled) {
       : {}),
   };
   const failures = [];
+  report.scores = {};
   for (const [name, threshold] of Object.entries(thresholds)) {
     // itemResults 是 Langfuse Experiment 的逐题结果；每题可包含多个 Evaluator
     // 输出。这里按指标名汇总，过滤非数字值后再计算均值。
@@ -256,6 +270,8 @@ function enforceThresholds(itemResults, semanticEnabled) {
       .map((evaluation) => Number(evaluation.value))
       .filter(Number.isFinite);
     const average = mean(values);
+    report.scores[name] = average;
+    if (values.length !== report.cases) failures.push(name + ' 评分缺失');
     console.log(
       `${name}: ${average.toFixed(3)} (minimum ${threshold.toFixed(3)})`,
     );
@@ -264,6 +280,29 @@ function enforceThresholds(itemResults, semanticEnabled) {
     if (!values.length || average < threshold)
       failures.push(`${name}=${average.toFixed(3)}`);
   }
+  const fs = require('node:fs');
+  console.log(JSON.stringify(report));
+  if (process.env.RAG_EVAL_BASELINE) {
+    const previous = JSON.parse(
+      fs.readFileSync(process.env.RAG_EVAL_BASELINE, 'utf8'),
+    );
+    if (
+      ['cases', 'datasetName', 'judge'].some(
+        (key) => report[key] !== previous[key],
+      )
+    )
+      failures.push('基准数据集、题数或评估模型不一致');
+    for (const [name, score] of Object.entries(previous.scores)) {
+      if (!(report.scores[name] >= score)) failures.push(name + ' 低于基准');
+    }
+    console.log('总耗时 P95 变化(ms)', report.p95Ms - previous.p95Ms);
+  }
+  if (process.env.RAG_EVAL_REPORT)
+    fs.writeFileSync(
+      process.env.RAG_EVAL_REPORT,
+      JSON.stringify(report, null, 2),
+      { flag: 'wx' },
+    );
   if (failures.length)
     throw new Error(`RAG evaluation gate failed: ${failures.join(', ')}`);
 }

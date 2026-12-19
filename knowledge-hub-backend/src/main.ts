@@ -1,3 +1,4 @@
+import { httpTiming } from './observability/http-timing';
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -19,6 +20,7 @@ async function bootstrap() {
     origin: appConfig.security.corsOrigins,
     credentials: appConfig.security.corsCredentials,
   });
+  app.use(httpTiming);
   app.use(createSecurityHeadersMiddleware());
   if (appConfig.security.rateLimitEnabled) {
     const redis = app.get(RedisService);

@@ -87,6 +87,9 @@ export class AgenticRetrievalService {
         )
       : allAvailableMcpTools;
 
+    // 两人职责共享六次预算。各自先做关键词和语义检索，只给缺证者追加图谱。
+    let graphFallback: AgenticToolStep | undefined;
+    const paired = options.pairedWork && options.toolScope === 'internal' && this.maxRounds > 1;
     for (let round = 1; round <= this.maxRounds; round++) {
       options.abortSignal?.throwIfAborted();
       const mcpTools = availableMcpTools;
@@ -102,12 +105,22 @@ export class AgenticRetrievalService {
       ) {
         void this.executor.warmEmbedding(query).catch(() => undefined);
       }
-      const plan = await measureStage('agent.planner', () => this.planner.plan({
+      const plan = graphFallback
+        ? { steps: [graphFallback] }
+        : await measureStage('agent.planner', () => this.planner.plan({
         query,
         user: options.user,
+        documentIntent: options.documentIntent && options.toolScope !== 'mcp',
         previousObservations: observations,
         mcpTools,
       }), round);
+      const supplemental = Boolean(graphFallback);
+      if (paired && round === 1 && plan.steps.length === 3 &&
+          ['keyword_search','semantic_search','graph_search'].every(tool =>
+            plan.steps.some(step => step.tool === tool && step.query === query))) {
+        graphFallback = plan.steps.find(step => step.tool === 'graph_search');
+        plan.steps = plan.steps.filter(step => step !== graphFallback);
+      }
       const roundObservations: AgenticToolObservation[] = [];
       const maxToolCalls = this.security?.limits.maxToolCalls ?? 6;
       const remainingBudget = Math.max(0, maxToolCalls - toolCallCount);
@@ -305,7 +318,8 @@ export class AgenticRetrievalService {
         topK: options.topK,
         candidates,
         observations,
-        terminal: round >= this.maxRounds || toolCallCount >= maxToolCalls ||
+        pairedWork: Boolean(graphFallback),
+        terminal: supplemental || round >= this.maxRounds || toolCallCount >= maxToolCalls ||
           !!(options.budget && options.budget.toolCalls >= Math.min(options.budget.maxToolCalls, maxToolCalls)),
       }), round);
 
@@ -316,7 +330,7 @@ export class AgenticRetrievalService {
         reason: decision.reason,
       });
 
-      if (decision.sufficient) break;
+      if (supplemental || decision.sufficient) break;
       if (toolCallCount >= maxToolCalls) break;
       // 并行子任务共享预算，耗尽后再调用 Planner 也无法执行补检。
       if (options.budget && options.budget.toolCalls >= Math.min(

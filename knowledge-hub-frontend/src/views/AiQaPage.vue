@@ -207,7 +207,7 @@ let activeTypewriterMessageId = '';
 const typewriterContent = ref({});
 const typewriterTargets = new Map();
 const typingIds = ref(new Set());
-const TYPEWRITER_INTERVAL_MS = 18;
+let previousFrame = 0;
 let typewriterTimer = null;
 const mcpAnswerUserMessageIds = new Map();
 const pendingQuestionIdsByLocalMessageId = new Map();
@@ -338,13 +338,29 @@ const visibleMessages = computed(() => {
   if (!sessionId || sessionId === messagesSessionId.value) return messages.value;
   return sessionMessageCache.value[sessionId] ?? [];
 });
+// 只缓存持久化消息的不可变部分。反馈、补参和当前流状态仍实时计算。
+const historyParts = new WeakMap();
+function parseMessage(message) {
+  const cached = historyParts.get(message.parts);
+  if (cached) return cached;
+  const result = {
+    evaluation: getMessageEvaluation(message),
+    fullContent: getDisplayText(message),
+    completed: hasCompletedAnswer(message),
+    calls: message.historical ? getMessageMcpCalls(message) : undefined,
+      apps: (message.parts ?? []).filter(part => part?.type === 'data-mcp-app' && part.data?.ticket).map(part => part.data),
+      multiIntent: [...(message.parts ?? [])].reverse().find(part => part?.type === 'data-done')?.data?.multiIntent ?? null,
+      intentEvents: (message.parts ?? []).filter(part => part?.type === 'data-intent-task').map(part => part.data),
+  };
+  if (message.historical && message.parts) historyParts.set(message.parts, result);
+  return result;
+}
 const displayMessages = computed(() => {
   const sourceMessages = visibleMessages.value;
   const isLiveSession = String(activeConversation.value?.id ?? '') === messagesSessionId.value;
   const baseMessages = sourceMessages.map((message, index) => {
-    const evaluation = getMessageEvaluation(message);
+    const { evaluation, fullContent, apps, multiIntent, intentEvents, completed, calls } = parseMessage(message);
     const local = feedbackState.value[message.id] ?? {};
-    const fullContent = getDisplayText(message);
     const key = getTypewriterMessageKey(message);
     const isTyping = isLiveSession && typingIds.value.has(key);
     const content = fullContent;
@@ -356,11 +372,9 @@ const displayMessages = computed(() => {
       progress: isTyping ? () => typewriterContent.value[key] : undefined,
       hasAnswerText: Boolean(fullContent.trim()),
       code: getMessageCode(),
-      apps: (message.parts ?? []).filter(part => part?.type === 'data-mcp-app' && part.data?.ticket).map(part => part.data),
-      multiIntent: [...(message.parts ?? [])].reverse().find(part => part?.type === 'data-done')?.data?.multiIntent ?? null,
-      intentEvents: (message.parts ?? []).filter(part => part?.type === 'data-intent-task').map(part => part.data),
+      apps, multiIntent, intentEvents, historical: message.historical,
       mcpInputRequests: getMessageMcpInputRequests(message),
-      mcpCalls: getMessageMcpCalls(
+      mcpCalls: calls ?? getMessageMcpCalls(
         message,
         getLiveMcpCallsForAssistant(sourceMessages, index),
       ),
@@ -369,7 +383,7 @@ const displayMessages = computed(() => {
       feedbackAnimation: feedbackAnimationState.value[message.id] ?? null,
       // data-done 是服务端明确发出的回答完成信号。仅依赖全局 status
       // 会在自动处理下一条问题或状态切换的瞬间，把等待提示挂在上一条答案上。
-      isCompleted: hasCompletedAnswer(message) && !isTyping,
+      isCompleted: completed && !isTyping,
     };
   });
   const requestsByAssistant = new Map();
@@ -1082,11 +1096,13 @@ function getTypewriterMessageKey(message) {
 
 function scheduleTypewriterTick() {
   if (typewriterTimer || !typewriterTargets.size) return;
-  typewriterTimer = window.setTimeout(runTypewriterTick, TYPEWRITER_INTERVAL_MS);
+  typewriterTimer = requestAnimationFrame(runTypewriterTick);
 }
 
-function runTypewriterTick() {
+function runTypewriterTick(now) {
   typewriterTimer = null;
+  if (now - previousFrame < 15) return scheduleTypewriterTick();
+  previousFrame = now;
   const nextContent = { ...typewriterContent.value };
   let changed = false;
 
@@ -1174,7 +1190,7 @@ function syncCurrentAnswerTypewriter(messageList) {
 }
 
 function stopTypewriter() {
-  if (typewriterTimer) window.clearTimeout(typewriterTimer);
+  if (typewriterTimer) cancelAnimationFrame(typewriterTimer);
   typewriterTimer = null;
   typewriterTargets.clear();
   typingIds.value.clear();
@@ -1191,6 +1207,10 @@ function getDisplayText(message) {
 function getMessageText(message) {
   if (!Array.isArray(message.parts)) return '';
 
+  const finalAnswer = message.role === 'assistant'
+    ? message.parts.findLast(part => part.type === 'data-done')?.data?.answer
+    : undefined;
+  if (typeof finalAnswer === 'string') return stripCitationMarkers(finalAnswer);
   const text = message.parts
     .filter((part) => part.type === 'text' && typeof part.text === 'string')
     .map((part) => part.text)
@@ -2028,6 +2048,7 @@ function toUiMessage(message) {
     id: message.id,
     role: message.role,
     parts,
+    historical: true,
     createdAt: message.createdAt,
     content: message.content,
     pending: message.metadata?.pending === true,
@@ -2361,6 +2382,7 @@ onBeforeUnmount(() => {
             v-for="(message, index) in displayMessages"
             :key="message.id || `${message.role}-${index}`"
             class="message-row"
+            :style="message.historical ? { contentVisibility: 'auto', containIntrinsicSize: 'auto 140px' } : undefined"
             :class="[message.role, { 'is-completed': message.isCompleted }]"
           >
             <el-avatar
@@ -2387,6 +2409,7 @@ onBeforeUnmount(() => {
                   v-for="card in message.apps"
                   :key="card.ticket"
                   :card="card"
+                  :lazy="message.historical"
                   @compose="insertCardText"
                 />
                 <McpInputRequestCard

@@ -205,11 +205,16 @@ export class AgentSecurityService {
   }
 
   redactSecrets(value: string) {
+    return this.redactAnswer(value).slice(0, this.config.maxOutputChars);
+  }
+
+  // 日志和工具预览有字符上限，完整回答由生成阶段的输出预算控制。
+  redactAnswer(value: string) {
     let output = String(value ?? '');
     for (const [pattern, replacement] of SECRET_PATTERNS) {
       output = output.replace(pattern, replacement);
     }
-    return output.slice(0, this.config.maxOutputChars);
+    return output;
   }
 
   containsSensitiveData(value: string) {
@@ -229,10 +234,10 @@ export class AgentSecurityService {
   }
 
   secureResponse<T extends AskDocumentResponse>(response: T): T {
-    response.answer = this.redactSecrets(response.answer);
+    response.answer = this.redactAnswer(response.answer);
     if (response.multiIntent) {
       for (const result of response.multiIntent.results) {
-        result.text = this.redactSecrets(result.text);
+        result.text = this.redactAnswer(result.text);
         delete result.error;
         result.citations = result.citations.map((c) => ({
           ...c,
@@ -359,7 +364,7 @@ export class AgentSecurityService {
           tool: step.tool,
           service: step.mcpService ?? null,
           status: step.error ? 'failed' : 'completed',
-          error: step.error ?? null,
+          error: step.error ? this.redactSecrets(step.error) : null,
           argumentBindings: step.argumentBindings ?? null,
         })),
     );
@@ -376,6 +381,7 @@ export class AgentSecurityService {
           outputChars: response ? Array.from(response.answer).length : undefined,
           usage: response?.llm.usage,
           multiIntent: response?.multiIntent ? true : undefined,
+          outputTruncated: response ? response.answer.length > this.config.maxOutputChars : undefined,
           finalOutput: response ? this.redactSecrets(response.answer) : undefined,
           calls: args.tools?.map(({step, result, offsetMs, durationMs, failed}) => ({
             tool: step.tool, offsetMs, durationMs, receiptMs: result?.receiptMs,

@@ -12,6 +12,7 @@ export default defineConfig(({ mode }) => {
 
   return {
     envDir,
+    resolve: { alias: process.env.VITEST ? [] : [{ find: /^element-plus$/, replacement: resolve('src/element.js') }] },
     plugins: [vue()],
     test: { environment: 'jsdom' },
     build: {

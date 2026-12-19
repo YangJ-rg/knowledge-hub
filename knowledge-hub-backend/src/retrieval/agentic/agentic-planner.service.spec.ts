@@ -40,6 +40,14 @@ describe('AgenticPlannerService', () => {
       new McpArgumentBinderService(),
     );
 
+  it('reuses validated simple document intent without model planning', async () => {
+    const spy = jest.spyOn(ChatOpenAI.prototype, 'withStructuredOutput');
+    const service = createService({plannerLlmEnabled:true, apiKey:'test'});
+    const plan = await service.plan({query:'公司的报销制度是什么？', documentIntent:true});
+    expect(plan.steps.map(step => step.tool)).toEqual(['keyword_search','semantic_search','graph_search']);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
   it('uses all three retrieval sources for standalone names without a planning call', async () => {
     const spy = jest.spyOn(ChatOpenAI.prototype, 'withStructuredOutput');
     const service = createService({ plannerLlmEnabled: true, apiKey: 'test' });

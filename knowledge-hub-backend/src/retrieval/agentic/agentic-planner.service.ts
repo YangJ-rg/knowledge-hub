@@ -63,13 +63,20 @@ export class AgenticPlannerService {
    * 根据用户问题和上一轮观察结果选择工具；否则使用规则 Planner。LLM 只允许输出工具计划，
    * 不直接执行检索，也不改写最终答案，这样可以把“智能决策”和“工程可控执行”分开。
    */
+  // 复用已验证的文档任务及其输入。仅接受简单单主题，工具集合由服务端固定。
+  private directDocument(input: AgenticPlanInput) {
+    return input.documentIntent && input.query.length <= 64 &&
+      !/[，,；;\n]|比较|对比|分析|总结|翻译|以及|分别|关系|为什么|原因|区别|然后|调用|执行|多个|各自|并且/.test(input.query) &&
+      /(?:制度|流程|政策|规范|规定|标准|职责|要求|说明|办法|指南|手册)(?:是什么|有哪些|是啥)?[?？。]?$/u.test(input.query);
+  }
+
   async plan(input: AgenticPlanInput): Promise<AgenticRound> {
     // 无外部候选且能覆盖三路时，首轮无需模型选择工具。补检仍由原 Planner 决策。
     if (
       !input.previousObservations?.length &&
       !input.mcpTools?.length &&
       this.maxToolsPerRound() >= 3 &&
-      isStandaloneLookup(input.query)
+      (isStandaloneLookup(input.query) || this.directDocument(input))
     )
       return this.rulePlan(input);
     if (!this.canUseLlm()) return this.rulePlan(input);
@@ -129,7 +136,7 @@ export class AgenticPlannerService {
     }
 
     const steps: AgenticToolStep[] = [];
-    const lookup = isStandaloneLookup(input.query);
+    const lookup = isStandaloneLookup(input.query) || (!input.mcpTools?.length && this.directDocument(input));
     if (lookup || this.hasExactSignal(input.query)) {
       steps.push({
         tool: 'keyword_search',

@@ -15,6 +15,24 @@ describe('AgenticRetrievalService', () => {
       ),
     }) as never;
 
+  it('only supplements the missing person within the shared budget', async () => {
+    const plan = jest.fn(async ({query}) => ({
+      steps:['keyword_search','semantic_search','graph_search'].map(tool => ({tool, query, reason:query})),
+    }));
+    const execute = jest.fn(async step => ({
+      vector:[], bm25:[], graph:[], observation:{...step, hitCount:1, topDocuments:[],source:'internal'},
+    }));
+    const judge = jest.fn(async ({query}) => ({sufficient:query.startsWith('唐帅'),reason:'test'}));
+    const service = new AgenticRetrievalService({plan} as never, {execute} as never,
+      {judge} as never, {rank:()=>[]} as never, createConfigService());
+    const budget = {toolCalls:0,mcpCalls:0,maxToolCalls:6};
+    const options = {topK:5,recallK:20,sharedRecalls:new Map(),budget,pairedWork:true,toolScope:'internal' as const};
+    await Promise.all(['唐帅做什么工作','杨家做什么工作'].map(q=>service.retrieve(q,options)));
+    expect(plan).toHaveBeenCalledTimes(2);
+    expect(budget.toolCalls).toBe(5);
+    expect(execute.mock.calls.filter(([step]) => step.tool==='graph_search').map(([step])=>step.query)).toEqual(['杨家做什么工作']);
+  });
+
   it('shares three recalls across concurrent intents while judging each question independently', async () => {
     const tools = ['keyword_search', 'semantic_search', 'graph_search'];
     const plan = jest.fn(async ({query}) => ({

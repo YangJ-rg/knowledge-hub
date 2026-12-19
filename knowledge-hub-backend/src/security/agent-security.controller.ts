@@ -1,6 +1,8 @@
 import { LangfuseService } from '../observability/langfuse.service';
 import {
   Optional,
+  NotFoundException,
+  ParseUUIDPipe,
   Param,
   BadRequestException,
   Controller,
@@ -26,6 +28,20 @@ export class AgentSecurityController {
   @RequirePermission(RBAC_PERMISSIONS.AGENT_AUDIT_READ)
   async trace(@Param('id') id: string) {
     return { url: (await this.langfuse?.traceLink(id)) ?? null };
+  }
+
+  @Get(':id')
+  @RequirePermission(RBAC_PERMISSIONS.AGENT_AUDIT_READ)
+  async detail(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    const row = await this.em.findOneBy(AgentAuditLogEntity, {
+      id,
+      ...(user.isSystemAdmin ? {} : { userId: user.id }),
+    });
+    if (!row) throw new NotFoundException('日志不存在或无权查看');
+    return row;
   }
 
   @Get()
@@ -90,6 +106,14 @@ export class AgentSecurityController {
         ]
       : base;
     const [items, total] = await this.em.findAndCount(AgentAuditLogEntity, {
+      select: [
+        'id',
+        'createdAt',
+        'sessionId',
+        'queryPreview',
+        'latencyMs',
+        'toolCallCount',
+      ],
       where,
       order: { createdAt: 'DESC', id: 'DESC' },
       skip: (page - 1) * pageSize,

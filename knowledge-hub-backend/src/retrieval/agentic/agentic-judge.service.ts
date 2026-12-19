@@ -1,3 +1,4 @@
+import { isStandaloneLookup, namedEntitySubject } from '../utils/named-entity-lookup';
 import {
   PromptTokenBudget,
   registerPromptBudget,
@@ -56,8 +57,27 @@ export class AgenticJudgeService {
     topK: number;
     candidates: RetrievalCandidate[];
     observations: AgenticToolObservation[];
+    pairedWork?: boolean;
     terminal?: boolean;
   }): Promise<AgenticJudgeDecision> {
+    const subject = isStandaloneLookup(args.query) && namedEntitySubject(args.query);
+    if (subject && args.observations.length && args.observations.every(o => o.source === 'internal')) {
+      const matches = args.candidates.filter(c => c.content.trim() &&
+        [c.content, c.entityName, c.documentTitle, c.headingPath].some(v => v?.includes(subject)));
+      if (!matches.length)
+        return { sufficient: false, reason: '缺少目标人物证据，需补检：' + subject };
+      // 仅在多路召回一致、同一份资料明确陈述职责时结束。含否定或多来源歧义交给模型。
+      if (/(?:工作内容|工作职责|岗位职责|做什么工作|负责哪些工作|负责什么)/.test(args.query) &&
+          new Set(args.observations.filter(o => o.hitCount > 0 && !o.error).map(o => o.tool)).size >= 2 &&
+          matches[0].documentId && matches.every(c => c.documentId === matches[0].documentId &&
+            !/不负责|并非|未负责|原来|曾经|不再|离职|同名|[?？]/.test(c.content)) &&
+          matches.some(c => c.content.split(/[。；！\n]/).some(line =>
+            line.trim().startsWith(subject) && /^(?:主要|目前|现任|的|[ ：:，,])*?(?:负责|工作职责[：:]|工作内容[：:])[^，。；]{4,}/.test(line.trim().slice(subject.length))))) {
+        return { sufficient: true, reason: '目标人物及其职责有直接证据' };
+      }
+      if (args.pairedWork && !args.terminal)
+        return { sufficient: false, reason: '职责证据尚不明确，补充图谱检索' };
+    }
     // 已无法追加检索时，纯内部查询只需记录规则判断；MCP 仍保留模型判断。
     if (args.terminal && args.observations.length &&
         args.observations.every(item => item.source === 'internal')) {

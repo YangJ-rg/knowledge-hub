@@ -72,3 +72,22 @@ it('retries only resource reads on failure', async () => {
   for (const [url] of request.mock.calls)
     expect(url).toEqual('/api/mcp/services/svc/app-resource');
 });
+
+it('defers history frames and resources until near the viewport', async () => {
+  let intersect;
+  const fetch = vi.fn(async () => ({ok:true,json:async () => payload}));
+  vi.stubGlobal('fetch', fetch);
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback) { intersect = callback; }
+    observe() {}
+    disconnect() {}
+  });
+  wrapper = mount(McpAppCard, {props:{card, lazy:true}, attachTo: document.body});
+  await flushPromises();
+  expect(fetch).not.toHaveBeenCalled();
+  expect(wrapper.find('iframe').exists()).toBe(false);
+  intersect([{isIntersecting:true}]);
+  await flushPromises();
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(wrapper.find('iframe').exists()).toBe(true);
+});

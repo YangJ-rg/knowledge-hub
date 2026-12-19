@@ -21,6 +21,8 @@
     "mem0:backfill": "node --env-file-if-exists=../.env -r ts-node/register scripts/backfill-mem0.ts",
     "security:rotate-model-key": "node --env-file-if-exists=../.env -r ts-node/register scripts/rotate-model-config-key.ts",
     "rbac:grant-admin": "node --env-file-if-exists=../.env -r ts-node/register scripts/grant-platform-admin.ts",
+    "eval:routing": "node scripts/qa-routing-check.cjs",
+    "audit:report": "node --env-file-if-exists=../.env scripts/audit-report.cjs",
     "eval:sync": "node --env-file-if-exists=../.env scripts/sync-langfuse-eval-dataset.js",
     "eval:run": "node --env-file-if-exists=../.env scripts/run-rag-evaluation.js",
     "lint": "eslint \"{src,apps,libs,test}/**/*.ts\"",

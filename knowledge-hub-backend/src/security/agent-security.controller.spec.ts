@@ -26,3 +26,14 @@ it('keeps request, session and Beijing day filters scoped to the user', async ()
   expect((await api.list('1', '10', '', '', user, 'bad-id')).total).toBe(0);
   expect(findAndCount).toHaveBeenCalledTimes(1);
 });
+
+it('restricts log detail to its owner and omits large fields from list', async () => {
+  const findOneBy = jest.fn().mockResolvedValue(null);
+  const findAndCount = jest.fn().mockResolvedValue([[], 0]);
+  const api = new AgentSecurityController({ findOneBy, findAndCount } as never);
+  const user = { id: 'me' } as AuthenticatedUser;
+  await expect(api.detail('id', user)).rejects.toThrow();
+  expect(findOneBy.mock.calls[0][1]).toEqual({ id: 'id', userId: 'me' });
+  await api.list(undefined, undefined, undefined, undefined, user);
+  expect(findAndCount.mock.calls[0][1].select).not.toContain('metadata');
+});

@@ -36,6 +36,23 @@ describe('AgenticJudgeService', () => {
   const createService = (agentic?: Partial<RetrievalConfig['agentic']>) =>
     new AgenticJudgeService(createConfigService(agentic));
 
+  it('checks the requested person before accepting direct evidence', async () => {
+    const spy = mockStructuredOutput({sufficient:false, reason:'需要消歧'});
+    const service = createService({judgeLlmEnabled:true, apiKey:'test'});
+    const check = (content:string) => service.judge({
+      query:'杨家做什么工作', topK:3,
+      observations:['keyword_search','semantic_search'].map(tool => ({
+        tool, round:1, reason:'', source:'internal', query:'杨家', hitCount:1, topDocuments:['项目材料'],
+      })),
+      candidates:[{content, documentId:'doc', id:'1',chunkId:'1',rank:1, source:'vector'}],
+    });
+    expect((await check('唐帅负责知识图谱建设')).sufficient).toBe(false);
+    expect((await check('杨家负责知识图谱建设')).sufficient).toBe(true);
+    expect(spy).not.toHaveBeenCalled();
+    await check('杨家曾经负责知识图谱建设');
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
   it('requests more evidence without a model call for zero internal hits', async () => {
     const invoke = mockStructuredOutput({ sufficient: true, reason: 'guess' });
     const decision = await createService({ judgeLlmEnabled: true, apiKey: 'test-key' }).judge({

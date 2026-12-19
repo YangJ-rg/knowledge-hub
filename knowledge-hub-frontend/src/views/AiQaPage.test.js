@@ -90,7 +90,7 @@ it('reveals a single large response one character at a time even after completio
   const history = [pending];
   const chat = await openPage(history, [], () => new Promise(resolve => { finish = resolve; }));
   const text = '第一位负责前端开发，第二位负责平台运营。';
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'] });
   try {
     chat.messages.value.push({ id: 'stream', role: 'assistant', parts: [
       { type: 'text', text }, { type: 'data-done', data: { answer: text } },
@@ -138,7 +138,7 @@ it('shows ordered previews before completion and continues into the final answer
   let finish;
   const history = [pending];
   const chat = await openPage(history, [], () => new Promise(resolve => { finish = resolve; }));
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'] });
   try {
     const preview = '张三负责研发';
     const text = preview + '，李四负责设计';

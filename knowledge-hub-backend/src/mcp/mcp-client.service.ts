@@ -1,3 +1,4 @@
+import { AsyncCache } from '../common/async-cache';
 import {
   AppTickets,
   appOrigin,
@@ -117,6 +118,8 @@ export class McpClientService {
     }
   }
 
+  private readonly appHtml = new AsyncCache<string>(16, 30000);
+
   async readApp(card: AppCard, userId: string, admin: boolean) {
     const { origin, uri, input, result } = this.appTickets.open(userId, card);
     const row = await this.configs.assertAccessible(
@@ -135,40 +138,52 @@ export class McpClientService {
     ) {
       throw new ForbiddenException('服务或工具已停用，无法加载卡片');
     }
-    const client = await this.ensureClient(row.id);
-    const release = await this.acquireCallSlot(row.id, row.maxConcurrency);
-    try {
-      const response = await client.readResource(
-        { uri },
-        { timeout: Math.min(row.timeoutMs, 15000) },
-      );
-      const item = response.contents.find(
-        (c) =>
-          c.uri === uri &&
-          (!c.mimeType || /^text\/html(?:;|$)/i.test(c.mimeType)),
-      );
-      const html =
-        item &&
-        ('text' in item
-          ? item.text
-          : typeof item.blob === 'string'
-            ? Buffer.from(item.blob, 'base64').toString('utf8')
-            : '');
-      if (
-        typeof html !== 'string' ||
-        !html.trim() ||
-        Buffer.byteLength(html) > 2 * 1024 * 1024
-      )
-        throw new BadGatewayException('卡片 HTML 缺失、格式不符或超过 2 MB');
-      return { html, input, result };
-    } catch (error) {
-      if (error instanceof HttpException) throw error;
-      throw new BadGatewayException(
-        '读取 MCP 卡片失败，请检查服务连接及 resources/read 支持',
-      );
-    } finally {
-      release();
-    }
+    // 每次先验证票据和最新权限。缓存限定到用户、配置版本与资源，不缓存业务结果。
+    const key = JSON.stringify([
+      userId,
+      row.id,
+      row.updatedAt,
+      origin,
+      card.toolName,
+      uri,
+    ]);
+    const html = await this.appHtml.get(key, async () => {
+      const client = await this.ensureClient(row.id);
+      const release = await this.acquireCallSlot(row.id, row.maxConcurrency);
+      try {
+        const response = await client.readResource(
+          { uri },
+          { timeout: Math.min(row.timeoutMs, 15000) },
+        );
+        const item = response.contents.find(
+          (c) =>
+            c.uri === uri &&
+            (!c.mimeType || /^text\/html(?:;|$)/i.test(c.mimeType)),
+        );
+        const html =
+          item &&
+          ('text' in item
+            ? item.text
+            : typeof item.blob === 'string'
+              ? Buffer.from(item.blob, 'base64').toString('utf8')
+              : '');
+        if (
+          typeof html !== 'string' ||
+          !html.trim() ||
+          Buffer.byteLength(html) > 2 * 1024 * 1024
+        )
+          throw new BadGatewayException('卡片 HTML 缺失、格式不符或超过 2 MB');
+        return html;
+      } catch (error) {
+        if (error instanceof HttpException) throw error;
+        throw new BadGatewayException(
+          '读取 MCP 卡片失败，请检查服务连接及 resources/read 支持',
+        );
+      } finally {
+        release();
+      }
+    });
+    return { html, input, result };
   }
 
   async listTools(id: string) {

@@ -12,7 +12,7 @@ it('shows overlapping stages by request offset and filters a session across date
       { name: 'query.intent', offsetMs: 1000, durationMs: 500 },
     ] },
   };
-  const fetch = vi.fn(async () => ({ok:true,json:async () => ({items:[item],total:1})}));
+  const fetch = vi.fn(async url => ({ok:true,json:async () => url.endsWith('/req') ? item : url.includes('/messages?') ? [] : {items:[item],total:1}}));
   vi.stubGlobal('fetch', fetch);
   const wrapper = mount(AgentLogMonitor, {global:{plugins:[ElementPlus], stubs:{teleport:true,ElSelect:true,ElPagination:true,ElDatePicker:true}}});
   try {
@@ -37,6 +37,11 @@ it('shows overlapping stages by request offset and filters a session across date
     expect(wrapper.get('.steps').text()).not.toContain('最终输出');
     expect(wrapper.findAll('.steps tbody td:first-child').map(td => td.text())).toEqual(['1','2','3']);
     expect(bars.map(bar => bar.element.style.left)).toEqual(['5%', '10%', '25%']);
+    expect(wrapper.text()).toContain('查看输出指标');
+    expect(fetch.mock.calls.some(([url]) => url.includes('/messages'))).toBe(false);
+    await wrapper.findAll('button').find(b => b.text() === '会话历史记录').trigger('click');
+    await flushPromises();
+    expect(fetch.mock.calls.at(-1)[0]).toBe('/api/chat/sessions/chat/messages?limit=30');
     expect(bars.map(bar => bar.element.style.width)).toEqual(['20%', '5%', '40%']);
   } finally {
     wrapper.unmount();
@@ -52,7 +57,7 @@ it('toggles all six output metrics independently of the final answer', async () 
       finalOutput: '回答', usage: { input: 4167, output: 197 },
     },
   };
-  vi.stubGlobal('fetch', async () => ({ ok: true, json: async () => ({ items: [item], total: 1 }) }));
+  vi.stubGlobal('fetch', async url => ({ ok: true, json: async () => url.endsWith('/metrics') ? item : { items: [item], total: 1 } }));
   const wrapper = mount(AgentLogMonitor, {
     global: { plugins: [ElementPlus], stubs: { teleport: true, ElSelect: true, ElPagination: true, ElDatePicker: true } },
   });

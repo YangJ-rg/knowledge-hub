@@ -75,6 +75,8 @@ export interface AgenticSearchOptions {
   sharedRecalls?: SharedRecalls;
   /** 服务端多意图请求共享预算；不接受客户端传入。 */
   budget?: import('../../intent/intent.types').IntentBudget;
+  pairedWork?: boolean;
+  documentIntent?: boolean;
   toolScope?: 'internal' | 'mcp';
   onBudgetChange?: () => Promise<void>;
   abortSignal?: AbortSignal;
@@ -120,6 +122,7 @@ export interface McpToolCallEvent {
 }
 
 export interface AgenticPlanInput {
+  documentIntent?: boolean;
   query: string;
   user?: RetrievalUserContext;
   previousObservations?: AgenticToolObservation[];

@@ -28,6 +28,14 @@ describe('AgentSecurityService', () => {
     };
   };
 
+  it('preserves long answers while masking credentials and limiting audit previews', () => {
+    const {service} = create();
+    const answer = '文'.repeat(21000) + '🌍 password=abcdefghijk';
+    const result = service.secureResponse({answer} as never);
+    expect((result as {answer:string}).answer).toBe('文'.repeat(21000) + '🌍 password=[REDACTED]');
+    expect(service.redactSecrets(answer)).toHaveLength(100);
+  });
+
   it('records token usage and the full character count before log truncation', async () => {
     const { service, em } = create();
     await service.finishAudit('id', {
