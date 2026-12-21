@@ -653,7 +653,6 @@ async function dispatchQuestion(
   activeTypewriterSessionId = sessionId;
   activeTypewriterMessageId = '';
   lastStreamActivity = Date.now();
-  firstVisibleStart = performance.now();
   scheduleAnswerDeliveryRecovery(visibleUserMessage, runId);
   await nextTick();
   scrollToBottom();
@@ -786,7 +785,6 @@ function hasPendingMcpInputRequest(userMessageId) {
 }
 
 let lastStreamActivity = 0;
-let firstVisibleStart = null;
 function scheduleAnswerDeliveryRecovery(userMessage, runId) {
   stopAnswerDeliveryRecovery();
   let attempt = 0;
@@ -1150,18 +1148,6 @@ function syncCurrentAnswerTypewriter(messageList) {
   const target = getDisplayText(assistant);
   if (target && target !== typewriterTargets.get(messageId)) lastStreamActivity = Date.now();
   if (!messageId || !target) return;
-  if (firstVisibleStart !== null) {
-    const start = firstVisibleStart;
-    firstVisibleStart = null;
-    const id = activeTypewriterSessionId;
-    void nextTick().then(() => requestAnimationFrame(() => {
-      if (document.hidden || String(activeConversation.value?.id) !== id) return;
-      try {
-        sessionStorage.setItem('qa-first-visible:' + getCurrentUserContext().id, String(Math.round(performance.now() - start)));
-      } catch { /* 计时失败不影响回答 */ }
-    }));
-  }
-
   if (activeTypewriterMessageId && activeTypewriterMessageId !== messageId) {
     typewriterContent.value = transferTypewriterProgress(
       typewriterContent.value, activeTypewriterMessageId, messageId, target,

@@ -1,10 +1,11 @@
 <script setup>
-import { stageNames } from '../lib/stageNames';
 import { useLatestRequest, requestJson as fetchJson } from '../lib/requests';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
+  Box,
   Collection,
+  CopyDocument,
   Connection,
   DataAnalysis,
   Delete,
@@ -22,9 +23,6 @@ import { getCurrentUserContext } from '../lib/userContext';
 
 const user = getCurrentUserContext();
 const experiments = ref([]);
-const latency = ref(null);
-const visibleMs = ref(null);
-try { visibleMs.value = sessionStorage.getItem('qa-first-visible:' + user.id); } catch { /* 本地可选指标 */ }
 const seconds = (ms) => ms == null ? '—' : (ms / 1000).toFixed(2) + ' 秒';
 const percentage = (rate) => rate == null ? '—' : (rate * 100).toFixed(1) + '%';
 const selectedId = ref('');
@@ -417,11 +415,6 @@ async function deleteExperiment() {
   }
 }
 
-function handleExperimentCommand(command) {
-  if (command === 'clone') return cloneExperiment();
-  if (command === 'archive') return archiveExperiment();
-}
-
 function openCreateCase() {
   editingCaseId.value = '';
   caseForm.value = createCaseForm();
@@ -652,9 +645,6 @@ function errorMessage(error, fallback) {
 
 onMounted(() => {
   loadExperiments();
-  fetchJson('/api/evaluations/chat-latency')
-    .then((data) => { latency.value = data; })
-    .catch(() => { latency.value = null; });
 });
 function refreshVisible() {
   if (!document.hidden && activeJob.value && !detailLoading.value) void selectExperiment(selectedId.value, true);
@@ -708,25 +698,6 @@ onBeforeUnmount(() => {
       </el-aside>
 
       <el-main v-loading="detailLoading" class="evaluation-main">
-        <section v-if="latency?.count" class="chat-latency">
-          <strong>我的问答 · 最近 {{ latency.count }} 条</strong>
-          <span>首字 P95 {{ seconds(latency.firstTextP95Ms) }}（{{ latency.firstTextCount }} 条）</span>
-          <span>总耗时 P95 {{ seconds(latency.p95Ms) }}</span>
-          <span>10 秒内完成 {{ percentage(latency.within10s) }}</span>
-          <small>按服务端已完成的回答统计</small>
-          <small v-if="visibleMs">本标签页最近一次首字渲染约 {{ seconds(visibleMs) }}</small>
-          <details v-if="latency.stages?.length" style="width:100%">
-            <summary style="cursor:pointer">最近一条有记录的问答 · 阶段耗时</summary>
-            <p>各阶段可能并行执行，起点为本轮问答开始时间。</p>
-            <el-table :data="latency.stages" max-height="320">
-              <el-table-column label="处理阶段" min-width="160">
-                <template #default="{ row }">{{ stageNames[row.name] || row.name }}</template>
-              </el-table-column>
-              <el-table-column prop="offsetMs" label="开始时间（ms）" />
-              <el-table-column prop="durationMs" label="耗时（ms）" />
-            </el-table>
-          </details>
-        </section>
         <el-empty v-if="!selectedExperiment" :image-size="120" description="请先创建或选择一个评估实验" />
 
         <template v-else>
@@ -744,15 +715,8 @@ onBeforeUnmount(() => {
             </div>
             <div class="evaluation-hero-actions">
               <el-button @click="openEditExperiment"><el-icon><EditPen /></el-icon>编辑</el-button>
-              <el-dropdown @command="handleExperimentCommand">
-                <el-button>更多</el-button>
-                <template #dropdown>
-                  <el-dropdown-menu>
-                    <el-dropdown-item command="clone">复制实验</el-dropdown-item>
-                    <el-dropdown-item command="archive" divided>归档实验</el-dropdown-item>
-                  </el-dropdown-menu>
-                </template>
-              </el-dropdown>
+              <el-button @click="cloneExperiment"><el-icon><CopyDocument /></el-icon>复制实验</el-button>
+              <el-button @click="archiveExperiment"><el-icon><Box /></el-icon>归档实验</el-button>
               <el-button type="danger" plain :loading="deletingExperiment" @click="deleteExperiment">
                 <el-icon><Delete /></el-icon>删除实验
               </el-button>
@@ -922,8 +886,7 @@ onBeforeUnmount(() => {
 .experiment-item:hover { background: #f4f8ff; }.experiment-item.active { background: #edf4ff; }
 .experiment-icon { display: grid; width: 30px; height: 30px; place-items: center; color: #2478ff; border-radius: 8px; background: #e8f1ff; }
 .experiment-item-main { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 4px; }.experiment-item-main strong { overflow: hidden; color: #30394a; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }.experiment-item-main small { color: #98a2b3; font-size: 11px; }
-.chat-latency { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; margin-bottom: 18px; color: var(--el-text-color-regular); font-size: 14px; }
-.chat-latency small { color: var(--el-text-color-secondary); }
+.evaluation-hero-actions > .el-button + .el-button { margin-left: 0; }
 .evaluation-main { padding: 28px 34px; }.evaluation-hero { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; padding: 24px 26px; border-radius: 14px; background: linear-gradient(112deg, #f2f7ff 0%, #fff 62%); border: 1px solid #e4edf9; }.evaluation-hero-title { display: flex; gap: 14px; }.evaluation-title-icon { display: grid; flex: 0 0 auto; width: 44px; height: 44px; place-items: center; color: #fff; border-radius: 12px; background: linear-gradient(135deg, #2478ff, #5b9bff); font-size: 22px; }.title-line { display: flex; align-items: center; gap: 10px; }.title-line h2 { margin: 0; color: #263246; font-size: 22px; }.evaluation-hero p { margin: 8px 0 5px; color: #68758a; font-size: 14px; }.evaluation-hero small { color: #99a5b5; }.evaluation-hero-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .evaluation-summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-top: 16px; }.evaluation-summary-grid article { display: flex; min-height: 112px; flex-direction: column; justify-content: center; gap: 8px; padding: 0 19px; border: 1px solid #edf0f5; border-radius: 12px; background: #fff; box-shadow: 0 2px 8px rgba(40, 54, 78, .03); }.evaluation-summary-grid span, .evaluation-summary-grid small { color: #8994a5; font-size: 12px; }.evaluation-summary-grid strong { color: #2a3548; font-size: 22px; }.evaluation-summary-grid strong.latest-run-status.is-success { color: #16a34a; }.evaluation-summary-grid strong.latest-run-status.is-danger { color: #dc2626; }.evaluation-summary-grid strong.latest-run-status.is-warning { color: #d97706; }
 .sync-alert { margin-top: 16px; }.evaluation-content-card { margin-top: 16px; padding: 2px 22px 22px; border: 1px solid #edf0f5; border-radius: 12px; background: #fff; }.table-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0 17px; }.table-toolbar > div:first-child { display: flex; flex-direction: column; gap: 5px; }.table-toolbar strong { color: #29364a; }.table-toolbar span { color: #8a96a8; font-size: 12px; }.toolbar-actions { display: flex; gap: 8px; }.score-guide { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin: 0 0 16px; padding: 12px 14px; border: 1px solid #e4edf9; border-radius: 8px; background: #f8fbff; }.score-guide > div:first-child { display: flex; min-width: 188px; flex-direction: column; gap: 5px; }.score-guide strong { color: #3b4a62; font-size: 13px; }.score-guide span { color: #78869a; font-size: 12px; line-height: 1.45; }.score-guide-items { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }.score-guide-tag { display: inline-flex; align-items: center; gap: 4px; cursor: help; }.langfuse-link { margin-left: 12px; font-size: 13px; vertical-align: middle; }.evaluation-table { border: 1px solid #edf0f5; border-radius: 8px; overflow: hidden; }.hidden-file-input { display: none; }.form-inline { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }.form-inline.three { grid-template-columns: repeat(3, 1fr); }.form-inline :deep(.el-form-item) { min-width: 0; }.run-detail-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; margin-bottom: 16px; color: #667085; }.score-tag { margin: 2px; cursor: help; }.import-error-table { margin-top: 14px; }

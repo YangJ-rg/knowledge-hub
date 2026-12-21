@@ -1,4 +1,3 @@
-import { latencySummary } from './latency';
 import {
   BadRequestException,
   ForbiddenException,
@@ -35,24 +34,6 @@ export class EvaluationService {
     @InjectEntityManager() private readonly em: EntityManager,
     private readonly jobs: EvaluationJobService,
   ) {}
-
-  async chatLatency(userId: string) {
-    const rows: { duration: number; first: number | null; stages?: unknown }[] = await this.em.query(
-      `SELECT m.metadata->'durationMs' AS duration, m.metadata->'firstTextMs' AS first, m.metadata->'stages' AS stages
-       FROM kh_chat_message m JOIN kh_chat_session s ON s.id = m.session_id
-       WHERE s.user_id = $1 AND NOT s.deleted AND m.role = 'assistant'
-         AND jsonb_typeof(m.metadata->'durationMs') = 'number'
-       ORDER BY m.created_at DESC, m.id DESC LIMIT 50`,
-      [userId],
-    );
-    const first = latencySummary(rows.flatMap(row => row.first == null ? [] : [row.first]));
-    return {
-      ...latencySummary(rows.map(row => row.duration)),
-      firstTextP95Ms: first.p95Ms,
-      firstTextCount: first.count,
-      stages: rows.find(row => Array.isArray(row.stages) && row.stages.length)?.stages ?? [],
-    };
-  }
 
   async listExperiments(
     query: QueryEvaluationExperimentDto,

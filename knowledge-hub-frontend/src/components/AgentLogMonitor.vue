@@ -58,6 +58,23 @@ const page = ref(1);
 const size = ref(10);
 const logs = ref([]);
 const total = ref(0);
+const summary = ref(null);
+const p95 = (ms) => (ms == null ? '—' : (ms / 1000).toFixed(2) + ' 秒');
+const performanceCards = computed(() => {
+  const data = summary.value;
+  if (!data) return [];
+  const samples = (count) => (count ? count + ' 条有效样本' : '暂无有效样本');
+  return [
+    { label: '问答请求数', value: data.count, note: '筛选范围内的流式问答' },
+    { label: '首字耗时 P95', value: p95(data.firstTextP95Ms), note: samples(data.firstTextCount) },
+    { label: '总耗时 P95', value: p95(data.p95Ms), note: samples(data.timedCount) },
+    {
+      label: '10 秒内完成率',
+      value: data.within10s == null ? '—' : (data.within10s * 100).toFixed(1) + '%',
+      note: samples(data.timedCount),
+    },
+  ];
+});
 const loading = ref(false);
 const error = ref('');
 const selected = ref(null);
@@ -83,10 +100,12 @@ async function load() {
   try {
     const data = await requestJson('/api/security/agent-audit-logs?' + params, { signal });
     if (signal.aborted) return;
+    summary.value = data.summary ?? null;
     logs.value = data.items;
     total.value = data.total;
   } catch (e) {
     if (signal.aborted) return;
+    summary.value = null;
     logs.value = [];
     total.value = 0;
     error.value = e.message;
@@ -267,6 +286,21 @@ onMounted(load);
       <h2 class="system-list-page-title">Agent日志监控</h2>
       <el-button :icon="Refresh" :loading="loading" @click="load">刷新列表</el-button>
     </header>
+    <section v-if="summary" v-loading="loading" class="performance" aria-label="问答性能统计">
+      <div class="performance-cards">
+        <div v-for="card in performanceCards" :key="card.label" class="performance-card">
+          <span>{{ card.label }}</span>
+          <strong>{{ card.value }}</strong>
+          <small>{{ card.note }}</small>
+        </div>
+      </div>
+      <p>
+        耗时和完成率仅统计已完成且有对应计时的问答。<span
+          v-if="[summary.firstTextCount, summary.timedCount].some((n) => n > 0 && n < 20)"
+          >样本不足 20 条时，P95 等于该组最大值，仅供参考。</span
+        >
+      </p>
+    </section>
     <form class="filters" @submit.prevent="query">
       <el-input v-model="filters.requestId" clearable placeholder="请求 ID" aria-label="请求 ID" />
       <el-input v-model="filters.sessionId" clearable placeholder="会话 ID" aria-label="会话 ID" />
@@ -555,6 +589,55 @@ header,
 }
 .monitor h2 {
   padding: 0;
+}
+.performance {
+  margin-top: 18px;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+.performance-cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+.performance-card {
+  display: grid;
+  gap: 7px;
+  padding: 16px 18px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 12px;
+  background: var(--el-bg-color);
+}
+.performance-card strong {
+  color: var(--el-text-color-primary);
+  font-size: 24px;
+  line-height: 1.25;
+}
+.performance-card small,
+.performance p {
+  font-size: 12px;
+}
+.performance p {
+  margin: 10px 0 0;
+}
+.performance p span {
+  color: var(--el-text-color-regular);
+}
+@media (max-width: 990px) {
+  .performance-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 480px) {
+  .performance-cards {
+    gap: 8px;
+  }
+  .performance-card {
+    padding: 12px 8px;
+  }
+  .performance-card strong {
+    font-size: 18px;
+  }
 }
 .filters {
   display: grid;

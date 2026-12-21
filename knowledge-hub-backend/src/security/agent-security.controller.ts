@@ -17,6 +17,15 @@ import type { AuthenticatedUser } from '../common/security/auth.types';
 import { RBAC_PERMISSIONS } from '../rbac/rbac.types';
 import { AgentAuditLogEntity } from './entities/agent-audit-log.entity';
 
+const emptySummary = {
+  count: 0,
+  timedCount: 0,
+  firstTextCount: 0,
+  firstTextP95Ms: null,
+  p95Ms: null,
+  within10s: null,
+};
+
 @Controller('security/agent-audit-logs')
 export class AgentSecurityController {
   constructor(
@@ -77,7 +86,7 @@ export class AgentSecurityController {
     if (requestId?.trim()) {
       const id = requestId.trim();
       if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id))
-        return { items: [], total: 0, page, pageSize };
+        return { items: [], total: 0, page, pageSize, summary: emptySummary };
       base.id = id;
     }
     if (sessionId?.trim()) base.sessionId = sessionId.trim();
@@ -105,20 +114,65 @@ export class AgentSecurityController {
             : []),
         ]
       : base;
-    const [items, total] = await this.em.findAndCount(AgentAuditLogEntity, {
-      select: [
-        'id',
-        'createdAt',
-        'sessionId',
-        'queryPreview',
-        'latencyMs',
-        'toolCallCount',
-      ],
-      where,
-      order: { createdAt: 'DESC', id: 'DESC' },
-      skip: (page - 1) * pageSize,
-      take: pageSize,
-    });
-    return { items, total, page, pageSize };
+    // 聚合与列表共用权限和筛选条件。用同一次聚合计算分页总数，避免额外扫描。
+    const streaming = "audit.request_type = 'sse_ask'";
+    const completed = streaming + " AND audit.status = 'completed'";
+    const timed = completed + ' AND audit.latency_ms >= 0';
+    const first =
+      "CASE WHEN jsonb_typeof(audit.metadata->'firstTextMs') = 'number' THEN (audit.metadata->>'firstTextMs')::float8 END";
+    const validFirst = completed + ' AND (' + first + ') >= 0';
+    const aggregate = this.em
+      .createQueryBuilder(AgentAuditLogEntity, 'audit')
+      .setFindOptions({ where })
+      .select('COUNT(*)', 'total')
+      .addSelect(`COUNT(*) FILTER (WHERE ${streaming})`, 'count')
+      .addSelect(`COUNT(*) FILTER (WHERE ${timed})`, 'timed')
+      .addSelect(`COUNT(*) FILTER (WHERE ${validFirst})`, 'first_count')
+      .addSelect(
+        `percentile_disc(0.95) WITHIN GROUP (ORDER BY ${first}) FILTER (WHERE ${validFirst})`,
+        'first_p95',
+      )
+      .addSelect(
+        `percentile_disc(0.95) WITHIN GROUP (ORDER BY audit.latency_ms) FILTER (WHERE ${timed})`,
+        'p95',
+      )
+      .addSelect(
+        `COUNT(*) FILTER (WHERE ${timed} AND audit.latency_ms <= 10000)`,
+        'fast',
+      )
+      .getRawOne<Record<string, string | number | null>>();
+    const [items, stats] = await Promise.all([
+      this.em.find(AgentAuditLogEntity, {
+        select: [
+          'id',
+          'createdAt',
+          'sessionId',
+          'queryPreview',
+          'latencyMs',
+          'toolCallCount',
+        ],
+        where,
+        order: { createdAt: 'DESC', id: 'DESC' },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      }),
+      aggregate,
+    ]);
+    const timedCount = Number(stats?.timed ?? 0);
+    return {
+      items,
+      total: Number(stats?.total ?? 0),
+      page,
+      pageSize,
+      summary: {
+        count: Number(stats?.count ?? 0),
+        timedCount,
+        firstTextCount: Number(stats?.first_count ?? 0),
+        firstTextP95Ms:
+          stats?.first_p95 == null ? null : Number(stats.first_p95),
+        p95Ms: stats?.p95 == null ? null : Number(stats.p95),
+        within10s: timedCount ? Number(stats?.fast) / timedCount : null,
+      },
+    };
   }
 }

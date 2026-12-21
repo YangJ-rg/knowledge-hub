@@ -80,3 +80,35 @@ it('toggles all six output metrics independently of the final answer', async () 
     vi.unstubAllGlobals();
   }
 });
+
+it('updates the four cards with the applied filter and distinguishes zero from missing samples', async () => {
+  const fetch = vi.fn(async url => ({
+    ok: true, json: async () => ({
+      items:[], total:0,
+      summary: url.includes('keyword=demo')
+        ? { count:0, timedCount:0, firstTextCount:0, p95Ms:null, firstTextP95Ms:null, within10s:null }
+        : { count:3, timedCount:2, firstTextCount:1, p95Ms:31580, firstTextP95Ms:20540, within10s:0 },
+    }),
+  }));
+  vi.stubGlobal('fetch', fetch);
+  const wrapper = mount(AgentLogMonitor, {
+    global:{plugins:[ElementPlus],stubs:{teleport:true,ElSelect:true,ElPagination:true,ElDatePicker:true}},
+  });
+  try {
+    await flushPromises();
+    const values = () => wrapper.findAll('.performance-card strong').map(node => node.text());
+    expect(values()).toEqual(['3','20.54 秒','31.58 秒','0.0%']);
+    expect(wrapper.get('.performance').text()).toContain('仅供参考');
+    await wrapper.get('input[aria-label="问题摘要或用户 ID"]').setValue('demo');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(values()).toEqual(['0','—','—','—']);
+    expect(wrapper.get('.performance').text()).not.toContain('仅供参考');
+    await wrapper.get('.filter-buttons button:last-child').trigger('click');
+    await flushPromises();
+    expect(values()[0]).toBe('3');
+  } finally {
+    wrapper.unmount();
+    vi.unstubAllGlobals();
+  }
+});
