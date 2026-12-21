@@ -26,7 +26,7 @@ describe('AgenticRetrievalService', () => {
     const service = new AgenticRetrievalService({plan} as never, {execute} as never,
       {judge} as never, {rank:()=>[]} as never, createConfigService());
     const budget = {toolCalls:0,mcpCalls:0,maxToolCalls:6};
-    const options = {topK:5,recallK:20,sharedRecalls:new Map(),budget,pairedWork:true,toolScope:'internal' as const};
+    const options = {topK:5,recallK:20,sharedRecalls:new Map(),budget,documentCount:2,toolScope:'internal' as const};
     await Promise.all(['唐帅做什么工作','杨家做什么工作'].map(q=>service.retrieve(q,options)));
     expect(plan).toHaveBeenCalledTimes(2);
     expect(budget.toolCalls).toBe(5);

@@ -1,3 +1,4 @@
+import { initialTools } from './document-plan';
 import { isStandaloneLookup } from '../utils/named-entity-lookup';
 import {
   PromptTokenBudget,
@@ -71,12 +72,23 @@ export class AgenticPlannerService {
   }
 
   async plan(input: AgenticPlanInput): Promise<AgenticRound> {
+    const hint = input.documentPlan;
+    if (hint?.complexity === 'simple' &&
+        !input.previousObservations?.length && !input.mcpTools?.length) {
+      return {
+        round: 1,
+        steps: initialTools(hint).slice(0, this.maxToolsPerRound()).map(tool => ({
+          tool, query: input.query, reason: '复用已校验的文档任务检索策略',
+          expectedEvidence: hint.requiredFacts.join('、'),
+        })),
+      };
+    }
     // 无外部候选且能覆盖三路时，首轮无需模型选择工具。补检仍由原 Planner 决策。
     if (
       !input.previousObservations?.length &&
       !input.mcpTools?.length &&
       this.maxToolsPerRound() >= 3 &&
-      (isStandaloneLookup(input.query) || this.directDocument(input))
+      !input.documentPlan && (isStandaloneLookup(input.query) || this.directDocument(input))
     )
       return this.rulePlan(input);
     if (!this.canUseLlm()) return this.rulePlan(input);

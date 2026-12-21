@@ -1,3 +1,4 @@
+import type { DocumentPlan } from './document-plan';
 import type {
   RetrievalCandidate,
   RetrievalUserContext,
@@ -75,7 +76,8 @@ export interface AgenticSearchOptions {
   sharedRecalls?: SharedRecalls;
   /** 服务端多意图请求共享预算；不接受客户端传入。 */
   budget?: import('../../intent/intent.types').IntentBudget;
-  pairedWork?: boolean;
+  documentCount?: number;
+  documentPlan?: DocumentPlan;
   documentIntent?: boolean;
   toolScope?: 'internal' | 'mcp';
   onBudgetChange?: () => Promise<void>;
@@ -122,6 +124,7 @@ export interface McpToolCallEvent {
 }
 
 export interface AgenticPlanInput {
+  documentPlan?: DocumentPlan;
   documentIntent?: boolean;
   query: string;
   user?: RetrievalUserContext;

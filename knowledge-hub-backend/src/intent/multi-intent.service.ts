@@ -1,3 +1,4 @@
+import type { DocumentPlan } from '../retrieval/agentic/document-plan';
 import { measureStage } from '../observability/stage-timing';
 import { PromptBudgetExceededError } from '../prompts/token-budget';
 import { InjectEntityManager } from '@nestjs/typeorm';
@@ -68,8 +69,8 @@ export class MultiIntentService {
   ) {}
 
   /** @description 普通请求解析为计划，单意图返回 null 以保持原有流式体验。 */
-  async tryRun(dto: AskDocumentDto, options: IntentOptions) {
-    const plan = await this.parsePlan(dto, options);
+  async tryRun(dto: AskDocumentDto, options: IntentOptions, onDocumentLookup?: (plan?: DocumentPlan) => void) {
+    const plan = await this.parsePlan(dto, options, onDocumentLookup);
     if (!plan) return null;
     return this.runPlan(dto, plan, options);
   }
@@ -82,7 +83,7 @@ export class MultiIntentService {
   parsePlan(
     dto: AskDocumentDto,
     options: Pick<IntentOptions, 'context' | 'rewrittenQuery' | 'signal'>,
-    onDocumentLookup?: () => void,
+    onDocumentLookup?: (plan?: DocumentPlan) => void,
   ) {
     const direct = this.directPlan(dto);
     if (direct) return Promise.resolve(direct);
@@ -358,9 +359,12 @@ export class MultiIntentService {
         },
         {
           budget,
-          pairedWork: !dto.skillId && plan.tasks.length === 2 && plan.tasks.every(t =>
-            t.type === 'knowledge_query' && !t.dependsOn.length &&
-            t.input.text === t.sourceText + '做什么工作' && /^[\p{Script=Han}]{2,4}$/u.test(t.sourceText)),
+          documentPlan: task.type === 'knowledge_query' && !inputs.length && !dto.skillId
+            ? task.retrievalPlan : undefined,
+          documentCount: task.type === 'knowledge_query' && !task.dependsOn.length
+            ? plan.tasks.filter(t => t.type === 'knowledge_query' &&
+                t.parameters.scope !== 'code' && !t.dependsOn.length).length
+            : undefined,
           documentIntent: task.type === 'knowledge_query' && !inputs.length && !dto.skillId,
           sharedRecalls,
           onBudgetChange: saveBudget,

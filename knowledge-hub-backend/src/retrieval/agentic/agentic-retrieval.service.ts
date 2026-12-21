@@ -87,9 +87,14 @@ export class AgenticRetrievalService {
         )
       : allAvailableMcpTools;
 
-    // 两人职责共享六次预算。各自先做关键词和语义检索，只给缺证者追加图谱。
-    let graphFallback: AgenticToolStep | undefined;
-    const paired = options.pairedWork && options.toolScope === 'internal' && this.maxRounds > 1;
+    const documentPlan = !availableMcpTools.length && options.toolScope !== 'mcp' &&
+      options.documentPlan?.entities.every(entity => query.includes(entity))
+      ? options.documentPlan : undefined;
+    const width = Math.max(1, options.documentCount ?? 1);
+    const limit = Math.min(options.budget?.maxToolCalls ?? Infinity, this.security?.limits.maxToolCalls ?? 6);
+    // 每个并发文档任务预留首轮额度，补检只使用该任务可用的剩余额度。
+    const quota = options.toolScope === 'internal' && width > 1 ? Math.max(1, Math.floor(limit / width)) : limit;
+    let deferredStep: AgenticToolStep | undefined;
     for (let round = 1; round <= this.maxRounds; round++) {
       options.abortSignal?.throwIfAborted();
       const mcpTools = availableMcpTools;
@@ -105,24 +110,29 @@ export class AgenticRetrievalService {
       ) {
         void this.executor.warmEmbedding(query).catch(() => undefined);
       }
-      const plan = graphFallback
-        ? { steps: [graphFallback] }
+      const plan = deferredStep
+        ? { steps: [deferredStep] }
         : await measureStage('agent.planner', () => this.planner.plan({
         query,
         user: options.user,
+        documentPlan,
         documentIntent: options.documentIntent && options.toolScope !== 'mcp',
         previousObservations: observations,
         mcpTools,
       }), round);
-      const supplemental = Boolean(graphFallback);
-      if (paired && round === 1 && plan.steps.length === 3 &&
-          ['keyword_search','semantic_search','graph_search'].every(tool =>
-            plan.steps.some(step => step.tool === tool && step.query === query))) {
-        graphFallback = plan.steps.find(step => step.tool === 'graph_search');
-        plan.steps = plan.steps.filter(step => step !== graphFallback);
+      const supplemental = Boolean(deferredStep);
+      // 只延后无依赖的内部步骤。简单计划按建议顺序执行，旧的独立文档任务按原顺序执行。
+      const staged = documentPlan ? documentPlan.complexity === 'simple'
+        : width > 1 && options.toolScope === 'internal';
+      if (staged && round === 1 && this.maxRounds > 1 && quota >= 3 &&
+          plan.steps.length === 3 && !mcpTools.length &&
+          ['keyword_search', 'semantic_search', 'graph_search'].every(tool =>
+            plan.steps.some(step => step.tool === tool && step.query === query && !step.dependsOn?.length))) {
+        deferredStep = plan.steps[2];
+        plan.steps = plan.steps.slice(0, 2);
       }
       const roundObservations: AgenticToolObservation[] = [];
-      const maxToolCalls = this.security?.limits.maxToolCalls ?? 6;
+      const maxToolCalls = quota;
       const remainingBudget = Math.max(0, maxToolCalls - toolCallCount);
       const shared = options.sharedRecalls;
       const keys = new Map<AgenticToolStep, string>();
@@ -149,7 +159,7 @@ export class AgenticRetrievalService {
           if (options.budget) {
             if (
               options.budget.toolCalls >=
-              Math.min(options.budget.maxToolCalls, maxToolCalls)
+              limit
             )
               return false;
             if (mcpTool && options.budget.mcpCalls >= 1) return false;
@@ -318,9 +328,10 @@ export class AgenticRetrievalService {
         topK: options.topK,
         candidates,
         observations,
-        pairedWork: Boolean(graphFallback),
+        documentPlan,
+        hasFallback: Boolean(deferredStep),
         terminal: supplemental || round >= this.maxRounds || toolCallCount >= maxToolCalls ||
-          !!(options.budget && options.budget.toolCalls >= Math.min(options.budget.maxToolCalls, maxToolCalls)),
+          !!(options.budget && options.budget.toolCalls >= limit),
       }), round);
 
       rounds.push({
@@ -333,9 +344,7 @@ export class AgenticRetrievalService {
       if (supplemental || decision.sufficient) break;
       if (toolCallCount >= maxToolCalls) break;
       // 并行子任务共享预算，耗尽后再调用 Planner 也无法执行补检。
-      if (options.budget && options.budget.toolCalls >= Math.min(
-        options.budget.maxToolCalls, maxToolCalls,
-      )) break;
+      if (options.budget && options.budget.toolCalls >= limit) break;
     }
 
     this.logger.log(

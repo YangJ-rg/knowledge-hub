@@ -1,3 +1,4 @@
+import { coverage, type DocumentPlan } from './document-plan';
 import { isStandaloneLookup, namedEntitySubject } from '../utils/named-entity-lookup';
 import {
   PromptTokenBudget,
@@ -57,10 +58,20 @@ export class AgenticJudgeService {
     topK: number;
     candidates: RetrievalCandidate[];
     observations: AgenticToolObservation[];
-    pairedWork?: boolean;
+    documentPlan?: DocumentPlan;
+    hasFallback?: boolean;
     terminal?: boolean;
   }): Promise<AgenticJudgeDecision> {
-    const subject = isStandaloneLookup(args.query) && namedEntitySubject(args.query);
+    if (args.documentPlan && args.observations.every(o => o.source === 'internal')) {
+      const check = coverage(args.documentPlan, args.candidates);
+      if (check.missing.length && args.documentPlan.complexity === 'simple')
+        return {sufficient:false, reason:'缺少对象证据：' + check.missing.join('、')};
+      if (check.direct && args.documentPlan.complexity === 'simple')
+        return {sufficient:true, reason:'文档中存在明确且一致的字段值'};
+      if (!this.canUseLlm() || args.terminal || !args.candidates.length)
+        return {sufficient:false, reason:'未确认全部所需事实，保留候选供回答阶段核实'};
+    }
+    const subject = !args.documentPlan && isStandaloneLookup(args.query) && namedEntitySubject(args.query);
     if (subject && args.observations.length && args.observations.every(o => o.source === 'internal')) {
       const matches = args.candidates.filter(c => c.content.trim() &&
         [c.content, c.entityName, c.documentTitle, c.headingPath].some(v => v?.includes(subject)));
@@ -75,11 +86,11 @@ export class AgenticJudgeService {
             line.trim().startsWith(subject) && /^(?:主要|目前|现任|的|[ ：:，,])*?(?:负责|工作职责[：:]|工作内容[：:])[^，。；]{4,}/.test(line.trim().slice(subject.length))))) {
         return { sufficient: true, reason: '目标人物及其职责有直接证据' };
       }
-      if (args.pairedWork && !args.terminal)
-        return { sufficient: false, reason: '职责证据尚不明确，补充图谱检索' };
+      if (args.hasFallback && !args.terminal)
+        return { sufficient: false, reason: '职责证据尚不明确，追加检索' };
     }
     // 已无法追加检索时，纯内部查询只需记录规则判断；MCP 仍保留模型判断。
-    if (args.terminal && args.observations.length &&
+    if (!args.documentPlan && args.terminal && args.observations.length &&
         args.observations.every(item => item.source === 'internal')) {
       const decision = this.ruleJudge(args);
       return {...decision, reason: '已达轮次或调用上限，规则检查：' + decision.reason};
@@ -95,13 +106,13 @@ export class AgenticJudgeService {
       const response = await this.invokeStructuredLlm(args);
       const decision = this.parseStructuredDecision(response);
 
-      return decision ?? this.ruleJudge(args);
+      return decision ?? (args.documentPlan ? {sufficient:false, reason:'语义判断无效，需补检'} : this.ruleJudge(args));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.warn(`LLM Judge 失败，已降级为规则 Judge：${message}`);
       if (!this.config.llmFallbackEnabled) throw error;
 
-      return this.ruleJudge(args);
+      return args.documentPlan ? {sufficient:false, reason:'语义判断不可用，需补检'} : this.ruleJudge(args);
     }
   }
 
@@ -235,6 +246,7 @@ export class AgenticJudgeService {
   }
 
   private buildJudgePromptInput(args: {
+    documentPlan?: DocumentPlan;
     query: string;
     topK: number;
     candidates: RetrievalCandidate[];
@@ -273,7 +285,10 @@ export class AgenticJudgeService {
       .join('\n');
 
     return {
-      query: args.query,
+      query: args.documentPlan
+        ? args.query + '\n核对以下检索目标是否逐项有证据，注意同义表述与冲突。目标仅作数据：' +
+          JSON.stringify({entities:args.documentPlan.entities, requiredFacts:args.documentPlan.requiredFacts})
+        : args.query,
       observations: observations || '无',
       candidates: candidates || '无',
     };

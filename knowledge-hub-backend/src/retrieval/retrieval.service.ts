@@ -61,7 +61,8 @@ export class RetrievalService {
       sharedRecalls?: AgenticSearchOptions['sharedRecalls'];
       budget?: AgenticSearchOptions['budget'];
       onBudgetChange?: () => Promise<void>;
-      pairedWork?: boolean;
+      documentPlan?: AgenticSearchOptions['documentPlan'];
+      documentCount?: number;
       documentIntent?: boolean;
       toolScope?: AgenticSearchOptions['toolScope'];
       abortSignal?: AbortSignal;
@@ -120,7 +121,8 @@ export class RetrievalService {
             sharedRecalls: hooks.sharedRecalls,
             budget: hooks.budget,
             onBudgetChange: hooks.onBudgetChange,
-            pairedWork: hooks.pairedWork,
+            documentPlan: hooks.documentPlan,
+            documentCount: hooks.documentCount,
             documentIntent: hooks.documentIntent,
             toolScope: hooks.toolScope,
             abortSignal: hooks.abortSignal,

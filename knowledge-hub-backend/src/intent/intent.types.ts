@@ -1,3 +1,4 @@
+import { documentPlanSchema } from '../retrieval/agentic/document-plan';
 import { z } from 'zod';
 import type {
   AskDocumentResponse,
@@ -22,6 +23,7 @@ export const taskSchema = z.discriminatedUnion('type', [
     .object({
       ...common,
       type: z.literal('knowledge_query'),
+      retrievalPlan: documentPlanSchema.optional(),
       parameters: z
         .object({ scope: z.enum(['document', 'code']).optional() })
         .strict(),
