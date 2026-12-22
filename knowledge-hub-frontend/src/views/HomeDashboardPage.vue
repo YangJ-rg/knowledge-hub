@@ -8,19 +8,9 @@ import {
 import { graphic, init, use } from 'echarts/core';
 import { CanvasRenderer } from 'echarts/renderers';
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
-import {
-  Collection,
-  Document,
-  Files,
-  Promotion,
-  Search,
-  User,
-} from '@element-plus/icons-vue';
-import {
-  getDocumentCategoryChartColor,
-  getDocumentCategoryTagStyle,
-  getDocumentCategoryTagType,
-} from '../lib/documentCategory';
+import { Collection, Document, Promotion } from '@element-plus/icons-vue';
+import { Files, FilePlus2, MessagesSquare, Search, UsersRound } from '@lucide/vue';
+import { getDocumentCategoryChartColor } from '../lib/documentCategory';
 import AppHeader from '../components/AppHeader.vue';
 
 use([
@@ -33,11 +23,11 @@ use([
 ]);
 
 const cardIcons = {
-  documentTotal: Document,
-  todayDocuments: Files,
-  qaTotal: Collection,
+  documentTotal: Files,
+  todayDocuments: FilePlus2,
+  qaTotal: MessagesSquare,
   searchTotal: Search,
-  activeUsers: User,
+  activeUsers: UsersRound,
 };
 
 const trendRanges = [
@@ -137,18 +127,6 @@ function operationTone(type) {
   return 'info';
 }
 
-function getCategoryColor(item) {
-  return getDocumentCategoryChartColor(item);
-}
-
-function getCategoryType(item) {
-  return getDocumentCategoryTagType(item);
-}
-
-function getCategoryStyle(item) {
-  return getDocumentCategoryTagStyle(item);
-}
-
 function getTrendAxisInterval() {
   if (activeTrendRange.value === '7d') return 0;
   if (activeTrendRange.value === '30d') return 4;
@@ -185,10 +163,10 @@ function renderTrendChart() {
       valueFormatter: (value) => `${formatNumber(value)} 次`,
     },
     grid: {
-      top: 18,
-      right: 18,
-      bottom: 28,
-      left: 42,
+      top: 14,
+      right: 22,
+      bottom: 10,
+      left: 8,
       containLabel: true,
     },
     xAxis: {
@@ -198,8 +176,10 @@ function renderTrendChart() {
       axisLine: { lineStyle: { color: '#e8edf4' } },
       axisTick: { show: false },
       axisLabel: {
-        color: '#8a96a8',
+        color: '#697d97',
         interval: getTrendAxisInterval(),
+        hideOverlap: true,
+        margin: 12,
       },
     },
     yAxis: {
@@ -208,16 +188,17 @@ function renderTrendChart() {
       splitLine: {
         lineStyle: { color: '#e8edf4', type: 'dashed' },
       },
-      axisLabel: { color: '#8a96a8' },
+      axisLabel: { color: '#697d97' },
     },
     series: [
       {
         name: '访问趋势',
         type: 'line',
-        smooth: true,
+        smooth: 0.25,
+        showSymbol: false,
         symbol: 'circle',
         symbolSize: 7,
-        lineStyle: { width: 3 },
+        lineStyle: { width: 2.5, color: '#337dff' },
         itemStyle: {
           color: '#ffffff',
           borderColor: '#2478ff',
@@ -241,7 +222,7 @@ function renderCategoryChart() {
   const categories = overview.value.categories.map((item) => ({
     name: item.label,
     value: Number(item.value ?? 0),
-    itemStyle: { color: getCategoryColor(item) },
+    itemStyle: { color: getDocumentCategoryChartColor(item) },
   }));
 
   categoryChart.setOption({
@@ -250,15 +231,16 @@ function renderCategoryChart() {
       backgroundColor: 'rgba(17, 25, 40, 0.92)',
       borderWidth: 0,
       textStyle: { color: '#fff' },
+      renderMode: 'richText',
+      confine: true,
       formatter: ({ name, value, percent }) =>
-        `${name}<br/>${formatNumber(value)} 篇 (${percent}%)`,
+        `${name}\n${formatNumber(value)} 篇 (${percent}%)`,
     },
     title: {
       text: formatNumber(documentTotal.value),
       subtext: '文档总数',
-      left: '36%',
+      left: 'center',
       top: 'center',
-      textAlign: 'center',
       textStyle: {
         color: '#202939',
         fontSize: 20,
@@ -273,14 +255,15 @@ function renderCategoryChart() {
       {
         name: '文档分类占比',
         type: 'pie',
-        radius: ['54%', '76%'],
-        center: ['36%', '50%'],
+        radius: ['66%', '88%'],
+        center: ['50%', '50%'],
         avoidLabelOverlap: true,
         label: { show: false },
         labelLine: { show: false },
         itemStyle: {
           borderColor: '#fff',
-          borderWidth: 4,
+          borderWidth: 3,
+          borderRadius: 5,
         },
         data: categories,
       },
@@ -314,9 +297,9 @@ onUnmounted(() => {
     <el-container class="dashboard-workspace">
       <el-main v-loading="loading" class="dashboard-main">
         <section class="metric-grid">
-          <article v-for="card in overview.cards" :key="card.key" class="metric-card">
+          <article v-for="card in overview.cards" :key="card.key" class="metric-card" :data-metric="card.key">
             <div class="metric-icon">
-              <el-icon size="26"><component :is="cardIcons[card.key] || Document" /></el-icon>
+              <component :is="cardIcons[card.key] || Files" :size="22" aria-hidden="true" />
             </div>
             <div>
               <span>{{ card.label }}</span>
@@ -335,17 +318,17 @@ onUnmounted(() => {
                 <strong>访问趋势</strong>
                 <span>{{ activeTrendSubtitle }}</span>
               </div>
-              <el-button-group>
-                <el-button
+              <div class="trend-switch" role="group" aria-label="访问趋势时间范围">
+                <button
                   v-for="range in trendRanges"
                   :key="range.key"
-                  :type="activeTrendRange === range.key ? 'primary' : ''"
-                  size="small"
+                  type="button"
+                  :aria-pressed="activeTrendRange === range.key"
                   @click="switchTrendRange(range.key)"
                 >
                   {{ range.label }}
-                </el-button>
-              </el-button-group>
+                </button>
+              </div>
             </div>
             <div ref="trendChartRef" class="echarts-trend" role="img" aria-label="访问趋势" />
           </article>
@@ -354,21 +337,18 @@ onUnmounted(() => {
             <div class="panel-heading">
               <div class="panel-title">
                 <strong>文档分类占比</strong>
-                <span>按文档分类实时统计</span>
+                <span>共 {{ overview.categories.length }} 个分类</span>
               </div>
             </div>
             <div class="category-content">
               <div ref="categoryChartRef" class="echarts-category" role="img" aria-label="文档分类占比" />
               <div class="category-list">
+                <span v-if="!overview.categories.length && !loading">暂无分类数据</span>
                 <div v-for="item in overview.categories" :key="item.label" class="category-item">
-                  <el-tag
-                    :type="getCategoryType(item)"
-                    effect="light"
-                    class="category-label-tag"
-                    :style="getCategoryStyle(item)"
-                  >
+                  <span :title="item.label">
+                    <i :style="{ backgroundColor: getDocumentCategoryChartColor(item) }" />
                     {{ item.label }}
-                  </el-tag>
+                  </span>
                   <b>{{ formatNumber(item.value) }}</b>
                   <em>{{ item.percentage.toFixed(2) }}%</em>
                 </div>
@@ -381,15 +361,15 @@ onUnmounted(() => {
           <div class="panel-heading">
             <div class="panel-title">
               <strong>近期操作记录</strong>
-              <span>仅展示当前账户的上传、发布、更新与问答动态</span>
+              <span>仅当前账户</span>
             </div>
           </div>
 
-          <el-table :data="overview.recentOperations" height="100%" row-key="operationTime">
-            <el-table-column label="操作时间" width="190">
+          <el-table :data="overview.recentOperations" empty-text="暂无操作记录">
+            <el-table-column label="操作时间" width="166">
               <template #default="{ row }">{{ formatDate(row.operationTime) }}</template>
             </el-table-column>
-            <el-table-column label="操作用户" width="130" prop="operatorName" />
+            <el-table-column label="操作用户" width="112" prop="operatorName" show-overflow-tooltip />
             <el-table-column label="操作类型" width="130">
               <template #default="{ row }">
                 <el-tag :type="operationTone(row.operationType)" effect="light">
@@ -398,10 +378,14 @@ onUnmounted(() => {
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="操作内容" min-width="320" prop="operationContent" show-overflow-tooltip />
-            <el-table-column label="相关文档" min-width="180">
+            <el-table-column label="操作内容" min-width="270" show-overflow-tooltip>
               <template #default="{ row }">
-                <span class="related-link">{{ row.relatedTitle || '-' }}</span>
+                {{ row.operationContent?.replace(/^通过AI问答获得了答案[：:]\s*/, '') }}
+              </template>
+            </el-table-column>
+            <el-table-column label="相关文档" min-width="200" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span class="related-title">{{ row.relatedTitle || '—' }}</span>
               </template>
             </el-table-column>
           </el-table>

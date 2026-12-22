@@ -1,11 +1,11 @@
 <script setup>
 import { useLatestRequest, requestJson as fetchJson } from '../lib/requests';
 import { computed, onMounted, ref, watch } from 'vue';
+import { Flame } from '@lucide/vue';
 import { ElMessage } from 'element-plus';
 import {
-  ArrowDown,
+  Operation,
   Clock,
-  Collection,
   Document,
   Folder,
   Grid,
@@ -23,9 +23,9 @@ import { renderMarkdown as renderMarkdownPreview } from '../lib/markdownPreview'
 import { getCurrentUserContext, withUserContextUrl } from '../lib/userContext';
 import AppHeader from '../components/AppHeader.vue';
 
-const sidebarItems = [
+const searchTabs = [
   { key: 'history', label: '搜索历史', icon: Clock },
-  { key: 'hot', label: '热门搜索', icon: Collection },
+  { key: 'hot', label: '热门搜索', icon: Flame },
 ];
 
 const fileTypeOptions = [
@@ -57,14 +57,17 @@ const sortOptions = [
   { label: '更新时间排序', value: 'updatedAt' },
 ];
 
-const activeSidebar = ref('history');
+const activeTab = ref('');
 const query = ref('');
 const loading = ref(false);
-const advancedVisible = ref(true);
+const advancedVisible = ref(false);
 const fileTypeFilter = ref('');
 const timeFilter = ref('');
 const categoryFilter = ref('');
 const permissionFilter = ref('');
+const filterCount = computed(() =>
+  [fileTypeFilter.value, timeFilter.value, categoryFilter.value, permissionFilter.value].filter(Boolean).length,
+);
 const sortBy = ref('relevance');
 const viewMode = ref('list');
 const results = ref([]);
@@ -91,13 +94,24 @@ watch([viewMode, sortBy, advancedVisible], ([view, sort, filters]) => {
 const hotSearches = computed(() => {
   const countMap = new Map();
   for (const item of searchHistory.value) {
-    countMap.set(item.keyword, (countMap.get(item.keyword) ?? 0) + 1);
+    countMap.set(item.keyword, (countMap.get(item.keyword) ?? 0) + (item.count || 1));
   }
   return [...countMap.entries()]
     .map(([keyword, count]) => ({ keyword, count }))
     .sort((a, b) => b.count - a.count)
     .slice(0, 6);
 });
+const shortcuts = computed(() => activeTab.value === 'hot' ? hotSearches.value : searchHistory.value);
+
+function clearSearch() {
+  latestRequest();
+  loading.value = false;
+  searched.value = false;
+  searchError.value = '';
+  results.value = [];
+  activeTab.value = '';
+}
+
 const activeDocumentMarkdownHtml = computed(() => {
   return renderMarkdownPreview(
     activeDocument.value?.content || '暂无正文内容',
@@ -134,6 +148,7 @@ async function runSearch(keyword = query.value) {
   }
 
   if (loading.value && pendingSearch === text) return;
+  activeTab.value = '';
   pendingSearch = text;
   searchError.value = '';
   query.value = text;
@@ -281,8 +296,10 @@ function deduplicateSearchResults(rows) {
 
 
 function rememberSearch(text) {
+  const previous = searchHistory.value.find((item) => item.keyword === text);
+  const count = previous ? (previous.count || 1) + 1 : 1;
   const next = [
-    { keyword: text, time: new Date().toISOString() },
+    { keyword: text, time: new Date().toISOString(), count },
     ...searchHistory.value.filter((item) => item.keyword !== text),
   ].slice(0, 20);
   searchHistory.value = next;
@@ -447,200 +464,193 @@ onMounted(() => {
   <el-container class="app-shell">
     <AppHeader active="search" />
 
-    <el-container class="smart-search-workspace">
-      <el-aside class="smart-search-sidebar" width="176px">
-        <h1>智能搜索</h1>
-        <button
-          v-for="item in sidebarItems"
-          :key="item.key"
-          type="button"
-          class="smart-search-side-item"
-          :class="{ active: activeSidebar === item.key }"
-          @click="activeSidebar = item.key"
-        >
-          <el-icon :size="18"><component :is="item.icon" /></el-icon>
-          <span>{{ item.label }}</span>
-        </button>
-
-        <div v-if="activeSidebar === 'history'" class="smart-search-side-panel">
-          <div class="side-panel-title">
-            <span>最近搜索</span>
-            <el-button v-if="searchHistory.length" text type="primary" @click="clearHistory">清空</el-button>
-          </div>
-          <button
-            v-for="item in searchHistory"
-            :key="`${item.keyword}-${item.time}`"
-            type="button"
-            class="search-chip-row"
-            @click="runSearch(item.keyword)"
-          >
-            <span>{{ item.keyword }}</span>
-            <time>{{ formatDate(item.time) }}</time>
-          </button>
-          <el-empty v-if="!searchHistory.length" description="暂无搜索历史" :image-size="54" />
+    <el-main class="smart-search-main" :class="{ 'is-start': !searched }">
+      <section class="smart-search-panel">
+        <header v-if="!searched" class="search-intro">
+          <svg viewBox="0 0 140 112" width="140" height="112" aria-hidden="true">
+            <defs>
+              <linearGradient id="search-folder" x2="0.3" y2="1">
+                <stop stop-color="#68b3ff" />
+                <stop offset="1" stop-color="#2565ed" />
+              </linearGradient>
+            </defs>
+            <ellipse cx="69" cy="99" rx="55" ry="6" fill="#dfeaff" />
+            <path d="M17 82V32q0-8 8-8h20l10 10h43q8 0 8 8v40z" fill="#3c80ec" />
+            <rect x="38" y="17" width="66" height="65" rx="7" fill="#b7daff" transform="rotate(9 71 49)" />
+            <rect x="31" y="14" width="64" height="67" rx="7" fill="white" stroke="#c8e2ff" stroke-width="2" />
+            <path d="M43 27h22m-22 10h38" stroke="#b0d3ff" stroke-width="4" stroke-linecap="round" />
+            <path d="M17 87 11 53q-1-7 7-7h78q7 0 8 7l5 39H25q-7 0-8-5" fill="url(#search-folder)" />
+            <path d="m107 78 17 18" stroke="#295ad4" stroke-width="10" stroke-linecap="round" />
+            <circle cx="94" cy="65" r="23" fill="#caefff" fill-opacity=".92" stroke="white" stroke-width="6" />
+            <path d="M82 64q1-10 11-11" stroke="white" stroke-width="4" fill="none" stroke-linecap="round" />
+            <path d="M119 10q1 10 10 11-9 1-10 11-1-10-10-11 9-1 10-11" fill="#52c8ca" />
+          </svg>
+          <h1>搜索知识库</h1>
+        </header>
+        <div class="smart-search-bar">
+          <el-input
+            v-model="query"
+            clearable
+            size="large"
+            placeholder="输入文件名或正文关键词"
+            aria-label="搜索知识库"
+            :prefix-icon="Search"
+            @input="value => { if (!value && searched) clearSearch(); }"
+            @keyup.enter="runSearch()"
+          />
+          <el-button type="primary" size="large" :loading="loading" @click="runSearch()">搜索</el-button>
         </div>
-
-        <div v-if="activeSidebar === 'hot'" class="smart-search-side-panel">
-          <div class="side-panel-title">
-            <span>热门搜索</span>
-          </div>
+        <div class="search-tools">
           <button
-            v-for="item in hotSearches"
+            v-for="tab in searchTabs"
+            :key="tab.key"
+            type="button"
+            :aria-expanded="activeTab === tab.key"
+            @click="activeTab = activeTab === tab.key ? '' : tab.key"
+          >
+            <component :is="tab.icon" aria-hidden="true" />
+            {{ tab.label }}
+          </button>
+          <button type="button" :aria-expanded="advancedVisible" @click="advancedVisible = !advancedVisible">
+            <Operation aria-hidden="true" />
+            高级搜索<span v-if="filterCount">({{ filterCount }})</span>
+          </button>
+        </div>
+        <div v-if="activeTab" class="search-shortcuts">
+          <span v-if="!shortcuts.length">{{ activeTab === 'hot' ? '暂无热门搜索' : '暂无搜索历史' }}</span>
+          <button
+            v-for="item in shortcuts"
             :key="item.keyword"
             type="button"
-            class="search-chip-row"
+            :title="item.time ? formatDate(item.time) : item.keyword"
             @click="runSearch(item.keyword)"
           >
-            <span>{{ item.keyword }}</span>
-            <b>{{ item.count }}</b>
+            {{ item.keyword }}<small v-if="activeTab === 'hot'"> · {{ item.count }} 次</small>
           </button>
-          <el-empty v-if="!hotSearches.length" description="暂无热门搜索" :image-size="54" />
+          <el-button v-if="activeTab === 'history' && shortcuts.length" link type="primary" @click="clearHistory">清空历史</el-button>
         </div>
-      </el-aside>
-
-      <el-main class="smart-search-main">
-        <section class="smart-search-panel">
-          <div class="smart-search-bar">
-            <el-input
-              v-model="query"
-              clearable
-              size="large"
-              placeholder="请输入关键词搜索知识库..."
-              :prefix-icon="Search"
-              @keyup.enter="runSearch()"
-            />
-            <el-button type="primary" size="large" :loading="loading" @click="runSearch()">搜索</el-button>
-            <el-button text class="advanced-toggle" @click="advancedVisible = !advancedVisible">
-              高级搜索
-              <el-icon><ArrowDown /></el-icon>
-            </el-button>
-          </div>
-
-          <div v-show="advancedVisible" class="smart-search-filters">
-            <label>
-              <span>文件类型：</span>
-              <el-select v-model="fileTypeFilter" placeholder="全部类型">
-                <el-option
-                  v-for="item in fileTypeOptions"
-                  :key="item.value"
-                  :label="item.label"
-                  :value="item.value"
-                />
-              </el-select>
-            </label>
-            <label>
-              <span>更新时间：</span>
-              <el-select v-model="timeFilter" placeholder="全部时间">
-                <el-option
-                  v-for="item in timeOptions"
-                  :key="item.value"
-                  :label="item.label"
-                  :value="item.value"
-                />
-              </el-select>
-            </label>
-            <label>
-              <span>文档分类：</span>
-              <el-select v-model="categoryFilter" placeholder="全部分类">
-                <el-option label="全部分类" value="" />
-                <el-option
-                  v-for="item in categories"
-                  :key="item.id"
-                  :label="item.label"
-                  :value="String(item.id)"
-                />
-              </el-select>
-            </label>
-            <label>
-              <span>权限范围：</span>
-              <el-select v-model="permissionFilter" placeholder="全部权限">
-                <el-option
-                  v-for="item in permissionOptions"
-                  :key="item.value"
-                  :label="item.label"
-                  :value="item.value"
-                />
-              </el-select>
-            </label>
-            <el-button text type="primary" :icon="Refresh" @click="resetFilters">清空</el-button>
-          </div>
-        </section>
-
-        <section class="smart-search-results">
-          <div class="smart-result-toolbar">
-            <span v-if="searched">
-              找到约 {{ filteredResults.length }} 条结果
-              <em>用时 {{ elapsedSeconds.toFixed(2) }} 秒</em>
-            </span>
-            <span v-else>输入关键词开始检索知识库</span>
-            <div>
-              <el-select v-model="sortBy" class="smart-sort">
-                <el-option
-                  v-for="item in sortOptions"
-                  :key="item.value"
-                  :label="item.label"
-                  :value="item.value"
-                />
-              </el-select>
-              <el-segmented
-                v-model="viewMode"
-                :options="[
-                  { label: '列表', value: 'list', icon: List },
-                  { label: '网格', value: 'grid', icon: Grid },
-                ]"
+        <div v-show="advancedVisible" class="smart-search-filters">
+          <label>
+            <span>文件类型</span>
+            <el-select v-model="fileTypeFilter" placeholder="全部类型">
+              <el-option
+                v-for="item in fileTypeOptions"
+                :key="item.value"
+                :label="item.label"
+                :value="item.value"
               />
-            </div>
-          </div>
+            </el-select>
+          </label>
+          <label>
+            <span>更新时间</span>
+            <el-select v-model="timeFilter" placeholder="全部时间">
+              <el-option
+                v-for="item in timeOptions"
+                :key="item.value"
+                :label="item.label"
+                :value="item.value"
+              />
+            </el-select>
+          </label>
+          <label>
+            <span>文档分类</span>
+            <el-select v-model="categoryFilter" placeholder="全部分类">
+              <el-option label="全部分类" value="" />
+              <el-option
+                v-for="item in categories"
+                :key="item.id"
+                :label="item.label"
+                :value="String(item.id)"
+              />
+            </el-select>
+          </label>
+          <label>
+            <span>权限范围</span>
+            <el-select v-model="permissionFilter" placeholder="全部权限">
+              <el-option
+                v-for="item in permissionOptions"
+                :key="item.value"
+                :label="item.label"
+                :value="item.value"
+              />
+            </el-select>
+          </label>
+          <el-button text type="primary" :icon="Refresh" @click="resetFilters">清空</el-button>
+        </div>
+      </section>
 
-          <el-alert v-if="searchError" type="error" :title="searchError" :closable="false">
-            <el-button link type="primary" @click="runSearch()">重新搜索</el-button>
-          </el-alert>
-          <div v-loading="loading" :class="['smart-result-list', viewMode]">
-            <article
-              v-for="item in filteredResults"
-              :key="item.id"
-              class="smart-result-card"
-              @click="openDocument(item)"
-            >
-              <div :class="['smart-file-icon', getFileTone(item)]">{{ getFileBadge(item) }}</div>
-              <div class="smart-result-body">
-                <div class="smart-result-title">
-                  <strong v-html="highlight(item.title)" />
-                  <el-tag
-                    v-if="item.categoryId || item.categoryName"
-                    size="small"
-                    :type="getDocumentCategoryTagType(item)"
-                    :style="getDocumentCategoryTagStyle(item)"
-                    effect="light"
-                  >
-                    {{ getCategoryLabel(item) }}
-                  </el-tag>
-                </div>
-                <p class="smart-result-snippet" v-html="highlight(item.content)" />
-                <div class="smart-result-meta">
-                  <span><el-icon><Folder /></el-icon> 来源：{{ item.headingPath || getCategoryLabel(item) }}</span>
-                  <span><el-icon><Clock /></el-icon> 更新时间：{{ formatDate(item.updatedAt) }}</span>
-                  <span><el-icon><Lock /></el-icon> 权限：{{ getPermissionLabel(item) }}</span>
-                  <span><el-icon><User /></el-icon> 上传人：{{ getUploader(item) }}</span>
-                  <span><el-icon><Document /></el-icon> 相关度：{{ formatScore(item.finalScore) }}</span>
-                </div>
+      <section v-if="searched" class="smart-search-results">
+        <div v-if="!searchError" class="smart-result-toolbar">
+          <span v-if="loading">正在搜索…</span>
+          <span v-else>
+            找到 {{ filteredResults.length }} 条结果
+            <em>用时 {{ elapsedSeconds.toFixed(2) }} 秒</em>
+          </span>
+          <div v-if="filteredResults.length">
+            <el-select v-model="sortBy" class="smart-sort">
+              <el-option
+                v-for="item in sortOptions"
+                :key="item.value"
+                :label="item.label"
+                :value="item.value"
+              />
+            </el-select>
+            <el-segmented
+              v-model="viewMode"
+              :options="[
+                { label: '列表', value: 'list', icon: List },
+                { label: '网格', value: 'grid', icon: Grid },
+              ]"
+            />
+          </div>
+        </div>
+
+        <el-alert v-if="searchError" type="error" :title="searchError" :closable="false">
+          <el-button link type="primary" @click="runSearch()">重新搜索</el-button>
+        </el-alert>
+        <div v-loading="loading" :class="['smart-result-list', viewMode]">
+          <article
+            v-for="item in filteredResults"
+            :key="item.id"
+            class="smart-result-card"
+            @click="openDocument(item)"
+          >
+            <div :class="['smart-file-icon', getFileTone(item)]">{{ getFileBadge(item) }}</div>
+            <div class="smart-result-body">
+              <div class="smart-result-title">
+                <strong v-html="highlight(item.title)" />
+                <el-tag
+                  v-if="item.categoryId || item.categoryName"
+                  size="small"
+                  :type="getDocumentCategoryTagType(item)"
+                  :style="getDocumentCategoryTagStyle(item)"
+                  effect="light"
+                >
+                  {{ getCategoryLabel(item) }}
+                </el-tag>
               </div>
-            </article>
+              <p class="smart-result-snippet" v-html="highlight(item.content)" />
+              <div class="smart-result-meta">
+                <span><el-icon><Folder /></el-icon> 来源：{{ item.headingPath || getCategoryLabel(item) }}</span>
+                <span><el-icon><Clock /></el-icon> 更新时间：{{ formatDate(item.updatedAt) }}</span>
+                <span><el-icon><Lock /></el-icon> 权限：{{ getPermissionLabel(item) }}</span>
+                <span><el-icon><User /></el-icon> 上传人：{{ getUploader(item) }}</span>
+                <span><el-icon><Document /></el-icon> 相关度：{{ formatScore(item.finalScore) }}</span>
+              </div>
+            </div>
+          </article>
 
-            <el-empty
-              v-if="searched && !loading && !filteredResults.length"
-              description="暂无匹配结果"
-            />
-            <el-empty
-              v-if="!searched && !loading"
-              description="暂无搜索内容"
-            />
+          <div v-if="!loading && !searchError && !filteredResults.length" class="search-no-match">
+            <el-icon :size="34"><Search /></el-icon>
+            <strong>{{ results.length ? '没有符合筛选条件的结果' : '未找到匹配的文档' }}</strong>
+            <el-button v-if="results.length" link type="primary" @click="resetFilters">清空筛选</el-button>
+            <span v-else>试试更简短的关键词或其他说法</span>
           </div>
-        </section>
-      </el-main>
-    </el-container>
+        </div>
+      </section>
+    </el-main>
 
-    <el-drawer v-model="previewVisible" size="46%" class="smart-preview-drawer">
+    <el-drawer v-model="previewVisible" size="min(100%, max(540px, 46vw))" class="smart-preview-drawer">
       <template #header>
         <div class="smart-preview-header">
           <strong>{{ activeDocument ? getOriginalFileName(activeDocument) : '文档详情' }}</strong>

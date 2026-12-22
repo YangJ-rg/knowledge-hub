@@ -1916,17 +1916,22 @@ onBeforeUnmount(() => {
             <el-table-column label="上传人" width="120">
               <template #default="{ row }">{{ getUploader(row) }}</template>
             </el-table-column>
-            <el-table-column label="文档状态" width="140">
+            <el-table-column label="文档状态" width="110">
               <template #default="{ row }">
                 <el-tag :type="getStatusType(row.status)" effect="light">
                   {{ getStatusLabel(row.status) }}
                 </el-tag>
-                <details v-if="row.latestBuild" style="font-size:12px">
-                  <summary style="cursor:pointer">最近构建</summary>
+              </template>
+            </el-table-column>
+            <el-table-column label="构建记录" width="150">
+              <template #default="{ row }">
+                <details v-if="row.latestBuild" style="font-size: 12px">
+                  <summary style="cursor: pointer">查看详情</summary>
                   <div v-for="(name, key) in buildTargets" :key="key">
                     {{ name }} · {{ buildLabels[row.latestBuild[key]] || '暂无记录' }}
                   </div>
                 </details>
+                <span v-else>—</span>
               </template>
             </el-table-column>
             <el-table-column v-if="activeScope === 'mine'" label="审核状态" width="120">

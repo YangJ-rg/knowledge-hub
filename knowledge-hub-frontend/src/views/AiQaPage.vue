@@ -13,7 +13,6 @@ import {
   Delete,
   EditPen,
   Menu,
-  Operation,
   Paperclip,
   Plus,
   Promotion,
@@ -81,7 +80,6 @@ const mcpInputState = ref({});
 const mcpInputTargets = ref({});
 const mcpCallsByUserMessageId = ref({});
 const mobileSidebarOpen = ref(false);
-const sidebarSettingsVisible = ref(false);
 const modelConfigVisible = ref(false);
 const modelConfigs = ref([]);
 const modelConfigLoading = ref(false);
@@ -111,7 +109,6 @@ function formatModelUpdatedAt(value) {
 }
 
 function openModelConfig() {
-  sidebarSettingsVisible.value = false;
   modelConfigVisible.value = true;
   void loadModelConfigs();
 }
@@ -2265,41 +2262,30 @@ onBeforeUnmount(() => {
           <div class="sidebar-brand">
             <strong>智能AI问答</strong>
           </div>
-          <el-popover
-            v-model:visible="sidebarSettingsVisible"
-            placement="bottom-end"
-            trigger="click"
-            :width="236"
-            popper-class="sidebar-settings-popper"
-          >
-            <template #reference>
+          <div class="sidebar-actions">
+            <el-tooltip content="刷新会话列表" placement="bottom" :show-after="200">
               <el-button
                 text
                 circle
                 class="icon-button compact"
-                title="侧栏设置"
-                aria-label="侧栏设置"
-              >
-                <el-icon :size="18"><Operation /></el-icon>
-              </el-button>
-            </template>
-
-            <div class="sidebar-settings">
-              <strong>快捷操作</strong>
-              <el-button
-                class="sidebar-refresh-button"
-                text
+                aria-label="刷新会话列表"
                 @click="refreshSidebarSessions"
               >
-                <el-icon><Refresh /></el-icon>
-                刷新会话列表
+                <el-icon :size="18"><Refresh /></el-icon>
               </el-button>
-              <el-button class="sidebar-refresh-button" text @click="openModelConfig">
-                <el-icon><Setting /></el-icon>
-                模型配置
+            </el-tooltip>
+            <el-tooltip content="模型配置" placement="bottom" :show-after="200">
+              <el-button
+                text
+                circle
+                class="icon-button compact"
+                aria-label="模型配置"
+                @click="openModelConfig"
+              >
+                <el-icon :size="18"><Setting /></el-icon>
               </el-button>
-            </div>
-          </el-popover>
+            </el-tooltip>
+          </div>
         </div>
 
         <el-button class="new-chat" @click="() => createConversation()">

@@ -23,6 +23,7 @@ import { getCurrentUserContext } from '../lib/userContext';
 
 const user = getCurrentUserContext();
 const experiments = ref([]);
+const listLoadFailed = ref(false);
 const seconds = (ms) => ms == null ? '—' : (ms / 1000).toFixed(2) + ' 秒';
 const percentage = (rate) => rate == null ? '—' : (rate * 100).toFixed(1) + '%';
 const selectedId = ref('');
@@ -209,6 +210,7 @@ function createCaseForm(source = {}) {
 
 async function loadExperiments(preferredId = selectedId.value) {
   loading.value = true;
+  listLoadFailed.value = false;
   try {
     const payload = await fetchJson('/api/evaluations/experiments?pageSize=100');
     experiments.value = Array.isArray(payload.items) ? payload.items : [];
@@ -219,6 +221,7 @@ async function loadExperiments(preferredId = selectedId.value) {
     if (nextId) await selectExperiment(nextId);
     else clearDetail();
   } catch (error) {
+    listLoadFailed.value = true;
     ElMessage.error(errorMessage(error, '评估实验列表加载失败'));
   } finally {
     loading.value = false;
@@ -687,7 +690,44 @@ onBeforeUnmount(() => {
       class="evaluation-workspace"
       element-loading-text="正在删除实验及关联数据..."
     >
-      <el-aside class="evaluation-sidebar" width="286px">
+      <el-main v-if="!experiments.length" v-loading="loading" class="evaluation-start">
+        <section v-if="listLoadFailed" class="start-content">
+          <h1>评估实验加载失败</h1>
+          <el-button type="primary" @click="loadExperiments()">重新加载</el-button>
+        </section>
+        <section v-else-if="!loading" class="start-content">
+          <svg class="start-report" viewBox="0 0 180 136" aria-hidden="true">
+            <defs>
+              <linearGradient id="report-blue" x2="0" y2="1">
+                <stop stop-color="#75b7ff" />
+                <stop offset="1" stop-color="#2875ee" />
+              </linearGradient>
+            </defs>
+            <ellipse cx="90" cy="120" rx="72" ry="7" fill="#e2edff" />
+            <rect x="39" y="21" width="82" height="96" rx="11" fill="#bbd9ff" transform="rotate(-12 80 69)" />
+            <rect x="51" y="10" width="84" height="107" rx="11" fill="white" stroke="#c7defc" stroke-width="2" />
+            <path d="M67 29h34 M67 40h50" stroke="#c7dcfa" stroke-width="5" stroke-linecap="round" />
+            <g fill="url(#report-blue)">
+              <rect x="66" y="77" width="12" height="22" rx="3" />
+              <rect x="85" y="64" width="12" height="35" rx="3" />
+              <rect x="104" y="52" width="12" height="47" rx="3" />
+            </g>
+            <circle cx="132" cy="98" r="22" fill="#16b99e" stroke="white" stroke-width="4" />
+            <path d="m123 98 6 6 12-13" fill="none" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M22 39v12m-6-6h12m128-13v8m-4-4h8" stroke="#86b9ff" stroke-width="3" stroke-linecap="round" />
+          </svg>
+          <h1>创建第一个评估实验</h1>
+          <p>用同一组问题对比不同版本的检索结果和回答质量。</p>
+          <el-button type="primary" size="large" @click="openCreateExperiment">新建实验</el-button>
+          <ol class="start-steps" aria-label="实验流程">
+            <li><el-icon><Collection /></el-icon>添加测试用例</li>
+            <li><el-icon><Refresh /></el-icon>同步测试集</li>
+            <li><el-icon><VideoPlay /></el-icon>运行评估</li>
+            <li><el-icon><DataAnalysis /></el-icon>查看逐题结果</li>
+          </ol>
+        </section>
+      </el-main>
+      <el-aside v-else class="evaluation-sidebar" width="286px">
         <div class="evaluation-side-header">
           <div>
             <h1>质量评估</h1>
@@ -713,16 +753,13 @@ onBeforeUnmount(() => {
               {{ statusLabel(item.syncStatus) }}
             </el-tag>
           </button>
-          <el-empty v-if="!loading && !experiments.length" :image-size="76" description="暂无评估实验">
-            <el-button type="primary" @click="openCreateExperiment">新建实验</el-button>
-          </el-empty>
         </div>
       </el-aside>
 
-      <el-main v-loading="detailLoading" class="evaluation-main">
-        <el-empty v-if="!selectedExperiment" :image-size="120" description="请先创建或选择一个评估实验" />
+      <el-main v-if="experiments.length" v-loading="detailLoading" class="evaluation-main">
+        <el-empty v-if="!selectedExperiment && !detailLoading" :image-size="90" description="请选择一个评估实验" />
 
-        <template v-else>
+        <template v-else-if="selectedExperiment">
           <section class="evaluation-hero">
             <div class="evaluation-hero-title">
               <div class="evaluation-title-icon"><el-icon><DataAnalysis /></el-icon></div>
@@ -856,7 +893,7 @@ onBeforeUnmount(() => {
     </el-container>
   </el-container>
 
-  <el-dialog v-model="experimentDialogVisible" :title="experimentDialogTitle" width="540px" destroy-on-close>
+  <el-dialog v-model="experimentDialogVisible" :title="experimentDialogTitle" width="min(540px, 92vw)" destroy-on-close>
     <el-form label-position="top">
       <el-form-item label="实验名称" required><el-input v-model="experimentForm.name" maxlength="200" show-word-limit placeholder="例如：考勤制度发布回归" /></el-form-item>
       <el-form-item label="实验说明"><el-input v-model="experimentForm.description" type="textarea" :rows="3" maxlength="4000" show-word-limit placeholder="说明测试集的范围、版本和使用场景" /></el-form-item>
@@ -960,7 +997,71 @@ onBeforeUnmount(() => {
 .field-help { margin-top: 5px; color: #8b98aa; font-size: 12px; line-height: 1.35; }
 .tab-label { display: inline-flex; align-items: center; gap: 5px; line-height: 1; }
 .tab-label .el-icon { display: inline-flex; align-items: center; }
-.evaluation-workspace { min-height: calc(100vh - 52px); }
+.evaluation-workspace { min-height: 0; }
+.evaluation-start {
+  display: flex;
+  padding: 32px 20px 9vh;
+  background: radial-gradient(ellipse 52% 48% at 50% 34%, #ecf4ff, transparent), #fff;
+}
+.start-content {
+  margin: auto;
+  text-align: center;
+}
+.start-report {
+  display: block;
+  width: clamp(128px, 21vh, 180px);
+  margin: 0 auto 20px;
+}
+.start-content h1 {
+  margin: 0;
+  color: #1d304c;
+  font-size: clamp(22px, 2vw, 28px);
+  line-height: 1.4;
+}
+.start-content p {
+  margin: 12px auto 0;
+  color: #61738c;
+  font-size: 15px;
+  line-height: 1.8;
+  text-wrap: balance;
+}
+.start-content .el-button {
+  margin-top: 26px;
+  min-width: 140px;
+  border-radius: 8px;
+  box-shadow: 0 5px 14px #2679eb24;
+}
+.start-steps {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 48px auto 0;
+  padding: 0;
+  list-style: none;
+  color: #526780;
+  font-size: 14px;
+}
+.start-steps li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.start-steps .el-icon {
+  font-size: 19px;
+  color: #347ee5;
+}
+.start-steps li + li::before {
+  content: "";
+  width: 44px;
+  height: 1px;
+  margin: 0 12px 0 20px;
+  background: #cdddf2;
+}
+@media (max-width: 720px) {
+  .start-steps { display: grid; grid-template-columns: repeat(2, 1fr); margin-top: 36px; gap: 20px; font-size: 13px; }
+  .start-steps li { flex-direction: column; }
+  .start-steps li + li::before { display: none; }
+}
 .evaluation-sidebar { padding: 22px 14px; background: #fff; border-right: 1px solid #e9edf4; }
 .evaluation-side-header { display: flex; align-items: flex-start; justify-content: space-between; padding: 0 8px 18px; }
 .evaluation-side-header h1 { margin: 0; color: #1f2937; font-size: 20px; }
