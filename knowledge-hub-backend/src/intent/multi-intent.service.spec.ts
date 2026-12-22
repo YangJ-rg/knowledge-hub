@@ -1,3 +1,4 @@
+import { IntentOutputError } from './multi-intent-parser.service';
 import {
   MultiIntentService,
   mergeInputCitations,
@@ -9,11 +10,14 @@ function harness() {
   const dependencies = {
     em: { findOneBy: jest.fn().mockResolvedValue(null) },
     repositories: { getReadable: jest.fn() },
-    parser: { parse: jest.fn() },
+    parser: { parse: jest.fn(), directPlan: jest.fn() },
     orchestrator: { findWaiting: jest.fn(), resume: jest.fn() },
     retrieval: { search: jest.fn() },
     context: { build: jest.fn() },
-    generation: { generateGeneralDetailed: jest.fn() },
+    generation: {
+      generateGeneralDetailed: jest.fn(),
+      generateDetailed: jest.fn(),
+    },
     code: { ask: jest.fn() },
     memory: { createIdempotent: jest.fn(), remove: jest.fn() },
     shortMemory: { applyExplicitOperation: jest.fn() },
@@ -187,5 +191,210 @@ describe('multi intent service boundaries', () => {
     ]);
     expect(result.text).toBe('实现见（src/a.ts:12）');
     expect(result.citations).toEqual([]);
+  });
+});
+
+describe('business query document fallback', () => {
+  const question = '办理居住证需要哪些材料？';
+  const empty = {
+    results: [],
+    agent: { rounds: [{ steps: [], sufficient: false }] },
+  };
+  const returned = (output: unknown) => ({
+    results: [],
+    agent: {
+      rounds: [{ steps: [{ source: 'mcp', tool: 'search' }] }],
+      mcpEvidence: [
+        {
+          alias: 'search',
+          displayOutput: JSON.stringify(output),
+          content: 'wrapped',
+        },
+      ],
+    },
+  });
+  function run(query = question, scope: object = {}) {
+    const { service, d } = harness();
+    const task = {
+      ...t('business_query'),
+      sourceText: query,
+      instruction: '查询办理材料',
+      input: { text: '办理材料' },
+    };
+    const runtime = (service as any).runtime(
+      { query, userId: 'u', ...scope },
+      { tasks: [task], outputRequirements: {} },
+      { context: 'old answer', memoryContext: 'old memory' },
+    );
+    const budget = { toolCalls: 1, maxToolCalls: 6, mcpCalls: 1 };
+    const save = jest.fn();
+    const allowance = { remaining: () => 2, initial: 1, release: jest.fn() };
+    d.context.build.mockReturnValue({ insufficient: true });
+    return {
+      d,
+      budget,
+      allowance,
+      save,
+      execute: () => runtime.execute(task, [], budget, 'run', save, allowance),
+    };
+  }
+  it.each([
+    empty,
+    returned({ success: true, data: [] }),
+    returned({ code: 200, data: null }),
+    returned({ content: [{ type: 'text', text: '暂无数据' }] }),
+  ])(
+    'retries once with the source text, existing budget and document scope',
+    async (first) => {
+      const { d, budget, allowance, save, execute } = run(question, {
+        skillId: 's',
+        documentIds: ['allowed'],
+      });
+      const citation = { index: 1, documentId: 'allowed' };
+      d.retrieval.search.mockResolvedValueOnce(first).mockResolvedValueOnce({
+        mode: 'hybrid',
+        plan: 'hybridOnly',
+        results: [citation],
+        pipeline: { returned: 1 },
+      });
+      d.context.build.mockReturnValue({
+        insufficient: false,
+        citations: [citation],
+      });
+      d.generation.generateDetailed.mockResolvedValue({
+        text: '材料清单[1]',
+        telemetry: { fallback: false },
+      });
+      const result = await execute();
+      expect(result).toMatchObject({
+        status: 'succeeded',
+        citations: [citation],
+      });
+      expect(d.retrieval.search).toHaveBeenCalledTimes(2);
+      expect(d.retrieval.search.mock.calls[0][1].toolScope).toBe('mcp');
+      expect(d.retrieval.search.mock.calls[1]).toEqual([
+        expect.objectContaining({
+          query: question,
+          userId: 'u',
+          mode: 'hybrid',
+          documentIds: ['allowed'],
+        }),
+        expect.objectContaining({
+          budget,
+          allowance,
+          toolScope: 'internal',
+          onBudgetChange: save,
+        }),
+      ]);
+      expect(d.generation.generateDetailed.mock.calls[0][2]).toMatchObject({
+        memoryContext: undefined,
+        conversationContext: undefined,
+      });
+      expect(
+        d.context.build.mock.calls[0][0].agent.mcpEvidence,
+      ).toBeUndefined();
+    },
+  );
+  it.each([
+    '调用 jx_get_service_list 查询服务',
+    '查询我的账户余额',
+    '订单状态是什么？',
+    '北京今天的天气怎么样？',
+    '帮我生成报名链接',
+    '生成考试报名入口',
+    '帮我办理居住证',
+    '查询实时库存',
+  ])('never substitutes document text for %s', async (query) => {
+    const { execute, d } = run(query);
+    d.retrieval.search.mockResolvedValue(empty);
+    expect((await execute()).status).toBe('insufficient_evidence');
+    expect(d.retrieval.search).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    returned({ data: ['result'] }),
+    returned({ success: false, data: [] }),
+    { results: [], agent: { rounds: [{ steps: [{ error: 'blocked' }] }] } },
+    {
+      results: [],
+      agent: { rounds: [{ steps: [{ source: 'mcp', tool: 'search' }] }] },
+    },
+  ])(
+    'preserves tool data and does not reinterpret rejected output as a miss',
+    async (first) => {
+      const { execute, d } = run();
+      d.retrieval.search.mockResolvedValue(first);
+      await execute();
+      expect(d.retrieval.search).toHaveBeenCalledTimes(1);
+    },
+  );
+  it.each(['permission', 'budget', 'reserved', 'skill', 'app', 'pending'])(
+    'does not bypass %s',
+    async (guard) => {
+      const { execute, d, budget, allowance } = run(
+        question,
+        guard === 'skill' ? { skillId: 's', documentIds: [] } : {},
+      );
+      if (guard === 'permission')
+        d.auth.hasPermission.mockImplementation(
+          (_, p) => p !== RBAC_PERMISSIONS.DOCUMENT_SEARCH,
+        );
+      if (guard === 'budget') budget.toolCalls = 6;
+      if (guard === 'reserved') allowance.remaining = () => 0;
+      d.retrieval.search.mockImplementation((_, hooks) => {
+        if (guard === 'app') hooks.onApp({});
+        return guard === 'pending'
+          ? {
+              results: [],
+              agent: { rounds: [{ steps: [{ inputRequestId: 'id' }] }] },
+            }
+          : empty;
+      });
+      await execute();
+      expect(d.retrieval.search).toHaveBeenCalledTimes(1);
+    },
+  );
+  it('stops after one document attempt even when both sources are empty', async () => {
+    const { execute, d } = run();
+    d.retrieval.search.mockResolvedValue(empty);
+    expect((await execute()).status).toBe('insufficient_evidence');
+    expect(d.retrieval.search).toHaveBeenCalledTimes(2);
+    expect(d.generation.generateDetailed).not.toHaveBeenCalled();
+  });
+});
+
+describe('invalid intent model output', () => {
+  const options = { context: '', rewrittenQuery: '制度包含哪些条款？' };
+  it('discards the invalid plan and requests internal retrieval only once', async () => {
+    const { service, d } = harness();
+    const lookup = jest.fn();
+    d.parser.parse.mockRejectedValue(new IntentOutputError());
+    await expect(
+      service.tryRun({ query: '制度包含哪些条款？' }, options, lookup),
+    ).resolves.toBeNull();
+    expect(lookup).toHaveBeenCalledWith(undefined, true);
+    expect(d.parser.parse).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    '查一下申请条件，然后翻译成英文',
+    '调用 jx_get_service_list 需要什么参数？',
+    '记住我的报名条件',
+    '帮我查询订单状态是什么？',
+    '删除记忆需要什么？',
+    '比较两份制度的区别',
+  ])('never executes a partial plan for %s', async (query) => {
+    const { service, d } = harness();
+    const lookup = jest.fn();
+    d.parser.parse.mockRejectedValue(new IntentOutputError());
+    await expect(
+      service.parsePlan({ query }, options, lookup),
+    ).rejects.toBeInstanceOf(IntentOutputError);
+    expect(lookup).not.toHaveBeenCalled();
+  });
+  it('does not swallow provider errors', async () => {
+    const { service, d } = harness();
+    d.parser.parse.mockRejectedValue(new Error('provider offline'));
+    await expect(
+      service.parsePlan({ query: '报销有哪些要求？' }, options, jest.fn()),
+    ).rejects.toThrow('provider offline');
   });
 });

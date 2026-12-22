@@ -194,6 +194,44 @@ describe('DocumentAskService', () => {
     };
   };
 
+  it.each(['stream', 'json'].flatMap(channel => [
+    [channel, '证券从业的官网报名入口是什么？', '证券从业', '官网报名入口'],
+    [channel, '证券从业报名需要注意什么?', '证券从业报名', '需要注意什么'],
+    [channel, '异地就医备案要注意什么？', '异地就医备案', '要注意什么'],
+  ]))(
+    'routes %s question %s to internal retrieval',
+    async (channel, query, entity, fact) => {
+      const { service, retrievalService, queryIntent } = createService();
+      const multiIntent = { parsePlan: jest.fn(), tryRun: jest.fn() };
+      Object.assign(service, { multiIntent });
+      if (channel === 'stream') {
+        jest.spyOn(service as never, 'loadAiSdk').mockResolvedValue({
+          createUIMessageStream: ({ execute }) =>
+            execute({ writer: { write: jest.fn() } }),
+          pipeUIMessageStreamToResponse: ({ stream }) => stream,
+        } as never);
+        await service.pipeAskUiMessageStream({ query }, {} as never);
+      } else {
+        await service.ask({ query });
+      }
+      expect(multiIntent.parsePlan).not.toHaveBeenCalled();
+      expect(multiIntent.tryRun).not.toHaveBeenCalled();
+      expect(queryIntent.judge).toHaveBeenCalledWith(query, true);
+      expect(retrievalService.search).toHaveBeenCalledWith(
+        expect.objectContaining({ query }),
+        expect.objectContaining({
+          toolScope: 'internal',
+          documentPlan: {
+            complexity: 'simple',
+            entities: [entity],
+            requiredFacts: [fact],
+            strategies: ['keyword', 'semantic'],
+          },
+        }),
+      );
+    },
+  );
+
   it('runs retrieval, builds context, and returns generated answer with citations', async () => {
     const { service } = createService();
 

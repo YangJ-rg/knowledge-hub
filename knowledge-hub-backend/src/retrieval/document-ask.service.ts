@@ -1,3 +1,5 @@
+import { directDocumentPlan } from '../intent/read-only-lookup';
+import { documentLinkLookup } from './utils/document-link-lookup';
 import type { DocumentPlan } from './agentic/document-plan';
 import { timedTurn, type ToolRun, type StageTiming } from '../observability/stage-timing';
 import { orderedIntentPreview } from '../intent/intent-preview';
@@ -89,14 +91,19 @@ export class DocumentAskService {
         captureOutput: false,
       },
       async () => {
-        let documentPlan: DocumentPlan | undefined;
-        const multi = this.multiIntent
+        const directDocument = documentLinkLookup(dto) ?? directDocumentPlan(dto);
+        let documentPlan = directDocument;
+        let internalOnly = Boolean(directDocument);
+        const multi = !directDocument && this.multiIntent
           ? await this.multiIntent.tryRun(dto, {
               readOnly: execution.readOnly,
               rewrittenQuery: originalQuery,
               context: '',
               signal: AbortSignal.timeout(120000),
-            }, hint => { if (!dto.skillId) documentPlan = hint; })
+            }, (hint, internal) => {
+              if (!dto.skillId) documentPlan = hint;
+              internalOnly = Boolean(internal);
+            })
           : null;
         const response =
           multi ??
@@ -106,7 +113,7 @@ export class DocumentAskService {
                 dto.codeRepositoryId,
                 dto.userId,
               )
-            : await this.askInternal(dto, originalQuery, execution.readOnly, documentPlan));
+            : await this.askInternal(dto, originalQuery, execution.readOnly, documentPlan, internalOnly));
         this.attachActiveTrace(response);
         this.recordAskScores(response, startedAt);
         this.security?.secureResponse(response);
@@ -149,6 +156,7 @@ export class DocumentAskService {
     originalQuery: string,
     readOnly = false,
     documentPlan?: DocumentPlan,
+    internalOnly = false,
   ): Promise<AskDocumentResponse> {
     const memoryContext = await this.langfuse.span(
       'memory.retrieve',
@@ -162,7 +170,7 @@ export class DocumentAskService {
     const intent = await this.langfuse.span(
       'query.intent',
       { input: { query: dto.query } },
-      () => this.queryIntent.judge(dto.query, Boolean(documentPlan)),
+      () => this.queryIntent.judge(dto.query, internalOnly || Boolean(documentPlan)),
       'chain',
     );
     if (!intent.needsRetrieval) {
@@ -206,7 +214,7 @@ export class DocumentAskService {
       () =>
         this.retrievalService.search(
           this.withRetrievalQuery(dto, intent.rewrittenQuery),
-          ...(readOnly || documentPlan ? [{ documentPlan, toolScope: readOnly ? 'internal' as const : undefined }] : []),
+          ...(readOnly || internalOnly || documentPlan ? [{ documentPlan, toolScope: readOnly || internalOnly ? 'internal' as const : undefined }] : []),
         ),
       'retriever',
     );
@@ -429,8 +437,9 @@ export class DocumentAskService {
                 ),
               'retriever',
             );
-            const directPlan = this.multiIntent?.directPlan?.(dto);
-            const skipRewrite = Boolean(directPlan) || isStandaloneLookup(originalQuery);
+            const directDocument = documentLinkLookup(dto) ?? directDocumentPlan(dto);
+            const directPlan = directDocument ? null : this.multiIntent?.directPlan?.(dto);
+            const skipRewrite = Boolean(directDocument || directPlan) || isStandaloneLookup(originalQuery);
             const conversation = await this.conversationContext.prepareForTurn(
               options.sessionId,
               originalQuery,
@@ -455,8 +464,9 @@ export class DocumentAskService {
               signal: options.abortSignal,
             };
             // 解析器只读取对话和短时记忆，长时记忆在实际执行前汇合。
-            let documentLookup = false;
-            let documentPlan: DocumentPlan | undefined;
+            let internalOnly = Boolean(directDocument);
+            let documentLookup = internalOnly;
+            let documentPlan = directDocument;
             const [memoryContext, plan] = await Promise.all([
               this.langfuse.span(
                 'memory.retrieve',
@@ -467,7 +477,8 @@ export class DocumentAskService {
                 () => this.buildMemoryContext(dto, routingQuery),
                 'retriever',
               ),
-              directPlan ?? this.multiIntent?.parsePlan(dto, intentInput, hint => {
+              directDocument ? null : directPlan ?? this.multiIntent?.parsePlan(dto, intentInput, (hint, internal) => {
+                internalOnly = Boolean(internal);
                 if (!dto.skillId) documentPlan = hint;
                 documentLookup = true;
               }),
@@ -959,6 +970,7 @@ export class DocumentAskService {
                   ),
                   {
                     documentPlan,
+                    ...(internalOnly ? { toolScope: 'internal' as const } : {}),
                     documentIntent: documentLookup && !dto.skillId,
                     onApp,
                     onMcpToolCall: (event) => {

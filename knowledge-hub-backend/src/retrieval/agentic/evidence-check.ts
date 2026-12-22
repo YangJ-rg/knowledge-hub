@@ -179,11 +179,22 @@ export function checkDocument(
 }
 
 type Payload = 'success' | 'empty' | 'failed' | 'unknown';
-function payloadState(value: unknown, depth = 0): Payload {
+function payloadState(
+  value: unknown,
+  depth = 0,
+  detectNoData = false,
+): Payload {
   if (depth > 6) return 'unknown';
   if (typeof value === 'string') {
+    if (
+      detectNoData &&
+      /^(?:未查询到相关数据|暂无数据|未找到相关记录|没有查询到相关记录|未找到相关数据|无结果|no results|no data)[。.!！]?$/iu.test(
+        value.trim(),
+      )
+    )
+      return 'empty';
     try {
-      return payloadState(JSON.parse(value), depth + 1);
+      return payloadState(JSON.parse(value), depth + 1, detectNoData);
     } catch {
       return 'unknown';
     }
@@ -223,16 +234,32 @@ function payloadState(value: unknown, depth = 0): Payload {
   )
     return 'unknown';
   if (obj.structuredContent != null)
-    return payloadState(obj.structuredContent, depth + 1);
+    return payloadState(obj.structuredContent, depth + 1, detectNoData);
   if (Array.isArray(obj.content)) {
+    if (detectNoData && !obj.content.length) return 'empty';
     if (obj.content.length !== 1 || obj.content[0]?.type !== 'text')
       return 'unknown';
-    return payloadState(obj.content[0].text, depth + 1);
+    return payloadState(obj.content[0].text, depth + 1, detectNoData);
   }
   for (const key of ['list', 'items', 'rows', 'results', 'data', 'result']) {
-    if (obj[key] != null) return payloadState(obj[key], depth + 1);
+    if (obj[key] != null)
+      return payloadState(obj[key], depth + 1, detectNoData);
   }
+  if (
+    detectNoData &&
+    (obj.success === true ||
+      obj.ok === true ||
+      obj.code === 0 ||
+      obj.code === 200) &&
+    (obj.data === null || obj.result === null)
+  )
+    return 'empty';
   return 'unknown';
+}
+
+export function isEmptyMcpPayload(output: string): boolean {
+  const text = output.trim();
+  return !text || payloadState(text, 0, true) === 'empty';
 }
 
 export function checkMcp(

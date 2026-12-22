@@ -15,6 +15,20 @@ describe('AgenticRetrievalService', () => {
       ),
     }) as never;
 
+  it('skips planning and preserves tool budget when no MCP tool matches', async () => {
+    const plan = jest.fn();
+    const service = new AgenticRetrievalService(
+      { plan } as never, {} as never, {} as never, {} as never, createConfigService(),
+    );
+    const budget = { toolCalls: 0, mcpCalls: 0, maxToolCalls: 6 };
+    const result = await service.retrieve('办理流程是什么？', {
+      toolScope: 'mcp', mcpTools: [], topK: 3, recallK: 5, budget,
+    });
+    expect(result.rounds[0]).toMatchObject({ steps: [], sufficient: false });
+    expect(plan).not.toHaveBeenCalled();
+    expect(budget.toolCalls).toBe(0);
+  });
+
   it('only supplements the missing person within the shared budget', async () => {
     const plan = jest.fn(async ({query}) => ({
       steps:['keyword_search','semantic_search','graph_search'].map(tool => ({tool, query, reason:query})),

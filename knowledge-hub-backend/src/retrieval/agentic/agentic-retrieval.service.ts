@@ -88,6 +88,11 @@ export class AgenticRetrievalService {
         )
       : allAvailableMcpTools;
 
+    if (options.toolScope === 'mcp' && !availableMcpTools.length) {
+      options.abortSignal?.throwIfAborted();
+      rounds.push({ round: 1, steps: [], sufficient: false, reason: '没有匹配的可用 MCP 工具' });
+      return { vector, bm25, graph, rounds, mcpEvidence };
+    }
     const documentPlan = !availableMcpTools.length && options.toolScope !== 'mcp' &&
       options.documentPlan?.entities.every(entity => query.includes(entity))
       ? options.documentPlan : undefined;
@@ -430,7 +435,7 @@ export class AgenticRetrievalService {
         };
       }
       // 当前余额需扣除尚未启动的检索任务，不再为无额度的轮次请求 Planner。
-      if (!available()) break;
+      if (!available() || (options.toolScope === 'mcp' && mcpToolCallCount > 0)) break;
     }
 
     this.logger.log(

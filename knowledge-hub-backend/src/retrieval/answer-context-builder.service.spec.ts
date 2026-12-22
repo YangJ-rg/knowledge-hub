@@ -338,3 +338,78 @@ describe('AnswerContextBuilderService', () => {
     expect(context.citations).toHaveLength(0);
   });
 });
+
+describe('parent and child evidence budget', () => {
+  const service = new AnswerContextBuilderService({
+    get: () => ({
+      answer: {
+        contextChunkChars: 1000,
+        contextTotalChars: 6000,
+        maxCitations: 8,
+      },
+    }),
+  } as never);
+  const query = '证券从业报名官网链接是什么？';
+  const url = 'https://exam.example.org/signup?session=9';
+  const link = `报名网址：[进入报名](${url})`;
+  const image = `![](http://localhost:9000/docx-images/${'a'.repeat(95)}.jpg)\n`;
+  function build(content: string, parentContent: string, question = query) {
+    const candidate = {
+      id: 'a',
+      chunkId: 'a',
+      source: 'bm25',
+      rank: 1,
+      documentId: 'doc',
+      documentTitle: '证券报名步骤2',
+      content,
+      parentContent,
+      parentChunkId: 'parent',
+    };
+    return service.build({
+      query: question,
+      results: [
+        candidate,
+        { ...candidate, id: 'b', chunkId: 'b', content: image },
+      ],
+    } as RetrievalResponse);
+  }
+
+  it('retains the actual Markdown link behind a long gallery and removes duplicate parent text', () => {
+    const context = build(
+      image.repeat(2) + link,
+      image.repeat(10) + link + '\n登录并缴费',
+    );
+    expect(context.insufficient).toBe(false);
+    expect(context.contextText).toContain(link);
+    expect(context.contextText).not.toContain('localhost:9000');
+    expect(context.citations).toHaveLength(1);
+    expect(context.citations[0].chunkId).toBe('a');
+  });
+
+  it('keeps a hit near the end of a long parent within the citation budget', () => {
+    const hit = '证券报名需准备证件原件';
+    const context = build(
+      hit,
+      '背景'.repeat(900) + hit + '后文'.repeat(700),
+      '证券报名需要哪些证件？',
+    );
+    expect(context.citations[0].content).toContain(hit);
+    expect(context.citations[0].content.length).toBeLessThanOrEqual(1000);
+  });
+
+  it('keeps a late link in a long matching child', () => {
+    const context = build('报名说明'.repeat(400) + link, '');
+    expect(context.citations[0].content).toContain(link);
+    expect(context.citations[0].content.length).toBeLessThanOrEqual(1000);
+  });
+
+  it('does not supply image paths as website evidence, but retains image descriptions', () => {
+    expect(build(image, image).insufficient).toBe(true);
+    expect(
+      build('![报名步骤图](https://example.org/steps.png)', '').contextText,
+    ).toContain('报名步骤图');
+    expect(build(image, '', '证券报名图片地址').contextText).toContain(
+      'localhost:9000',
+    );
+  });
+});

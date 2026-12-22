@@ -40,14 +40,16 @@ export class AnswerContextBuilderService {
     const maxCitations = this.normalizeLimit(
       options.maxCitations ?? this.config.maxCitations,
     );
+    const wantsImages =
+      /图片|截图|图示|插图|配图|图像|照片|原图|image\b/iu.test(retrieval.query);
+    const wantsLink =
+      !wantsImages && /网址|链接|入口|官网|网站|URL\b/iu.test(retrieval.query);
     const nonEmptyCandidates = retrieval.results
       .map((candidate) => ({
         ...candidate,
-        content: candidate.parentContent
-          ? `${candidate.parentContent}\n\n[命中子块]\n${candidate.content}`
-          : candidate.content,
+        content: this.evidenceWindow(candidate, wantsImages, wantsLink),
       }))
-      .filter((candidate) => Boolean(candidate.content.trim()));
+      .filter((candidate) => candidate.content.length > 0);
     const candidates = this.filterRelevantCandidates(
       retrieval.query,
       nonEmptyCandidates,
@@ -73,8 +75,13 @@ export class AnswerContextBuilderService {
     for (const candidate of candidates) {
       if (citations.length >= maxCitations) break;
 
-      const content = this.trimContent(candidate.content);
-      if (!content) continue;
+      const { content } = candidate;
+      if (
+        citations.some(
+          (c) => c.documentId === candidate.documentId && c.content === content,
+        )
+      )
+        continue;
       if (
         totalChars + content.length > this.config.contextTotalChars &&
         citations.length
@@ -127,12 +134,41 @@ export class AnswerContextBuilderService {
     return Math.min(Math.max(Number.isFinite(value) ? value : 8, 1), 20);
   }
 
-  private trimContent(content: string) {
-    const normalized = content.trim().replace(/\n{3,}/g, '\n\n');
-    return normalized.slice(
-      0,
-      Math.max(this.config.contextChunkChars || 1000, 200),
-    );
+  /** 先保留命中正文，再用剩余字符容纳父块上下文。原始文档与索引不做修改。 */
+  private evidenceWindow(
+    candidate: RetrievalCandidate,
+    wantsImages: boolean,
+    wantsLink: boolean,
+  ) {
+    const limit = Math.max(this.config.contextChunkChars || 1000, 200);
+    const clean = (value: string) => {
+      // DOCX 图片的对象存储路径不是正文链接，保留图片描述及普通 Markdown 超链接。
+      const text = wantsImages
+        ? value
+        : value.replace(/!\[([^\]\n]*)\]\([^()\n]*\)/gu, ' $1 ');
+      return text.trim().replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, '\n\n');
+    };
+    const child = clean(candidate.content);
+    const parent = clean(candidate.parentContent ?? '');
+    const position = parent.indexOf(child);
+    let text = parent && position >= 0 ? parent : child;
+    let start = Math.max(0, position);
+    let length = child.length;
+    if (parent && position < 0 && child.length < limit) {
+      text = child + '\n\n[父块上下文]\n' + parent;
+    }
+    if (text.length <= limit) return text;
+    if (wantsLink) {
+      const pattern = /https?:\/\/[^\s<>\])]+/iu;
+      const link = pattern.exec(child) ?? pattern.exec(text);
+      if (link) {
+        start = (link.input === child ? start : 0) + link.index;
+        length = link[0].length;
+      }
+    }
+    const padding = Math.max(0, Math.floor((limit - length) / 2));
+    const offset = Math.min(Math.max(0, start - padding), text.length - limit);
+    return text.slice(offset, offset + limit).trim();
   }
 
   private filterRelevantCandidates(

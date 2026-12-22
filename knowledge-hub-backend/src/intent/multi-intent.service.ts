@@ -1,3 +1,4 @@
+import { fallbackDocumentQuery } from './business-document-fallback';
 import type { DocumentPlan } from '../retrieval/agentic/document-plan';
 import { measureStage } from '../observability/stage-timing';
 import { PromptBudgetExceededError } from '../prompts/token-budget';
@@ -11,7 +12,8 @@ import {
   ForbiddenException,
   Injectable,
 } from '@nestjs/common';
-import { MultiIntentParserService } from './multi-intent-parser.service';
+import { isReadOnlyQuestion } from './read-only-lookup';
+import { IntentOutputError, MultiIntentParserService } from './multi-intent-parser.service';
 import {
   IntentOrchestratorService,
   type IntentRuntime,
@@ -69,7 +71,7 @@ export class MultiIntentService {
   ) {}
 
   /** @description 普通请求解析为计划，单意图返回 null 以保持原有流式体验。 */
-  async tryRun(dto: AskDocumentDto, options: IntentOptions, onDocumentLookup?: (plan?: DocumentPlan) => void) {
+  async tryRun(dto: AskDocumentDto, options: IntentOptions, onDocumentLookup?: (plan?: DocumentPlan, internalOnly?: boolean) => void) {
     const plan = await this.parsePlan(dto, options, onDocumentLookup);
     if (!plan) return null;
     return this.runPlan(dto, plan, options);
@@ -83,7 +85,7 @@ export class MultiIntentService {
   parsePlan(
     dto: AskDocumentDto,
     options: Pick<IntentOptions, 'context' | 'rewrittenQuery' | 'signal'>,
-    onDocumentLookup?: (plan?: DocumentPlan) => void,
+    onDocumentLookup?: (plan?: DocumentPlan, internalOnly?: boolean) => void,
   ) {
     const direct = this.directPlan(dto);
     if (direct) return Promise.resolve(direct);
@@ -93,14 +95,26 @@ export class MultiIntentService {
         input: { query: dto.query, rewrittenQuery: options.rewrittenQuery },
         captureOutput: false,
       },
-      () =>
-        this.parser.parse(
-          dto.query,
-          options.rewrittenQuery,
-          options.context,
-          options.signal,
-          onDocumentLookup,
-        ),
+      async () => {
+        try {
+          return await this.parser.parse(
+            dto.query,
+            options.rewrittenQuery,
+            options.context,
+            options.signal,
+            onDocumentLookup,
+          );
+        } catch (error) {
+          options.signal?.throwIfAborted();
+          if (!(error instanceof IntentOutputError) || !onDocumentLookup || !isReadOnlyQuestion(dto))
+            throw error;
+          // 丢弃无效计划，不重试模型，不允许工具调用或记忆写入。
+          return measureStage('intent.document_fallback', () => {
+            onDocumentLookup(undefined, true);
+            return null;
+          });
+        }
+      },
     );
   }
 
@@ -355,7 +369,8 @@ export class MultiIntentService {
           : RBAC_PERMISSIONS.DOCUMENT_SEARCH,
       );
       let requestId: string | undefined;
-      const retrieval = await this.retrieval.search(
+      let appShown = false;
+      let retrieval = await this.retrieval.search(
         {
           ...dto,
           query,
@@ -375,7 +390,10 @@ export class MultiIntentService {
           onBudgetChange: saveBudget,
           toolScope: task.type === 'business_query' ? 'mcp' : 'internal',
           abortSignal: options.signal,
-          onApp: options.onApp,
+          onApp: (app) => {
+            appShown = true;
+            options.onApp?.(app);
+          },
           onMcpToolCall: (event) =>
             options.onMcpToolCall?.({ ...event, id: `${task.id}-${event.id}` }),
           onMcpInputRequired: async (request) => {
@@ -393,6 +411,30 @@ export class MultiIntentService {
           requestId,
           text: '等待补充工具参数',
         };
+      const fallbackQuery = !appShown && fallbackDocumentQuery(task, dto, retrieval);
+      let instruction = task.instruction;
+      if (
+        fallbackQuery &&
+        budget.toolCalls < budget.maxToolCalls &&
+        (allowance?.remaining() ?? 1) > 0 &&
+        this.authorization.hasPermission(user, RBAC_PERMISSIONS.DOCUMENT_SEARCH)
+      ) {
+        options.signal?.throwIfAborted();
+        // 单次内部混合召回，不递归解析、不重复调用 MCP，沿用任务共享预算和文档白名单。
+        const documents = await measureStage('retrieval.document_fallback', () =>
+          this.retrieval.search(
+            { ...dto, query: fallbackQuery, mode: 'hybrid' },
+            {
+              budget, allowance, onBudgetChange: saveBudget,
+              toolScope: 'internal', abortSignal: options.signal,
+            },
+          ),
+        );
+        retrieval = { ...documents, agent: { rounds: retrieval.agent?.rounds ?? [] } };
+        instruction = `仅根据知识库文档回答“${fallbackQuery}”，注明资料来源，不能声称已核实实时业务数据或完成外部操作。`;
+        generationOptions.conversationContext = undefined;
+        generationOptions.memoryContext = undefined;
+      }
       const context = this.contextBuilder.build(retrieval, {
         maxCitations: dto.maxCitations,
       });
@@ -410,7 +452,7 @@ export class MultiIntentService {
         ? (text: string) => options.onPreview?.(task.id, text, false)
         : undefined;
       const generated = await measureStage('answer.generate', () => this.generation.generateDetailed(
-        `${task.instruction}\n仅回答当前子任务，不重复回答上下文中的其他问题。严格区分文档中的既有事实与计划、目标、申请或拟晋升信息；不得将目标职级当作当前职级，任职信息须以文档记载为准。${brief}\n输出要求：${outputRules}`,
+        `${instruction}\n仅回答当前子任务，不重复回答上下文中的其他问题。严格区分文档中的既有事实与计划、目标、申请或拟晋升信息；不得将目标职级当作当前职级，任职信息须以文档记载为准。${brief}\n输出要求：${outputRules}`,
         context,
         { ...generationOptions, onPreview },
       ));
