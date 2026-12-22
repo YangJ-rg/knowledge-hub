@@ -22,7 +22,7 @@ import {
   Setting,
   User,
 } from '@element-plus/icons-vue';
-import { Code2, LoaderCircle, Star, ThumbsDown, ThumbsUp } from '@lucide/vue';
+import { Code2, FileSearch, GitBranch, ListChecks, LoaderCircle, MessagesSquare, Sparkles, Star, ThumbsDown, ThumbsUp } from '@lucide/vue';
 import { createAskSseTransport } from '../lib/askSseTransport';
 import { stripCitationMarkers, hideEvidenceFooter } from '../lib/citationMarkers';
 import { getLatestFinishedMcpCall, mergeMcpCallEvents } from '../lib/mcpCalls';
@@ -41,7 +41,7 @@ const conversationTitleElements = new Map();
 const conversationTitleElementIds = new WeakMap();
 const overflowingConversationTitleIds = ref(new Set());
 let conversationTitleResizeObserver = null;
-const suggestions = [];
+const composerInput = ref(null);
 const likeStarParticles = [
   { x: -25, y: -22, delay: 0, size: 10, rotate: -28 },
   { x: -7, y: -32, delay: 35, size: 8, rotate: 12 },
@@ -514,8 +514,28 @@ async function createConversation(title = '新的知识问答', options = {}) {
   }
 }
 
+const isNewChat = computed(() =>
+  !isConversationHistoryLoading.value && !displayMessages.value.length &&
+  !isAnswering.value && !questionQueue.value.length
+);
+
+const suggestions = computed(() => knowledgeScope.value === 'code'
+  ? [
+      { icon: Code2, label: '梳理项目结构', text: '请梳理项目的目录结构，介绍核心模块及其职责。' },
+      { icon: GitBranch, label: '分析调用链路', text: '请梳理登录接口从接收请求到返回结果的调用链路。' },
+      { icon: FileSearch, label: '定位鉴权逻辑', text: '请定位项目中的鉴权逻辑，并列出关键文件和函数。' },
+    ]
+  : [
+      { icon: FileSearch, label: '查找制度', text: '请查找差旅报销制度，列出申请流程和所需材料，并标明出处。' },
+      { icon: ListChecks, label: '整理会议纪要', text: '请根据最近一次会议纪要，整理关键结论、待办事项和负责人。' },
+      { icon: Sparkles, label: '总结文档', text: '请总结《填写文档名称》的核心观点，并列出需要关注的细节。' },
+    ]
+);
+
 function useSuggestion(text) {
+  if (draft.value) return;
   draft.value = text;
+  nextTick(() => composerInput.value?.focus());
 }
 
 function enqueueQuestion(text) {
@@ -2292,11 +2312,10 @@ onBeforeUnmount(() => {
         </div>
 
         <el-scrollbar class="conversation-list">
-          <el-empty
-            v-if="!conversations.length"
-            description="暂无会话"
-            :image-size="64"
-          />
+          <div v-if="!conversations.length" class="conversation-empty">
+            <MessagesSquare :size="28" :stroke-width="1.5" aria-hidden="true" />
+            暂无会话
+          </div>
           <div
             v-for="item in conversations"
             :key="item.id"
@@ -2334,7 +2353,7 @@ onBeforeUnmount(() => {
         </el-scrollbar>
       </el-aside>
 
-      <el-main class="chat-panel">
+      <el-main class="chat-panel" :class="{ 'is-new-chat': isNewChat }">
         <div class="chat-header">
           <div class="chat-header-title">
             <el-button
@@ -2354,19 +2373,9 @@ onBeforeUnmount(() => {
         </div>
 
         <div ref="messageList" class="messages" @scroll.passive="onMessageScroll">
-          <button v-if="hasEarlier" class="chat-jump" :disabled="loadingEarlier" @click="loadEarlier">
+          <button v-if="displayMessages.length && hasEarlier" class="chat-jump" :disabled="loadingEarlier" @click="loadEarlier">
             {{ loadingEarlier ? '加载中…' : '加载更早的消息' }}
           </button>
-          <section
-            v-if="!isConversationHistoryLoading && !displayMessages.length"
-            class="chat-welcome"
-          >
-            <div class="chat-welcome-logo" aria-hidden="true">
-              <span class="chat-welcome-logo-glyph">K</span>
-              <span class="chat-welcome-logo-accent" />
-            </div>
-            <p>我可以检索知识库、分析代码，也可以按需调用已配置的业务工具。</p>
-          </section>
           <div
             v-for="(message, index) in displayMessages"
             :key="message.id || `${message.role}-${index}`"
@@ -2604,7 +2613,22 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="composer-region">
-          <button v-if="!followAnswer" class="chat-jump jump-latest" @click="jumpToLatest">↓ 回到最新消息</button>
+          <div v-if="isNewChat" class="chat-welcome">
+            <svg width="68" height="60" viewBox="0 0 68 60" aria-hidden="true">
+              <defs>
+                <linearGradient id="welcome-blue" x1="0" y1="0" x2="1" y2="1">
+                  <stop stop-color="#579eff" />
+                  <stop offset="1" stop-color="#2259dd" />
+                </linearGradient>
+              </defs>
+              <rect x="8" y="10" width="42" height="34" rx="11" fill="#96dfec" transform="rotate(-14 29 27)" />
+              <path fill="url(#welcome-blue)" d="M26 16h21q11 0 11 11v11q0 11-11 11H34l-11 7v-7q-8-2-8-11V27q0-11 11-11Z" />
+              <path fill="white" d="M36 21Q38 31 48 33Q38 35 36 45Q34 35 24 33Q34 31 36 21Z" />
+              <path fill="#4388f8" d="M57 0Q58 8 66 9Q58 10 57 18Q56 10 48 9Q56 8 57 0Z" />
+            </svg>
+            <h2>今天想了解什么？</h2>
+          </div>
+          <button v-if="displayMessages.length && !followAnswer" class="chat-jump jump-latest" @click="jumpToLatest">↓ 回到最新消息</button>
           <el-alert
             v-if="errorMessage"
             class="stream-error"
@@ -2741,25 +2765,9 @@ onBeforeUnmount(() => {
             </div>
           </section>
 
-          <div v-if="suggestions.length" class="suggestions">
-            <span>你可能还想问</span>
-            <el-button
-              v-for="item in suggestions"
-              :key="item"
-              size="small"
-              :disabled="isAnswering"
-              @click="useSuggestion(item)"
-            >
-              {{ item }}
-            </el-button>
-            <el-button text type="primary" class="refresh">
-              <el-icon><Refresh /></el-icon>
-              换一批
-            </el-button>
-          </div>
-
           <div class="composer">
             <el-input
+              ref="composerInput"
               v-model="draft"
               class="composer-input"
               type="textarea"
@@ -2827,6 +2835,18 @@ onBeforeUnmount(() => {
                 </el-button>
               </div>
             </div>
+          </div>
+          <div v-if="isNewChat" class="chat-examples" :class="{ 'has-draft': draft }">
+            <button
+              v-for="item in suggestions"
+              :key="item.label"
+              type="button"
+              :title="item.text"
+              @click="useSuggestion(item.text)"
+            >
+              <component :is="item.icon" :size="16" aria-hidden="true" />
+              {{ item.label }}
+            </button>
           </div>
         </div>
       </el-main>
