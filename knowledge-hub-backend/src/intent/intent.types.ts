@@ -87,7 +87,9 @@ export const planSchema = z
       .object({
         language: z.string().max(40).optional(),
         style: z.enum(['brief', 'normal', 'detailed']).optional(),
-        format: z.enum(['text', 'list', 'table']).optional(),
+        format: z.enum(['text', 'list', 'table', 'json']).optional(),
+        maxLength: z.number().int().min(1).max(100000).optional(),
+        sort: z.enum(['time_asc', 'time_desc']).optional(),
       })
       .strict(),
     clarification: z

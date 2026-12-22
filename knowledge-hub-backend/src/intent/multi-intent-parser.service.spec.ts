@@ -48,18 +48,20 @@ describe('intent source routing', () => {
   it.each(['business_query', 'memory_update'])(
     'does not relax %s authorization',
     (type) => {
+      const source =
+        type === 'memory_update' ? '记住偏好' : '调用 get_list 工具';
       const parameters =
         type === 'memory_update' ? { scope: 'session', action: 'upsert' } : {};
       expect(
         routeIntentPlan(
-          '记住偏好',
-          plan({ ...task, type, parameters, sourceText: '记住偏好！' }),
+          source,
+          plan({ ...task, type, parameters, sourceText: source + '！' }),
         )?.clarification,
       ).toBeDefined();
       expect(
         routeIntentPlan(
-          '记住偏好',
-          plan({ ...task, type, parameters, sourceText: '记住偏好' }),
+          source,
+          plan({ ...task, type, parameters, sourceText: source }),
         )?.clarification,
       ).toBeUndefined();
     },
@@ -128,9 +130,17 @@ describe('relationship lookup', () => {
 
 it('only reuses a document classification with exact source coverage', () => {
   const hint = jest.fn();
-  const lookup = { ...task, sourceText: '报销上限', parameters: { scope: 'document' } };
+  const lookup = {
+    ...task,
+    sourceText: '报销上限',
+    parameters: { scope: 'document' },
+  };
   routeIntentPlan('报销上限', plan(lookup), hint);
   routeIntentPlan('报销上限是多少', plan(lookup), hint);
-  routeIntentPlan('报销上限', plan({ ...lookup, parameters: {scope: 'code'} }), hint);
+  routeIntentPlan(
+    '报销上限',
+    plan({ ...lookup, parameters: { scope: 'code' } }),
+    hint,
+  );
   expect(hint).toHaveBeenCalledTimes(1);
 });

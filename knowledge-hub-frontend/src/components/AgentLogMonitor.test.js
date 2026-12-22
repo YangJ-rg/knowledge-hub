@@ -7,7 +7,10 @@ it('shows overlapping stages by request offset and filters a session across date
   const item = {
     id: 'req', sessionId: 'chat', latencyMs: 10000, status: 'completed',
     metadata: { calls: [{tool:'keyword_search',offsetMs:7500,durationMs:44,status:'completed'}], stages: [
-      { name: 'intent.parse', offsetMs: 2500, durationMs: 4000 },
+      { name: 'intent.parse', offsetMs: 2500, durationMs: 4000, intentCoverage: {
+        intent_coverage: 0.75, missing_action_count: 1, missing_entity_count: 0, missing_constraint_count: 0,
+        intent_rule_repair: true, intent_llm_repair: false, intent_validation_ms: 0.24, intent_repair_ms: 0, intent_complete: true,
+      } },
       { name: 'memory.retrieve', offsetMs: 500, durationMs: 2000 },
       { name: 'query.intent', offsetMs: 1000, durationMs: 500 },
     ] },
@@ -29,6 +32,9 @@ it('shows overlapping stages by request offset and filters a session across date
     ]);
     expect(wrapper.get('.steps').text()).not.toContain('长期记忆');
     expect(wrapper.get('.steps').text()).toContain('多意图解析');
+    expect(wrapper.get('.steps').text()).toContain('75.0%');
+    expect(wrapper.get('.steps').text()).toContain('已覆盖明确要求');
+    expect(wrapper.text().match(/查看意图覆盖情况/g)).toHaveLength(1);
     expect(wrapper.get('.steps').text()).toContain('关键词召回');
     const bars = wrapper.findAll('.track i');
     expect(wrapper.get('.steps').text()).not.toContain('未记录区间');

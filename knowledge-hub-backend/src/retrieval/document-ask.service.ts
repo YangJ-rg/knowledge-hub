@@ -475,7 +475,8 @@ export class DocumentAskService {
             this.throwIfAborted(options.abortSignal);
             mark('planReady');
             if (this.multiIntent && plan) {
-              const independentDocuments = !dto.skillId && dto.knowledgeScope !== 'code' && !dto.codeRepositoryId &&
+              const independentDocuments = !plan.outputRequirements.language && !plan.outputRequirements.format &&
+                !plan.outputRequirements.maxLength && !dto.skillId && dto.knowledgeScope !== 'code' && !dto.codeRepositoryId &&
                 !plan.clarification && plan.tasks.length > 1 &&
                 plan.tasks.every(task => task.type === 'knowledge_query' && task.parameters.scope === 'document' &&
                   task.includeInFinal && !task.dependsOn.length && !task.input.fromTaskIds?.length);

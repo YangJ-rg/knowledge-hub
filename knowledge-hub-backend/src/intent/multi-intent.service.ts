@@ -253,7 +253,8 @@ export class MultiIntentService {
       text: '',
       citations: [] as IntentResult['citations'],
     };
-    const outputRules = JSON.stringify(plan.outputRequirements);
+    const rules = task.includeInFinal ? plan.outputRequirements : {};
+    const outputRules = describeOutput(rules,plan);
     const generationOptions = {
       memoryContext: options.memoryContext,
       compactConversation: options.compactConversation,
@@ -330,7 +331,7 @@ export class MultiIntentService {
         budget.toolCalls += 1;
         await saveBudget();
         const response = await this.code.ask(
-          query,
+          Object.keys(rules).length ? `${query}\n输出要求：${outputRules}` : query,
           dto.codeRepositoryId,
           dto.userId,
         );
@@ -397,7 +398,7 @@ export class MultiIntentService {
           status: 'insufficient_evidence',
           text: '没有找到足够证据',
         };
-      const brief = plan.outputRequirements.style === 'brief'
+      const brief = rules.style === 'brief'
         ? '用两三句话概括核心事实，保留关键证据引用和必要的不确定性说明，省略无关背景。'
         : '';
       // 首项在另一项仍在执行时即可展示，最终引用编号由汇总器统一生成。
@@ -499,4 +500,23 @@ export function mergeInputCitations(inputs: IntentResult[]) {
     );
   });
   return { text: parts.join('\n\n'), citations };
+}
+
+function describeOutput(rules: IntentPlan['outputRequirements'], plan: IntentPlan) {
+  const instructions = [JSON.stringify(rules)];
+  if (rules.format === 'json')
+    instructions.push('只输出合法 JSON，不加标题或 Markdown 围栏。');
+  if (rules.format === 'table') instructions.push('使用 Markdown 表格。');
+  if (rules.format === 'list') instructions.push('使用分点列表。');
+  if (rules.language) instructions.push('使用指定语言回答。');
+  if (rules.sort)
+    instructions.push(
+      rules.sort === 'time_desc' ? '按时间从新到旧排列。' : '按时间从旧到新排列。',
+    );
+  if (rules.maxLength) {
+    const count = plan.tasks.filter((item) => item.includeInFinal).length;
+    const limit = Math.max(1, Math.floor(rules.maxLength / Math.max(1, count)));
+    instructions.push(`本段不超过${limit}字，保留必要引用。`);
+  }
+  return instructions.join(' ');
 }

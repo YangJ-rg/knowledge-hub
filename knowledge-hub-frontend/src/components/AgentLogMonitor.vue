@@ -142,6 +142,20 @@ const visibleSteps = computed(() =>
     return Boolean(step.call) || toolStages.has(step.name) || step.ms > 2000;
   }),
 );
+const intentStage = computed(() => timing.value.steps.find(step => step.intentCoverage));
+const intentStats = computed(() => {
+  const data = intentStage.value?.intentCoverage;
+  if (!data) return null;
+  return {
+    '修复前覆盖率': data.intent_coverage == null ? '无可核对要求' : (data.intent_coverage * 100).toFixed(1) + '%',
+    '遗漏动作 / 对象 / 输出约束': [data.missing_action_count, data.missing_entity_count, data.missing_constraint_count].join(' / '),
+    '本地修复': data.intent_rule_repair ? '是' : '否',
+    '模型补充解析': data.intent_llm_repair ? '已尝试' : '未调用',
+    '校验耗时': data.intent_validation_ms + ' ms',
+    '模型修复耗时': data.intent_repair_ms + ' ms',
+    '检查结果': data.intent_complete ? '已覆盖明确要求' : '需确认或沿用原问题',
+  };
+});
 const textTime = computed(() => timing.value.text);
 const outputStats = computed(() => outputMetrics(meta.value, textTime.value));
 const historyRequest = useLatestRequest();
@@ -443,6 +457,14 @@ onMounted(load);
                 {{ step.label }}
                 <span v-if="step.final && step.label !== '最终输出'"> · 最终输出</span>
                 <p v-if="step.overlap">与前序步骤重叠 {{ seconds(step.overlap) }} 秒</p>
+                <details v-if="step.intentCoverage">
+                  <summary>查看意图覆盖情况</summary>
+                  <dl>
+                    <template v-for="(value, label) in intentStats" :key="label">
+                      <dt>{{ label }}</dt><dd>{{ value }}</dd>
+                    </template>
+                  </dl>
+                </details>
                 <details v-if="step.call">
                   <summary>输入 / 输出</summary>
                   输入
@@ -487,6 +509,14 @@ onMounted(load);
           :key="selected.id"
           v-if="!onlyErrors && !visibleSteps.some((step) => step.final)"
         />
+        <details v-if="!onlyErrors && intentStats && !visibleSteps.includes(intentStage)">
+          <summary>查看意图覆盖情况</summary>
+          <dl>
+            <template v-for="(value, label) in intentStats" :key="label">
+              <dt>{{ label }}</dt><dd>{{ value }}</dd>
+            </template>
+          </dl>
+        </details>
         <details>
           <summary>请求信息与风险信号</summary>
           <dl>

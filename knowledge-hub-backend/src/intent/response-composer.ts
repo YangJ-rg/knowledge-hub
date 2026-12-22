@@ -15,6 +15,8 @@ export function composeIntentResponse(
   const citations: AnswerCitation[] = [];
   const seen = new Map<string, number>();
   const sections: string[] = [];
+  const rules = run.plan.outputRequirements;
+  const json = rules.format === 'json';
   const all = run.plan.tasks
     .map((task) => run.results[task.id])
     .filter(Boolean);
@@ -22,9 +24,8 @@ export function composeIntentResponse(
     const result = run.results[task.id];
     if (!result) continue;
     if (result.status !== 'succeeded') {
-      sections.push(
-        `${task.instruction}：${result.failureReason === 'context_budget_exceeded' ? '必要内容超过模型上下文预算，请缩短问题或拆分任务后重试。' : result.status === 'waiting_input' ? '请补充并确认工具参数后继续。' : result.status === 'insufficient_evidence' ? '证据不足，无法可靠完成。' : result.status === 'skipped' ? '前置任务未成功，已跳过。' : '执行失败，请重试。'}`,
-      );
+      const message = `${task.instruction}：${result.failureReason === 'context_budget_exceeded' ? '必要内容超过模型上下文预算，请缩短问题或拆分任务后重试。' : result.status === 'waiting_input' ? '请补充并确认工具参数后继续。' : result.status === 'insufficient_evidence' ? '证据不足，无法可靠完成。' : result.status === 'skipped' ? '前置任务未成功，已跳过。' : '执行失败，请重试。'}`;
+      sections.push(json ? JSON.stringify({ error: message }) : message);
       continue;
     }
     if (!task.includeInFinal) continue;
@@ -46,11 +47,30 @@ export function composeIntentResponse(
             return c ? `（${c.relativePath}:${c.startLine}）` : '';
           })
         : result.text;
-    const text = sourceText.replace(/\[(\d+)\]/g, (_, number) =>
-      indexes.has(Number(number)) ? `[${indexes.get(Number(number))}]` : '',
-    );
+    const remap = (text: string) =>
+      text.replace(/\[(\d+)\]/g, (_, number) =>
+        indexes.has(Number(number)) ? `[${indexes.get(Number(number))}]` : '',
+      );
+    if (json) {
+      // 只重排 JSON 字符串里的引用，不能把 [1] 这类数组当引用删掉。
+      try {
+        const value: unknown = JSON.parse(
+          result.text.trim().replace(/^```(?:json)?\s*|\s*```$/gi, ''),
+          (_, v: unknown) =>
+            typeof v === 'string' && indexes.size ? remap(v) : v,
+        );
+        sections.push(JSON.stringify(value));
+      } catch {
+        sections.push(JSON.stringify(result.text));
+      }
+      continue;
+    }
+    const text = remap(sourceText);
     sections.push(
-      run.plan.tasks.filter((item) => item.includeInFinal).length > 1
+      !rules.language &&
+        !rules.format &&
+        !rules.maxLength &&
+        run.plan.tasks.filter((item) => item.includeInFinal).length > 1
         ? `${task.instruction}\n${text}`
         : text,
     );
@@ -92,7 +112,9 @@ export function composeIntentResponse(
     query: run.request.query,
     answer:
       run.plan.clarification?.question ??
-      (sections.join('\n\n') || '已完成明确请求的记忆操作。'),
+      (json && sections.length !== 1
+        ? '[' + sections.join(',') + ']'
+        : sections.join('\n\n') || '已完成明确请求的记忆操作。'),
     citations,
     confidence: all.some((item) => item.status !== 'succeeded')
       ? 'low'

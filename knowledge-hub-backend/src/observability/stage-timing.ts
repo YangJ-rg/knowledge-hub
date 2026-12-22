@@ -5,6 +5,7 @@ export type StageTiming = {
   offsetMs: number;
   durationMs: number;
   round?: number;
+  intentCoverage?: Record<string, number | boolean | null>;
   status?: 'completed' | 'failed';
 };
 import type {
@@ -94,4 +95,13 @@ export function startFirstToken() {
       durationMs: Date.now() - start,
     });
   };
+}
+
+export function recordIntentCoverage(
+  metrics: NonNullable<StageTiming['intentCoverage']>,
+) {
+  const stage = scope
+    .getStore()
+    ?.stages.findLast((s) => s.name === 'intent.parse');
+  if (stage) stage.intentCoverage = metrics;
 }
