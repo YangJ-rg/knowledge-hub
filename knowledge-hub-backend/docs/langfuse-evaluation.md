@@ -49,3 +49,22 @@ EVAL_JUDGE_MODEL=...
 RAG_EVAL_MIN_GROUNDEDNESS=0.75
 RAG_EVAL_MIN_ANSWER_CORRECTNESS=0.70
 ```
+
+## Judge reliability
+
+The UI runner and CLI use the same Judge. This policy applies only to quality experiments. It does not control the Agentic RAG retrieval loop.
+
+| Environment variable | Default | Valid range |
+| --- | ---: | ---: |
+| EVAL_JUDGE_CONCURRENCY | 2 | 1–10 per backend process |
+| EVAL_JUDGE_TIMEOUT_MS | 30000 | 100–120000 per HTTP attempt |
+| EVAL_JUDGE_CASE_BUDGET_MS | 45000 | 100–180000 per evaluated answer |
+| EVAL_JUDGE_MAX_RETRIES | 1 | 0–2 additional attempts |
+| EVAL_JUDGE_FAILURE_LIMIT | 3 | 1–20 consecutive transient request failures |
+| EVAL_JUDGE_COOLDOWN_MS | 15000 | 100–120000 |
+
+Invalid values use the defaults. The case budget starts after the answer is ready and includes queueing, backoff and response reading. Retries use exponential backoff with jitter. HTTP 429 and 503 respect Retry-After within a run. If the wait exceeds the remaining case budget, scoring stops for that case.
+
+HTTP 401 and 403 block further requests within the experiment. Consecutive transient failures open a temporary circuit. After cooldown one subsequent request probes the service. Cases blocked during an outage are recorded as incomplete and are not silently replayed. Rerun the experiment after recovery to collect missing scores. Other client errors are not retried. Missing or malformed scores are retried only for pending metrics, preserving valid zeros and previous partial scores.
+
+Run details and CLI reports include judgeStats. The cases, recovered and incomplete counters count cases reaching semantic evaluation. Requests, retries, rate limits and invalid responses count attempts. Timeouts include queue expiry. The coverage table also accounts for questions that failed before reaching the Judge. Any missing applicable metric still fails the quality gate. Historical results do not receive synthetic counters.

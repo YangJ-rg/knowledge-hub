@@ -101,6 +101,7 @@ async function main() {
     enforceThresholds(summary.failures, {
       scores: summary.scores,
       coverage: summary.coverage,
+      judgeStats: judge?.stats,
       datasetName,
       judge: judge?.model ?? null,
       cases: active.length,

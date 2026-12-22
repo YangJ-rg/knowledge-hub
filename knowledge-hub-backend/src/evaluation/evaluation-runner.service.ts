@@ -141,7 +141,11 @@ export class EvaluationRunnerService {
       run.langfuseRunId = result.datasetRunId ?? result.experimentId;
       run.langfuseRunName = result.runName;
       run.langfuseRunUrl = result.datasetRunUrl ?? null;
-      run.summaryScores = { ...summaryScores, coverage };
+      run.summaryScores = {
+        ...summaryScores,
+        coverage,
+        ...(judge ? { judgeStats: judge.stats } : {}),
+      };
       run.gateFailures = failures;
       run.status = failures.length ? 'gate_failed' : 'succeeded';
       run.errorMessage = failures.length

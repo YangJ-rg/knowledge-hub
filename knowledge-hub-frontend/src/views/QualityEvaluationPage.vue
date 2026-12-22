@@ -638,6 +638,8 @@ function formatScore(value) {
   return Number.isFinite(value) ? value.toFixed(2) : '—';
 }
 
+const judgeStats = computed(() => runDetail.value?.run?.summaryScores?.judgeStats);
+
 const coverageRows = computed(() => {
   const summary = runDetail.value?.run?.summaryScores;
   const coverage = summary?.coverage ?? {};
@@ -892,6 +894,21 @@ onBeforeUnmount(() => {
         <span>Judge：{{ runDetail.run.judgeModel || 'disabled' }}</span>
         <el-link v-if="runDetail.run.langfuseRunUrl" type="primary" :href="runDetail.run.langfuseRunUrl" target="_blank">打开 Langfuse Dataset Run</el-link>
       </div>
+      <details v-if="judgeStats?.cases" class="score-coverage">
+        <summary>
+          LLM Judge 运行情况 · {{ judgeStats.cases }} 题
+          <span :class="{ 'score-error': judgeStats.incomplete }"> · {{ judgeStats.incomplete }} 题评分不完整</span>
+        </summary>
+        <div class="judge-stats">
+          <span>模型请求 {{ judgeStats.requests }} 次</span>
+          <span>其中重试 {{ judgeStats.retries }} 次</span>
+          <span>重试后补齐 {{ judgeStats.recovered }} 题</span>
+          <span>限流 {{ judgeStats.rateLimited }} 次</span>
+          <span>超时 {{ judgeStats.timeouts }} 次</span>
+          <span>格式异常或漏评 {{ judgeStats.invalidResponses }} 次</span>
+          <span>熔断拦截 {{ judgeStats.circuitSkipped }} 次</span>
+        </div>
+      </details>
       <details v-if="coverageRows.length" class="score-coverage" open>
         <summary>指标均分与样本数</summary>
         <el-table :data="coverageRows" size="small" max-height="300">
@@ -956,7 +973,8 @@ onBeforeUnmount(() => {
 .evaluation-hero-actions > .el-button + .el-button { margin-left: 0; }
 .evaluation-main { padding: 28px 34px; }.evaluation-hero { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; padding: 24px 26px; border-radius: 14px; background: linear-gradient(112deg, #f2f7ff 0%, #fff 62%); border: 1px solid #e4edf9; }.evaluation-hero-title { display: flex; gap: 14px; }.evaluation-title-icon { display: grid; flex: 0 0 auto; width: 44px; height: 44px; place-items: center; color: #fff; border-radius: 12px; background: linear-gradient(135deg, #2478ff, #5b9bff); font-size: 22px; }.title-line { display: flex; align-items: center; gap: 10px; }.title-line h2 { margin: 0; color: #263246; font-size: 22px; }.evaluation-hero p { margin: 8px 0 5px; color: #68758a; font-size: 14px; }.evaluation-hero small { color: #99a5b5; }.evaluation-hero-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .evaluation-summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-top: 16px; }.evaluation-summary-grid article { display: flex; min-height: 112px; flex-direction: column; justify-content: center; gap: 8px; padding: 0 19px; border: 1px solid #edf0f5; border-radius: 12px; background: #fff; box-shadow: 0 2px 8px rgba(40, 54, 78, .03); }.evaluation-summary-grid span, .evaluation-summary-grid small { color: #8994a5; font-size: 12px; }.evaluation-summary-grid strong { color: #2a3548; font-size: 22px; }.evaluation-summary-grid strong.latest-run-status.is-success { color: #16a34a; }.evaluation-summary-grid strong.latest-run-status.is-danger { color: #dc2626; }.evaluation-summary-grid strong.latest-run-status.is-warning { color: #d97706; }
-.sync-alert { margin-top: 16px; }.evaluation-content-card { margin-top: 16px; padding: 2px 22px 22px; border: 1px solid #edf0f5; border-radius: 12px; background: #fff; }.table-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0 17px; }.table-toolbar > div:first-child { display: flex; flex-direction: column; gap: 5px; }.table-toolbar strong { color: #29364a; }.table-toolbar span { color: #8a96a8; font-size: 12px; }.toolbar-actions { display: flex; gap: 8px; }.score-guide { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin: 0 0 16px; padding: 12px 14px; border: 1px solid #e4edf9; border-radius: 8px; background: #f8fbff; }.score-guide > div:first-child { display: flex; min-width: 188px; flex-direction: column; gap: 5px; }.score-guide strong { color: #3b4a62; font-size: 13px; }.score-guide span { color: #78869a; font-size: 12px; line-height: 1.45; }.score-guide-items { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }.score-guide-tag { display: inline-flex; align-items: center; gap: 4px; cursor: help; }.langfuse-link { margin-left: 12px; font-size: 13px; vertical-align: middle; }.evaluation-table { border: 1px solid #edf0f5; border-radius: 8px; overflow: hidden; }.hidden-file-input { display: none; }.form-inline { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }.form-inline.three { grid-template-columns: repeat(3, 1fr); }.form-inline :deep(.el-form-item) { min-width: 0; }.score-coverage { margin-bottom: 18px; }
+.sync-alert { margin-top: 16px; }.evaluation-content-card { margin-top: 16px; padding: 2px 22px 22px; border: 1px solid #edf0f5; border-radius: 12px; background: #fff; }.table-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0 17px; }.table-toolbar > div:first-child { display: flex; flex-direction: column; gap: 5px; }.table-toolbar strong { color: #29364a; }.table-toolbar span { color: #8a96a8; font-size: 12px; }.toolbar-actions { display: flex; gap: 8px; }.score-guide { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin: 0 0 16px; padding: 12px 14px; border: 1px solid #e4edf9; border-radius: 8px; background: #f8fbff; }.score-guide > div:first-child { display: flex; min-width: 188px; flex-direction: column; gap: 5px; }.score-guide strong { color: #3b4a62; font-size: 13px; }.score-guide span { color: #78869a; font-size: 12px; line-height: 1.45; }.score-guide-items { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }.score-guide-tag { display: inline-flex; align-items: center; gap: 4px; cursor: help; }.langfuse-link { margin-left: 12px; font-size: 13px; vertical-align: middle; }.evaluation-table { border: 1px solid #edf0f5; border-radius: 8px; overflow: hidden; }.hidden-file-input { display: none; }.form-inline { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }.form-inline.three { grid-template-columns: repeat(3, 1fr); }.form-inline :deep(.el-form-item) { min-width: 0; }.judge-stats { display: flex; flex-wrap: wrap; gap: 8px 20px; padding: 12px; color: var(--el-text-color-regular); background: var(--el-fill-color-light); border-radius: 8px; }
+.score-coverage { margin-bottom: 18px; }
 .score-coverage summary { cursor: pointer; font-weight: 600; padding-bottom: 8px; }
 .score-error { color: var(--el-color-danger); overflow-wrap: anywhere; }
 .run-detail-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; margin-bottom: 16px; color: #667085; }.score-tag { margin: 2px; cursor: help; }.import-error-table { margin-top: 14px; }
