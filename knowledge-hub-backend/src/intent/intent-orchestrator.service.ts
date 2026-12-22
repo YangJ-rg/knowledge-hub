@@ -1,3 +1,8 @@
+import { retrievalBudgets, type RetrievalAllowance } from './retrieval-budget';
+import {
+  AGENT_SECURITY_CONFIG_NAMESPACE,
+  type AgentSecurityConfig,
+} from '../config/agent-security.config';
 import { PromptBudgetExceededError } from '../prompts/token-budget';
 import {
   BadRequestException,
@@ -44,6 +49,7 @@ export interface IntentRuntime {
     budget: IntentBudget,
     executionId: string,
     saveBudget: () => Promise<void>,
+    allowance?: RetrievalAllowance,
   ) => Promise<IntentResult>;
   onEvent?: (event: IntentEvent) => void;
 }
@@ -57,6 +63,15 @@ export class IntentOrchestratorService implements OnModuleDestroy {
     @InjectEntityManager() private readonly em: EntityManager,
     private readonly config: ConfigService,
   ) {}
+
+  private toolLimit() {
+    const configured = this.config.get<AgentSecurityConfig>(
+      AGENT_SECURITY_CONFIG_NAMESPACE,
+    )?.maxToolCalls;
+    return configured !== undefined && Number.isSafeInteger(configured)
+      ? Math.min(6, Math.max(0, configured))
+      : 6;
+  }
 
   /** @description PostgreSQL 检查点支持应用重启后恢复；同一进程内仅初始化一次。 */
   private async checkpoint() {
@@ -116,7 +131,7 @@ export class IntentOrchestratorService implements OnModuleDestroy {
           userId: request.userId,
           sessionId: sessionId ?? null,
           pendingQuestionId: pendingQuestionId ?? null,
-          budget: { toolCalls: 0, mcpCalls: 0, maxToolCalls: 6 },
+          budget: { toolCalls: 0, mcpCalls: 0, maxToolCalls: this.toolLimit() },
           status: 'queued',
           plan,
           request: { ...request },
@@ -235,13 +250,31 @@ export class IntentOrchestratorService implements OnModuleDestroy {
           const durable = await this.em.findOneByOrFail(IntentRunEntity, {
             id: row.id,
           });
-          const budget = { ...state.budget, ...durable.budget };
+          const budget = {
+            toolCalls: Math.max(
+              state.budget.toolCalls,
+              durable.budget.toolCalls,
+            ),
+            mcpCalls: Math.max(state.budget.mcpCalls, durable.budget.mcpCalls),
+            maxToolCalls: Math.min(
+              state.budget.maxToolCalls,
+              durable.budget.maxToolCalls,
+              this.toolLimit(),
+            ),
+          };
           const results = { ...state.results, ...durable.results };
+          const allowanceFor = retrievalBudgets(
+            state.plan.tasks,
+            results,
+            budget,
+            row.request,
+          );
           const executions = await Promise.allSettled(
             state.ready.map(async (id) => {
               runtime.signal?.throwIfAborted();
               const task = state.plan.tasks.find((item) => item.id === id)!;
               if (results[id]) return;
+              const allowance = allowanceFor(task);
               const startedAt = Date.now();
               emit({
                 taskId: id,
@@ -268,6 +301,7 @@ export class IntentOrchestratorService implements OnModuleDestroy {
                       [JSON.stringify(budget), row.id],
                     );
                   },
+                  allowance,
                 );
               } catch (error) {
                 if (runtime.signal?.aborted) throw error;
@@ -281,6 +315,8 @@ export class IntentOrchestratorService implements OnModuleDestroy {
                   citations: [],
                   error: error instanceof Error ? error.message : String(error),
                 };
+              } finally {
+                allowance.release();
               }
               results[id].durationMs = Date.now() - startedAt;
               await this.em.query(
@@ -360,7 +396,11 @@ export class IntentOrchestratorService implements OnModuleDestroy {
               plan: row.plan,
               results: {},
               ready: [],
-              budget: { toolCalls: 0, mcpCalls: 0, maxToolCalls: 6 },
+              budget: {
+                toolCalls: 0,
+                mcpCalls: 0,
+                maxToolCalls: this.toolLimit(),
+              },
             };
       const result = await graph.invoke(input, config);
       row.results = result.results;

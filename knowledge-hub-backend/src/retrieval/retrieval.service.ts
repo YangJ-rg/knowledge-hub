@@ -63,6 +63,7 @@ export class RetrievalService {
       onBudgetChange?: () => Promise<void>;
       documentPlan?: AgenticSearchOptions['documentPlan'];
       documentCount?: number;
+      allowance?: AgenticSearchOptions['allowance'];
       documentIntent?: boolean;
       toolScope?: AgenticSearchOptions['toolScope'];
       abortSignal?: AbortSignal;
@@ -93,12 +94,13 @@ export class RetrievalService {
     let agentMcpEvidence:
       import('./agentic/agentic.types').McpToolEvidence[] | undefined;
 
+    let cost = plan === 'hybridThenGraph' ? 3 : plan === 'graphOnly' ? 1 : 2;
     if (plan !== 'agentic' && hooks.budget) {
-      const cost =
-        plan === 'hybridThenGraph' ? 3 : plan === 'graphOnly' ? 1 : 2;
-      if (hooks.budget.toolCalls + cost > hooks.budget.maxToolCalls)
+      if (hooks.allowance) cost = Math.min(cost, hooks.allowance.remaining());
+      if (!cost || hooks.budget.toolCalls + cost > hooks.budget.maxToolCalls)
         throw new BadRequestException('本轮检索预算已用尽');
       hooks.budget.toolCalls += cost;
+      hooks.allowance?.release();
       await hooks.onBudgetChange?.();
     }
     if (plan === 'agentic') {
@@ -120,6 +122,7 @@ export class RetrievalService {
             mcpToolBindings: dto.mcpToolBindings,
             sharedRecalls: hooks.sharedRecalls,
             budget: hooks.budget,
+            allowance: hooks.allowance,
             onBudgetChange: hooks.onBudgetChange,
             documentPlan: hooks.documentPlan,
             documentCount: hooks.documentCount,
@@ -137,6 +140,27 @@ export class RetrievalService {
       graph = agentic.graph;
       agentRounds = agentic.rounds;
       agentMcpEvidence = agentic.mcpEvidence;
+    } else if (
+      cost === 1 &&
+      (plan === 'hybridOnly' || plan === 'hybridThenGraph')
+    ) {
+      // 仅余一路时保留实体关键词，明确指定语义优先的任务使用向量召回。
+      const options = { topK: recallK, user, documentIds: dto.documentIds };
+      if (hooks.documentPlan?.strategies[0] === 'semantic') {
+        vector = await this.langfuse.span(
+          'semantic_search',
+          { metadata: { plan } },
+          () => this.hybridRetriever.retrieveSemantic(query, options),
+          'retriever',
+        );
+      } else {
+        bm25 = await this.langfuse.span(
+          'keyword_search',
+          { metadata: { plan } },
+          () => this.hybridRetriever.retrieveKeyword(query, options),
+          'retriever',
+        );
+      }
     } else if (plan === 'hybridOnly' || plan === 'hybridThenGraph') {
       const hybrid = await this.langfuse.span(
         'retrieval.hybrid',
@@ -158,7 +182,7 @@ export class RetrievalService {
       bm25 = hybrid.bm25;
     }
 
-    if (plan === 'graphOnly' || plan === 'hybridThenGraph') {
+    if (plan === 'graphOnly' || (plan === 'hybridThenGraph' && cost === 3)) {
       graph = await this.langfuse.span(
         'retrieval.graph',
         {

@@ -74,6 +74,7 @@ export type SharedRecalls = Map<
 
 export interface AgenticSearchOptions {
   sharedRecalls?: SharedRecalls;
+  allowance?: import('../../intent/retrieval-budget').RetrievalAllowance;
   /** 服务端多意图请求共享预算；不接受客户端传入。 */
   budget?: import('../../intent/intent.types').IntentBudget;
   documentCount?: number;

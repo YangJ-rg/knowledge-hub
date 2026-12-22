@@ -6,6 +6,58 @@ describe('RetrievalService', () => {
     span: jest.fn((_name, _attributes, fn) => fn()),
   };
 
+  it.each(['keyword', 'semantic'] as const)(
+    'uses only %s when another task needs the last call',
+    async (strategy) => {
+      const hybrid = {
+        retrieve: jest.fn(),
+        retrieveKeyword: jest.fn(async () => []),
+        retrieveSemantic: jest.fn(async () => []),
+      };
+      const graph = { retrieve: jest.fn() };
+      const service = new RetrievalService(
+        { route: () => 'hybridThenGraph' } as never,
+        hybrid as never,
+        graph as never,
+        new RrfRankerService(),
+        {
+          isEnabled: false,
+          rerankWithMetadata: async () => ({ candidates: [] }),
+        } as never,
+        {} as never,
+        langfuse as never,
+      );
+      const budget = { toolCalls: 4, maxToolCalls: 6, mcpCalls: 0 };
+      const release = jest.fn();
+      const onBudgetChange = jest.fn(async () => {});
+      await service.search(
+        { query: 'q' },
+        {
+          budget,
+          allowance: { initial: 1, remaining: () => 1, release },
+          onBudgetChange,
+          documentPlan: {
+            complexity: 'simple',
+            entities: ['q'],
+            requiredFacts: ['q'],
+            strategies: [strategy],
+          },
+        },
+      );
+      expect(hybrid.retrieveKeyword).toHaveBeenCalledTimes(
+        strategy === 'keyword' ? 1 : 0,
+      );
+      expect(hybrid.retrieveSemantic).toHaveBeenCalledTimes(
+        strategy === 'semantic' ? 1 : 0,
+      );
+      expect(hybrid.retrieve).not.toHaveBeenCalled();
+      expect(graph.retrieve).not.toHaveBeenCalled();
+      expect(budget.toolCalls).toBe(5);
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(onBudgetChange).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('deduplicates hybrid vector and BM25 hits through RRF', async () => {
     const service = new RetrievalService(
       { route: jest.fn().mockReturnValue('hybridOnly') } as never,

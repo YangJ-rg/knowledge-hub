@@ -92,21 +92,45 @@ export class AgenticRetrievalService {
       options.documentPlan?.entities.every(entity => query.includes(entity))
       ? options.documentPlan : undefined;
     const width = Math.max(1, options.documentCount ?? 1);
-    const limit = Math.min(options.budget?.maxToolCalls ?? Infinity, this.security?.limits.maxToolCalls ?? 6);
-    // 每个并发文档任务预留首轮额度，补检只使用该任务可用的剩余额度。
-    const quota = options.toolScope === 'internal' && width > 1 ? Math.max(1, Math.floor(limit / width)) : limit;
+    const limit = Math.min(
+      options.budget?.maxToolCalls ?? Infinity,
+      this.security?.limits.maxToolCalls ?? 6,
+    );
+    // 编排器传入实时预留。独立调用没有任务清单时仍遵守原有的均分上限。
+    const quota =
+      !options.allowance && options.toolScope === 'internal' && width > 1
+        ? Math.max(1, Math.floor(limit / width))
+        : limit;
+    const available = () =>
+      Math.max(
+        0,
+        Math.min(
+          quota - toolCallCount,
+          limit - (options.budget?.toolCalls ?? 0),
+          options.allowance?.remaining() ?? Infinity,
+        ),
+      );
     let deferredStep: AgenticToolStep | undefined;
     for (let round = 1; round <= this.maxRounds; round++) {
       options.abortSignal?.throwIfAborted();
       const mcpTools = availableMcpTools;
-      if (!options.sharedRecalls?.size && options.budget && options.budget.toolCalls >= Math.min(
-        options.budget.maxToolCalls, this.security?.limits.maxToolCalls ?? 6,
-      )) break;
+      if (!options.sharedRecalls?.size && available() === 0) {
+        rounds.push({
+          round,
+          steps: [],
+          sufficient: false,
+          reason: '本轮检索预算已用尽或已为其他任务预留',
+        });
+        break;
+      }
       // 仅预热内部查询向量，不提前执行检索或外部工具。
       if (
-        round === 1 && process.env.QA_PREFETCH_EMBEDDING === 'true' &&
-        options.toolScope !== 'mcp' && !mcpTools.length &&
-        (!options.budget || options.budget.toolCalls < options.budget.maxToolCalls) &&
+        round === 1 &&
+        process.env.QA_PREFETCH_EMBEDDING === 'true' &&
+        options.toolScope !== 'mcp' &&
+        !mcpTools.length &&
+        available() > 0 &&
+        (options.allowance?.initial ?? 2) > 1 &&
         (this.security?.limits.maxToolCalls ?? 6) > 0
       ) {
         void this.executor.warmEmbedding(query).catch(() => undefined);
@@ -123,18 +147,32 @@ export class AgenticRetrievalService {
       }), round);
       const supplemental = Boolean(deferredStep);
       // 只延后无依赖的内部步骤。简单计划按建议顺序执行，旧的独立文档任务按原顺序执行。
-      const staged = documentPlan ? documentPlan.complexity === 'simple'
+      const staged = documentPlan
+        ? documentPlan.complexity === 'simple'
         : width > 1 && options.toolScope === 'internal';
-      if (staged && round === 1 && this.maxRounds > 1 && quota >= 3 &&
-          plan.steps.length === 3 && !mcpTools.length &&
-          ['keyword_search', 'semantic_search', 'graph_search'].every(tool =>
-            plan.steps.some(step => step.tool === tool && step.query === query && !step.dependsOn?.length))) {
-        deferredStep = plan.steps[2];
-        plan.steps = plan.steps.slice(0, 2);
-      }
+      const firstLimit =
+        round === 1 && this.maxRounds > 1
+          ? (options.allowance?.initial ?? Infinity)
+          : Infinity;
+      const delayThird =
+        staged &&
+        round === 1 &&
+        this.maxRounds > 1 &&
+        quota >= 3 &&
+        plan.steps.length === 3 &&
+        !mcpTools.length &&
+        ['keyword_search', 'semantic_search', 'graph_search'].every((tool) =>
+          plan.steps.some(
+            (step) =>
+              step.tool === tool &&
+              step.query === query &&
+              !step.dependsOn?.length,
+          ),
+        );
+      const roundLimit = Math.min(firstLimit, delayThird ? 2 : Infinity);
       const roundObservations: AgenticToolObservation[] = [];
-      const maxToolCalls = quota;
-      const remainingBudget = Math.max(0, maxToolCalls - toolCallCount);
+      let newCalls = 0;
+      let budgetBlocked = false;
       const shared = options.sharedRecalls;
       const keys = new Map<AgenticToolStep, string>();
       const steps = this.limitSingleMcpStep(plan.steps, mcpTools)
@@ -143,28 +181,43 @@ export class AgenticRetrievalService {
             options.toolScope !== 'mcp' ||
             mcpTools.some((tool) => tool.alias === step.tool),
         )
-        .slice(0, remainingBudget)
         .filter((step) => {
           const mcpTool = mcpTools.find((tool) => tool.alias === step.tool);
           if (options.toolScope === 'mcp' && !mcpTool) return false;
-          const key = !mcpTool && shared ? this.recallKey(step, options) : undefined;
+          const key =
+            !mcpTool && shared ? this.recallKey(step, options) : undefined;
           const signature = key ?? this.toolCallSignature(step);
-          if (mcpTool || this.security || key) {
-            if (executedCalls.has(signature)) return false;
-            executedCalls.add(signature);
-          }
+          const deduplicate = Boolean(mcpTool || this.security || key);
+          if (deduplicate && executedCalls.has(signature)) return false;
           if (key) {
             keys.set(step, key);
-            if (shared?.has(key)) return true;
+            if (shared?.has(key)) {
+              executedCalls.add(signature);
+              return true;
+            }
           }
-          if (options.budget) {
+          // 共享结果先匹配。仅新的实际调用扣费，预算检查和递增之间不能 await。
+          if (
+            newCalls >= roundLimit ||
+            newCalls >= quota - toolCallCount ||
+            !available()
+          ) {
+            budgetBlocked = true;
             if (
-              options.budget.toolCalls >=
-              limit
-            )
-              return false;
-            if (mcpTool && options.budget.mcpCalls >= 1) return false;
+              !mcpTool &&
+              !mcpTools.length &&
+              !supplemental &&
+              !deferredStep &&
+              !step.dependsOn?.length &&
+              round < this.maxRounds &&
+              newCalls >= roundLimit
+            ) {
+              deferredStep = step;
+            }
+            return false;
           }
+          if (mcpTool && options.budget && options.budget.mcpCalls >= 1)
+            return false;
           if (mcpTool) {
             // 一次用户问答只允许一个 MCP 调用；即使后续 Planner 轮次
             // 返回了另一个候选，也不能绕过“单接口”约束继续调用。
@@ -174,28 +227,33 @@ export class AgenticRetrievalService {
             mcpToolCallCount += 1;
             mcpCallsByAlias.set(mcpTool.alias, current + 1);
           }
+          if (deduplicate) executedCalls.add(signature);
+          newCalls++;
           if (options.budget) {
             options.budget.toolCalls += 1;
             if (mcpTool) options.budget.mcpCalls += 1;
           }
           return true;
-        })
-        .slice(0, remainingBudget);
+        });
+      options.allowance?.release();
       if (!steps.length) {
         rounds.push({
           round,
           steps: [],
           sufficient: false,
-          reason: remainingBudget
-            ? 'Planner 仅返回了已经执行过的重复工具调用'
-            : '已达到 Agent 工具调用安全上限',
+          reason: budgetBlocked
+            ? '本轮检索预算已用尽或已为其他任务预留'
+            : 'Planner 仅返回了已经执行过的重复工具调用',
         });
         break;
       }
-      const fresh = steps.filter(step => !shared?.has(keys.get(step) ?? ''));
+      const fresh = steps.filter((step) => !shared?.has(keys.get(step) ?? ''));
       toolCallCount += fresh.length;
       // 先同步登记进行中的请求，再等待预算落库，避免并行任务在 await 间隙重复发起检索。
-      const ready = fresh.length && options.onBudgetChange ? options.onBudgetChange() : undefined;
+      const ready =
+        fresh.length && options.onBudgetChange
+          ? options.onBudgetChange()
+          : undefined;
 
       /*
        * 同一轮内的工具没有前后依赖，允许并发执行。
@@ -324,17 +382,21 @@ export class AgenticRetrievalService {
         bm25,
         graph,
       ]);
-      const decision = await measureStage('agent.judge', () => this.judge.judge({
-        query,
-        topK: options.topK,
-        candidates,
-        observations,
-        documentPlan,
-        mcpEvidence,
-        hasFallback: Boolean(deferredStep),
-        terminal: supplemental || round >= this.maxRounds || toolCallCount >= maxToolCalls ||
-          !!(options.budget && options.budget.toolCalls >= limit),
-      }), round);
+      const decision = await measureStage(
+        'agent.judge',
+        () =>
+          this.judge.judge({
+            query,
+            topK: options.topK,
+            candidates,
+            observations,
+            documentPlan,
+            mcpEvidence,
+            hasFallback: Boolean(deferredStep),
+            terminal: supplemental || round >= this.maxRounds || !available(),
+          }),
+        round,
+      );
 
       rounds.push({
         round,
@@ -350,10 +412,16 @@ export class AgenticRetrievalService {
       }
       if (supplemental || decision.sufficient) break;
       // 只改写内部召回文本。未缺失的对象继续复用首轮结果，不复制外部调用。
-      if (decision.supplement && !mcpTools.length && options.toolScope !== 'mcp' &&
-          decision.supplement.length <= (this.security?.limits.maxQueryChars ?? Infinity) &&
-          round < this.maxRounds && toolCallCount < maxToolCalls &&
-          !steps.some(step=>step.query===decision.supplement)) {
+      if (
+        decision.supplement &&
+        !mcpTools.length &&
+        options.toolScope !== 'mcp' &&
+        decision.supplement.length <=
+          (this.security?.limits.maxQueryChars ?? Infinity) &&
+        round < this.maxRounds &&
+        available() > 0 &&
+        !steps.some((step) => step.query === decision.supplement)
+      ) {
         deferredStep = {
           tool: deferredStep?.tool ?? 'keyword_search',
           query: decision.supplement,
@@ -361,9 +429,8 @@ export class AgenticRetrievalService {
           kind: 'internal',
         };
       }
-      if (toolCallCount >= maxToolCalls) break;
-      // 并行子任务共享预算，耗尽后再调用 Planner 也无法执行补检。
-      if (options.budget && options.budget.toolCalls >= limit) break;
+      // 当前余额需扣除尚未启动的检索任务，不再为无额度的轮次请求 Planner。
+      if (!available()) break;
     }
 
     this.logger.log(

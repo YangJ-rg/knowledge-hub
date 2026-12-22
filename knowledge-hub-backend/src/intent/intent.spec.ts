@@ -1,3 +1,5 @@
+import { AgenticRetrievalService } from '../retrieval/agentic/agentic-retrieval.service';
+import { retrievalBudgets } from './retrieval-budget';
 import { MemorySaver } from '@langchain/langgraph';
 import { ConfigService } from '@nestjs/config';
 import { EntityManager } from 'typeorm';
@@ -134,6 +136,138 @@ describe('multi intent plan validation', () => {
 });
 
 describe('real LangGraph orchestration', () => {
+  it.each([
+    { count: 2, allNeedMore: false, expected: 5 },
+    { count: 3, allNeedMore: false, expected: 6 },
+    { count: 4, allNeedMore: false, expected: 5 },
+    { count: 5, allNeedMore: false, expected: 6 },
+    { count: 5, allNeedMore: true, expected: 6 },
+  ])(
+    'bounds $count queries to $expected calls (all need more: $allNeedMore)',
+    async ({ count, allNeedMore, expected }) => {
+      const { service } = harness();
+      const tasks = Array.from({ length: count }, (_, i) =>
+        task('t' + (i + 1), [], 'knowledge_query'),
+      );
+      const calls: string[] = [];
+      const agent = new AgenticRetrievalService(
+        {
+          plan: ({ query }) => ({
+            steps: ['keyword_search', 'semantic_search', 'graph_search'].map(
+              (tool) => ({ tool, query, reason: query }),
+            ),
+          }),
+        } as never,
+        {
+          execute: async (step) => {
+            calls.push(step.query);
+            return {
+              vector: [],
+              bm25: [],
+              graph: [],
+              observation: { ...step, hitCount: 1, topDocuments: [] },
+            };
+          },
+          warmEmbedding: async () => {},
+        } as never,
+        {
+          judge: ({ query }) => ({
+            sufficient: !allNeedMore && query !== 't1',
+            reason: 'test',
+          }),
+        } as never,
+        { rank: () => [] } as never,
+        { get: () => ({ agentic: { maxRounds: 2 } }) } as never,
+      );
+      const sharedRecalls = new Map();
+      const row = await service.start(
+        plan(...tasks),
+        { query: 'q', userId: 'u' },
+        's',
+        'question',
+        {
+          execute: async (
+            current,
+            _,
+            budget,
+            _id,
+            onBudgetChange,
+            allowance,
+          ) => {
+            await agent.retrieve(current.id, {
+              topK: 5,
+              recallK: 20,
+              documentCount: count,
+              toolScope: 'internal',
+              sharedRecalls,
+              budget,
+              onBudgetChange,
+              allowance,
+            });
+            return {
+              taskId: current.id,
+              status: 'succeeded',
+              text: 'ok',
+              citations: [],
+            };
+          },
+        },
+      );
+      expect(row.status).toBe('completed');
+      expect(new Set(calls).size).toBe(count);
+      expect(calls).toHaveLength(expected);
+      expect(row.budget.toolCalls).toBe(calls.length);
+      if (count === 5 && !allNeedMore)
+        expect(calls.filter((q) => q === 't1')).toHaveLength(2);
+    },
+  );
+
+  it('protects code and MCP calls and prioritizes the complex document with a partially used budget', () => {
+    const simple = task('t1', [], 'knowledge_query');
+    const complex = {
+      ...task('t2', [], 'knowledge_query'),
+      retrievalPlan: {
+        complexity: 'complex',
+        entities: ['a'],
+        requiredFacts: ['b'],
+        strategies: ['keyword'],
+      },
+    } as IntentTask;
+    const code = {
+      ...task('t3', ['t1'], 'knowledge_query'),
+      parameters: { scope: 'code' },
+    } as IntentTask;
+    const business = task('t4', [], 'business_query');
+    const budget = { toolCalls: 1, maxToolCalls: 6, mcpCalls: 0 };
+    const get = retrievalBudgets(
+      [simple, complex, code, business, task('t5')],
+      {},
+      budget,
+      {},
+    );
+    expect(get(simple).remaining()).toBe(1);
+    expect(get(complex).initial).toBe(2);
+    get(complex).release();
+    get(complex).release();
+    expect(get(simple).remaining()).toBe(3);
+    budget.toolCalls += 3;
+    get(simple).release();
+    expect(get(code).remaining()).toBe(1);
+    expect(get(business).remaining()).toBe(1);
+  });
+
+  it('reserves a single remaining call for the prerequisite even in reverse plan order', () => {
+    const first = task('t1', [], 'knowledge_query');
+    const second = task('t2', ['t1'], 'knowledge_query');
+    const budget = { toolCalls: 1, maxToolCalls: 2, mcpCalls: 0 };
+    const get = retrievalBudgets([second, first], {}, budget, {});
+    expect(get(second).remaining()).toBe(0);
+    expect(get(first).remaining()).toBe(1);
+    budget.toolCalls++;
+    get(first).release();
+    expect(get(second).remaining()).toBe(0);
+  });
+
   it('executes dependencies from prior outputs, caps concurrency at two, and reuses completed requests', async () => {
     const { service } = harness();
     let active = 0,

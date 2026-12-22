@@ -201,7 +201,7 @@ export class MultiIntentService {
     return {
       signal,
       onEvent: options.onEvent,
-      execute: async (task, inputs, budget, executionId, saveBudget) =>
+      execute: async (task, inputs, budget, executionId, saveBudget, allowance) =>
         this.langfuse.span(
           'intent.task',
           {
@@ -224,6 +224,7 @@ export class MultiIntentService {
               executionId,
               saveBudget,
               sharedRecalls,
+              allowance,
             );
             signal.throwIfAborted();
             return result;
@@ -242,6 +243,7 @@ export class MultiIntentService {
     executionId: string,
     saveBudget: () => Promise<void>,
     sharedRecalls: AgenticSearchOptions['sharedRecalls'],
+    allowance?: AgenticSearchOptions['allowance'],
   ): Promise<IntentResult> {
     if (
       options.readOnly &&
@@ -326,9 +328,10 @@ export class MultiIntentService {
           throw new BadRequestException(
             '绑定文档 Skill 的任务不能扩大到代码库',
           );
-        if (budget.toolCalls >= budget.maxToolCalls)
+        if (budget.toolCalls >= budget.maxToolCalls || allowance?.remaining() === 0)
           throw new BadRequestException('本轮检索预算已用尽');
         budget.toolCalls += 1;
+        allowance?.release();
         await saveBudget();
         const response = await this.code.ask(
           Object.keys(rules).length ? `${query}\n输出要求：${outputRules}` : query,
@@ -360,6 +363,7 @@ export class MultiIntentService {
         },
         {
           budget,
+          allowance,
           documentPlan: task.type === 'knowledge_query' && !inputs.length && !dto.skillId
             ? task.retrievalPlan : undefined,
           documentCount: task.type === 'knowledge_query' && !task.dependsOn.length
