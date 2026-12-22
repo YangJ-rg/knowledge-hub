@@ -1,7 +1,7 @@
 <script setup>
 import AgentOutput from './AgentOutput.vue';
 import { outputMetrics, findTurn, timingSummary, latencyClass } from '../lib/logReport';
-import { ref, computed, onMounted, watch } from 'vue';
+import { ref, shallowRef, computed, onMounted, watch } from 'vue';
 import { Refresh, Search, CopyDocument } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
 import { useLatestRequest, requestJson } from '../lib/requests';
@@ -77,7 +77,10 @@ const performanceCards = computed(() => {
 });
 const loading = ref(false);
 const error = ref('');
-const selected = ref(null);
+const selected = shallowRef(null);
+const slowOnly = ref(false);
+let summaryScope;
+let summaryVersion;
 const open = ref(false);
 const latest = useLatestRequest();
 const seconds = (ms) => (ms == null ? '—' : (ms / 1000).toFixed(3));
@@ -89,7 +92,7 @@ const duration = computed(() =>
 );
 const pct = (ms) => (ms / duration.value) * 100 + '%';
 
-async function load() {
+async function load(reuse = false) {
   const signal = latest();
   loading.value = true;
   error.value = '';
@@ -97,10 +100,18 @@ async function load() {
   for (const [key, value] of Object.entries(applied.value)) {
     if (value?.trim()) params.set(key, value.trim());
   }
+  if (slowOnly.value) params.set('slowOnly', 'true');
+  const scope = applied.value;
+  const canReuse = reuse && summary.value && summaryScope === scope;
+  if (canReuse && summaryVersion) params.set('summaryVersion', summaryVersion);
   try {
     const data = await requestJson('/api/security/agent-audit-logs?' + params, { signal });
     if (signal.aborted) return;
-    summary.value = data.summary ?? null;
+    if (!canReuse || data.summary) summary.value = data.summary ?? null;
+    summaryScope = scope;
+    summaryVersion = data.summaryVersion;
+    const lastPage = Math.max(1, Math.ceil(data.total / size.value));
+    if (page.value > lastPage) page.value = lastPage;
     logs.value = data.items;
     total.value = data.total;
   } catch (e) {
@@ -117,7 +128,13 @@ function query() {
   applied.value = { ...filters.value };
   page.value = 1;
 }
+function toggleSlow(value) {
+  slowOnly.value = value;
+  applied.value = { ...applied.value };
+  page.value = 1;
+}
 function reset() {
+  slowOnly.value = false;
   filters.value = defaults();
   query();
 }
@@ -126,7 +143,16 @@ const history = ref([]);
 const historyError = ref('');
 const historyOpen = ref(false);
 const traceUrl = ref('');
-const raw = ref('');
+// 导出仅使用服务端日志，避免把会话历史补全的正文写入下载文件。
+const original = shallowRef(null);
+const rawOpen = ref(false);
+const raw = computed(() => JSON.stringify(
+  original.value,
+  (key, value) =>
+    /^(ticket|authorization|cookie|password|api[_-]?key|(?:access[_-]?|refresh[_-]?)?token|secret)$/i.test(key)
+      ? '[REDACTED]' : value,
+  2,
+));
 const meta = computed(() => selected.value?.metadata ?? {});
 const calls = computed(() => (meta.value.calls?.length ? meta.value.calls : (meta.value.mcpCalls ?? [])));
 const timing = computed(() =>
@@ -142,6 +168,8 @@ const visibleSteps = computed(() =>
     return Boolean(step.call) || toolStages.has(step.name) || step.ms > 2000;
   }),
 );
+const longest = computed(() => visibleSteps.value.reduce((best, step) =>
+  !step.gap && step.ms > 2000 && (!best || step.ms > best.ms) ? step : best, null));
 const intentStage = computed(() => timing.value.steps.find(step => step.intentCoverage));
 const intentStats = computed(() => {
   const data = intentStage.value?.intentCoverage;
@@ -183,19 +211,16 @@ async function view(item) {
   onlyErrors.value = false;
   traceUrl.value = '';
   selected.value = null;
+  original.value = null;
+  rawOpen.value = false;
   open.value = true;
   detailBusy.value = true;
   try {
     const row = await requestJson(auditPath + encodeURIComponent(item.id), { signal });
     if (signal.aborted) return;
+    original.value = row;
     selected.value = row;
     void loadTrace(signal);
-    raw.value = JSON.stringify(
-      row,
-      (key, value) =>
-        /^(ticket|authorization|cookie|password|apiKey|token|secret)$/i.test(key) ? '[REDACTED]' : value,
-      2,
-    );
   } catch (e) {
     if (!signal.aborted) detailError.value = e.message;
   } finally {
@@ -279,6 +304,7 @@ function download() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 function session(sessionId) {
+  slowOnly.value = false;
   filters.value = { ...defaults(), date: '', sessionId };
   query();
 }
@@ -290,15 +316,15 @@ async function copy(value) {
     ElMessage.warning('复制失败，请手动选择文本');
   }
 }
-watch([applied, page, size], load);
-onMounted(load);
+watch([applied, page, size], ([scope], [previous]) => load(scope === previous));
+onMounted(() => load());
 </script>
 
 <template>
   <section class="system-list-page monitor">
     <header>
       <h2 class="system-list-page-title">Agent日志监控</h2>
-      <el-button :icon="Refresh" :loading="loading" @click="load">刷新列表</el-button>
+      <el-button :icon="Refresh" :loading="loading" @click="load()">刷新列表</el-button>
     </header>
     <section v-if="summary" v-loading="loading" class="performance" aria-label="问答性能统计">
       <div class="performance-cards">
@@ -337,6 +363,10 @@ onMounted(load);
         <el-button @click="reset">重置</el-button>
       </div>
     </form>
+    <div class="slow-filter">
+      <el-checkbox :model-value="slowOnly" @change="toggleSlow">仅看超过 10 秒的已完成问答</el-checkbox>
+      <span v-if="slowOnly">按总耗时从高到低排列</span>
+    </div>
     <el-alert v-if="error" type="error" :title="error" :closable="false" />
     <el-table
       v-loading="loading"
@@ -364,7 +394,9 @@ onMounted(load);
         <template #default="{ row }">{{ row.queryPreview || '—' }}</template>
       </el-table-column>
       <el-table-column label="总耗时（秒）" width="118" align="right">
-        <template #default="{ row }">{{ seconds(row.latencyMs) }}</template>
+        <template #default="{ row }">
+          <span :class="{ 'very-slow': row.latencyMs > 10000 }">{{ seconds(row.latencyMs) }}</span>
+        </template>
       </el-table-column>
       <el-table-column prop="toolCallCount" label="工具数" width="78" align="center" />
       <el-table-column label="报告" width="100" align="center">
@@ -429,9 +461,9 @@ onMounted(load);
           >
         </nav>
 
-        <details :key="selected.id">
+        <details :key="selected.id" @toggle="rawOpen = $event.target.open">
           <summary>展开原始 JSON</summary>
-          <pre>{{ raw }}</pre>
+          <pre v-if="rawOpen">{{ raw }}</pre>
         </details>
         <h3>运行明细</h3>
         <b>本轮提问</b>
@@ -455,6 +487,7 @@ onMounted(load);
               <td>{{ i + 1 }}</td>
               <td>
                 {{ step.label }}
+                <el-tag v-if="step === longest" size="small" type="warning" title="当前可见步骤中扣除重叠后耗时最长，排除收尾空档">耗时最长</el-tag>
                 <span v-if="step.final && step.label !== '最终输出'"> · 最终输出</span>
                 <p v-if="step.overlap">与前序步骤重叠 {{ seconds(step.overlap) }} 秒</p>
                 <details v-if="step.intentCoverage">
@@ -473,10 +506,10 @@ onMounted(load);
                   <pre>{{ step.call.output ?? step.call.error ?? '未记录' }}</pre>
                 </details>
                 <AgentOutput
+                  v-if="step.final"
                   :output-stats="outputStats"
                   :meta="meta"
                   :selected="selected"
-                  v-if="step.final"
                 />
               </td>
               <td>
@@ -501,13 +534,14 @@ onMounted(load);
             </tr>
           </tbody>
         </table>
+        <p v-if="!onlyErrors && !visibleSteps.length" class="question">暂无符合显示条件的计时步骤</p>
         <p v-if="onlyErrors && !visibleSteps.length">{{ selected.errorMessage || '暂无异常步骤' }}</p>
         <AgentOutput
+          v-if="!onlyErrors && !visibleSteps.some((step) => step.final)"
+          :key="selected.id"
           :output-stats="outputStats"
           :meta="meta"
           :selected="selected"
-          :key="selected.id"
-          v-if="!onlyErrors && !visibleSteps.some((step) => step.final)"
         />
         <details v-if="!onlyErrors && intentStats && !visibleSteps.includes(intentStage)">
           <summary>查看意图覆盖情况</summary>
@@ -674,6 +708,15 @@ header,
   grid-template-columns: 1fr 1fr 1.3fr 155px auto;
   gap: 10px;
   margin: 20px 0 16px;
+}
+.slow-filter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  margin: -8px 0 8px;
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
 }
 .filter-buttons {
   display: flex;

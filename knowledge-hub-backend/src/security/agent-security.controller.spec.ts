@@ -91,3 +91,66 @@ it('uses all matched samples, excluding missing times from each denominator', as
     within10s: null,
   });
 });
+
+it('filters slow completed streams before pagination and scopes both queries to the owner', async () => {
+  const db = setup();
+  const api = new AgentSecurityController(db as never);
+  await api.list(
+    '2',
+    '10',
+    'demo',
+    '',
+    { id: 'me' } as AuthenticatedUser,
+    '',
+    'chat',
+    '',
+    'true',
+  );
+  const options = db.find.mock.calls[0][1];
+  expect(options.where[0]).toMatchObject({
+    userId: 'me',
+    sessionId: 'chat',
+    requestType: 'sse_ask',
+    status: 'completed',
+  });
+  expect(options.where[0].latencyMs.type).toBe('moreThan');
+  expect(options.where[0].latencyMs.value).toBe(10000);
+  expect(options.order).toEqual({
+    latencyMs: 'DESC',
+    createdAt: 'DESC',
+    id: 'DESC',
+  });
+  expect(options.skip).toBe(10);
+  expect(db.aggregate.setFindOptions).toHaveBeenCalledWith({
+    where: options.where,
+  });
+});
+
+it('skips percentile work on unchanged pages and refreshes after a request finishes', async () => {
+  const db = setup();
+  const api = new AgentSecurityController(db as never);
+  const stats = {
+    total: '25',
+    completed_count: '20',
+    latest: '2026-12-18 01:00:00',
+  };
+  db.aggregate.getRawOne.mockResolvedValue(stats);
+  const user = { id: 'me' } as AuthenticatedUser;
+  const first = await api.list('1', '10', '', '', user);
+  expect(first.summaryVersion).toBeTruthy();
+  db.aggregate.addSelect.mockClear();
+  const page = () =>
+    api.list('2', '10', '', '', user, '', '', '', '', first.summaryVersion);
+  expect((await page()).summary).toBeNull();
+  expect(JSON.stringify(db.aggregate.addSelect.mock.calls)).not.toContain(
+    'percentile_disc',
+  );
+  db.aggregate.getRawOne.mockResolvedValue({
+    ...stats,
+    completed_count: '21',
+    timed: '21',
+    fast: '20',
+  });
+  expect((await page()).summary?.timedCount).toBe(21);
+  expect(db.find).toHaveBeenCalledTimes(3);
+});

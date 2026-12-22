@@ -80,7 +80,7 @@ export const taskSchema = z.discriminatedUnion('type', [
     })
     .strict(),
 ]);
-export const planSchema = z
+export const modelPlanSchema = z
   .object({
     tasks: z.array(taskSchema).min(1).max(5),
     outputRequirements: z
@@ -98,9 +98,17 @@ export const planSchema = z
         relatedTaskIds: z.array(z.string()).max(5),
       })
       .strict()
-      .optional(),
+      .nullish(),
   })
   .strict();
+
+// 模型可能显式返回 null。进入校验、补充解析和编排前统一成省略字段。
+export const planSchema = modelPlanSchema.transform(
+  ({ clarification, ...plan }) => ({
+    ...plan,
+    ...(clarification ? { clarification } : {}),
+  }),
+);
 export type IntentPlan = z.infer<typeof planSchema>;
 export type IntentTask = z.infer<typeof taskSchema>;
 export type TaskStatus =

@@ -5,7 +5,7 @@ import AgentLogMonitor from './AgentLogMonitor.vue';
 
 it('shows overlapping stages by request offset and filters a session across dates', async () => {
   const item = {
-    id: 'req', sessionId: 'chat', latencyMs: 10000, status: 'completed',
+    id: 'req', access_token: 'sensitive', sessionId: 'chat', latencyMs: 10000, status: 'completed',
     metadata: { calls: [{tool:'keyword_search',offsetMs:7500,durationMs:44,status:'completed'}], stages: [
       { name: 'intent.parse', offsetMs: 2500, durationMs: 4000, intentCoverage: {
         intent_coverage: 0.75, missing_action_count: 1, missing_entity_count: 0, missing_constraint_count: 0,
@@ -36,6 +36,13 @@ it('shows overlapping stages by request offset and filters a session across date
     expect(wrapper.get('.steps').text()).toContain('已覆盖明确要求');
     expect(wrapper.text().match(/查看意图覆盖情况/g)).toHaveLength(1);
     expect(wrapper.get('.steps').text()).toContain('关键词召回');
+    expect(wrapper.get('.steps .el-tag').text()).toBe('耗时最长');
+    const raw = wrapper.get('.report > details');
+    expect(raw.find('pre').exists()).toBe(false);
+    raw.element.open = true;
+    await raw.trigger('toggle');
+    expect(raw.get('pre').text()).toContain('[REDACTED]');
+    expect(raw.get('pre').text()).not.toContain('sensitive');
     const bars = wrapper.findAll('.track i');
     expect(wrapper.get('.steps').text()).not.toContain('未记录区间');
     expect(wrapper.get('.steps').text()).toContain('请求收尾');
@@ -113,6 +120,42 @@ it('updates the four cards with the applied filter and distinguishes zero from m
     await wrapper.get('.filter-buttons button:last-child').trigger('click');
     await flushPromises();
     expect(values()[0]).toBe('3');
+  } finally {
+    wrapper.unmount();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('reuses statistics only for pagination and resets the slow filter', async () => {
+  const fetch = vi.fn(async url => ({
+    ok:true, json:async () => ({
+      items:[],total:23,summaryVersion:'23/20/time',
+      summary:url.includes('summaryVersion=') ? null : {
+        count:23,timedCount:20,firstTextCount:19,p95Ms:15000,firstTextP95Ms:4000,within10s:0.75,
+      },
+    }),
+  }));
+  vi.stubGlobal('fetch',fetch);
+  const wrapper = mount(AgentLogMonitor,{
+    global:{plugins:[ElementPlus],stubs:{teleport:true,ElSelect:true,ElDatePicker:true}},
+  });
+  try {
+    await flushPromises();
+    const params = () => new URL(fetch.mock.calls.at(-1)[0],'http://localhost').searchParams;
+    await wrapper.get('.btn-next').trigger('click');
+    await flushPromises();
+    expect(params().get('page')).toBe('2');
+    expect(params().get('summaryVersion')).toBe('23/20/time');
+    expect(wrapper.get('.performance').text()).toContain('15.00 秒');
+    await wrapper.get('.slow-filter input').setValue(true);
+    await flushPromises();
+    expect(params().get('page')).toBe('1');
+    expect(params().get('slowOnly')).toBe('true');
+    expect(params().has('summaryVersion')).toBe(false);
+    await wrapper.get('.filter-buttons button:last-child').trigger('click');
+    await flushPromises();
+    expect(params().has('slowOnly')).toBe(false);
+    expect(params().has('summaryVersion')).toBe(false);
   } finally {
     wrapper.unmount();
     vi.unstubAllGlobals();

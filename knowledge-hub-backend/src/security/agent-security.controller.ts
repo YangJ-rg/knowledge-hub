@@ -10,7 +10,13 @@ import {
   Query,
 } from '@nestjs/common';
 import { InjectEntityManager } from '@nestjs/typeorm';
-import { EntityManager, Raw, ILike, type FindOptionsWhere } from 'typeorm';
+import {
+  EntityManager,
+  Raw,
+  ILike,
+  MoreThan,
+  type FindOptionsWhere,
+} from 'typeorm';
 import { RequirePermission } from '../common/security/auth.decorator';
 import { CurrentUser } from '../common/security/current-user.decorator';
 import type { AuthenticatedUser } from '../common/security/auth.types';
@@ -64,9 +70,18 @@ export class AgentSecurityController {
     @Query('requestId') requestId?: string,
     @Query('sessionId') sessionId?: string,
     @Query('date') date?: string,
+    @Query('slowOnly') slowOnly?: string,
+    @Query('summaryVersion') summaryVersion?: string,
   ) {
-    const page = Math.max(Number(pageInput) || 1, 1);
-    const pageSize = Math.min(Math.max(Number(sizeInput) || 20, 1), 100);
+    const requestedPage = Number(pageInput);
+    const page =
+      Number.isSafeInteger(requestedPage) && requestedPage > 0
+        ? requestedPage
+        : 1;
+    const pageSize = Math.min(
+      Math.max(Math.trunc(Number(sizeInput)) || 20, 1),
+      100,
+    );
     const keyword = keywordInput?.trim().slice(0, 200) ?? '';
     const statuses = new Set([
       'started',
@@ -83,6 +98,14 @@ export class AgentSecurityController {
       ...(status ? { status } : {}),
       ...(isSystemAdmin ? {} : { userId: user?.id ?? '__missing_user__' }),
     };
+    const slow = slowOnly === 'true';
+    if (slow) {
+      if (status && status !== 'completed')
+        return { items: [], total: 0, page, pageSize, summary: emptySummary };
+      base.requestType = 'sse_ask';
+      base.status = 'completed';
+      base.latencyMs = MoreThan(10000);
+    }
     if (requestId?.trim()) {
       const id = requestId.trim();
       if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id))
@@ -114,17 +137,61 @@ export class AgentSecurityController {
             : []),
         ]
       : base;
-    // 聚合与列表共用权限和筛选条件。用同一次聚合计算分页总数，避免额外扫描。
+    const list = () =>
+      this.em.find(AgentAuditLogEntity, {
+        select: [
+          'id',
+          'createdAt',
+          'sessionId',
+          'queryPreview',
+          'latencyMs',
+          'toolCallCount',
+        ],
+        where,
+        order: slow
+          ? { latencyMs: 'DESC', createdAt: 'DESC', id: 'DESC' }
+          : { createdAt: 'DESC', id: 'DESC' },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      });
     const streaming = "audit.request_type = 'sse_ask'";
     const completed = streaming + " AND audit.status = 'completed'";
     const timed = completed + ' AND audit.latency_ms >= 0';
     const first =
       "CASE WHEN jsonb_typeof(audit.metadata->'firstTextMs') = 'number' THEN (audit.metadata->>'firstTextMs')::float8 END";
     const validFirst = completed + ' AND (' + first + ') >= 0';
-    const aggregate = this.em
-      .createQueryBuilder(AgentAuditLogEntity, 'audit')
-      .setFindOptions({ where })
-      .select('COUNT(*)', 'total')
+    // 翻页只比较同一权限和筛选范围内的计数及更新时间，避免重复读取 JSONB 和计算分位数。
+    const versionQuery = () =>
+      this.em
+        .createQueryBuilder(AgentAuditLogEntity, 'audit')
+        .setFindOptions({ where })
+        .select('COUNT(*)', 'total')
+        .addSelect(`COUNT(*) FILTER (WHERE ${completed})`, 'completed_count')
+        .addSelect('MAX(audit.updated_at)::text', 'latest');
+    type Stats = Record<string, string | number | null>;
+    const version = (stats?: Stats) =>
+      [
+        stats?.total ?? 0,
+        stats?.completed_count ?? 0,
+        stats?.latest ?? '',
+      ].join('/');
+    const rows = list();
+    if (summaryVersion) {
+      const [items, check] = await Promise.all([
+        rows,
+        versionQuery().getRawOne<Stats>(),
+      ]);
+      if (summaryVersion === version(check))
+        return {
+          items,
+          total: Number(check?.total ?? 0),
+          page,
+          pageSize,
+          summary: null,
+          summaryVersion,
+        };
+    }
+    const aggregate = versionQuery()
       .addSelect(`COUNT(*) FILTER (WHERE ${streaming})`, 'count')
       .addSelect(`COUNT(*) FILTER (WHERE ${timed})`, 'timed')
       .addSelect(`COUNT(*) FILTER (WHERE ${validFirst})`, 'first_count')
@@ -140,30 +207,15 @@ export class AgentSecurityController {
         `COUNT(*) FILTER (WHERE ${timed} AND audit.latency_ms <= 10000)`,
         'fast',
       )
-      .getRawOne<Record<string, string | number | null>>();
-    const [items, stats] = await Promise.all([
-      this.em.find(AgentAuditLogEntity, {
-        select: [
-          'id',
-          'createdAt',
-          'sessionId',
-          'queryPreview',
-          'latencyMs',
-          'toolCallCount',
-        ],
-        where,
-        order: { createdAt: 'DESC', id: 'DESC' },
-        skip: (page - 1) * pageSize,
-        take: pageSize,
-      }),
-      aggregate,
-    ]);
+      .getRawOne<Stats>();
+    const [items, stats] = await Promise.all([rows, aggregate]);
     const timedCount = Number(stats?.timed ?? 0);
     return {
       items,
       total: Number(stats?.total ?? 0),
       page,
       pageSize,
+      summaryVersion: version(stats),
       summary: {
         count: Number(stats?.count ?? 0),
         timedCount,

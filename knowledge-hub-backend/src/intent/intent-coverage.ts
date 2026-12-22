@@ -315,7 +315,7 @@ export function inspectPlan(original: string, base: IntentPlan) {
       d.kind === 'compare' &&
       subject &&
       outputs.length > 1 &&
-      outputs.every((t) => t.type === 'knowledge_query') &&
+      outputs.every((t): boolean => t.type === 'knowledge_query') &&
       comparisonText.test(d.text);
     const simple =
       comparison ||
