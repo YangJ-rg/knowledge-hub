@@ -24,7 +24,7 @@ import {
 } from '@element-plus/icons-vue';
 import { Code2, LoaderCircle, Star, ThumbsDown, ThumbsUp } from '@lucide/vue';
 import { createAskSseTransport } from '../lib/askSseTransport';
-import { stripCitationMarkers } from '../lib/citationMarkers';
+import { stripCitationMarkers, hideEvidenceFooter } from '../lib/citationMarkers';
 import { getLatestFinishedMcpCall, mergeMcpCallEvents } from '../lib/mcpCalls';
 import { advanceTypewriterText, transferTypewriterProgress } from '../lib/typewriter';
 import { getCurrentUserContext } from '../lib/userContext';
@@ -1185,9 +1185,12 @@ function stopTypewriter() {
 // 预览只用于展示，不参与持久化补偿、取消或完成状态判断。
 function getDisplayText(message) {
   const text = getMessageText(message);
-  if (text || message.role !== 'assistant' || hasCompletedAnswer(message)) return text;
-  const preview = message.parts?.findLast(part => part.type === 'data-intent-preview');
-  return stripCitationMarkers(preview?.data ?? '');
+  if (message.role !== 'assistant') return text;
+  const complete = message.historical || hasCompletedAnswer(message);
+  const preview = !text && !complete
+    ? message.parts?.findLast(part => part.type === 'data-intent-preview')
+    : undefined;
+  return hideEvidenceFooter(text || stripCitationMarkers(preview?.data ?? ''), !complete);
 }
 
 function getMessageText(message) {
