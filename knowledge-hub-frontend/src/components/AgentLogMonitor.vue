@@ -1,4 +1,5 @@
 <script setup>
+import { MessagesSquare, Zap, Timer, CircleCheck, Info } from '@lucide/vue';
 import AgentOutput from './AgentOutput.vue';
 import { outputMetrics, findTurn, timingSummary, latencyClass } from '../lib/logReport';
 import { ref, shallowRef, computed, onMounted, watch } from 'vue';
@@ -65,11 +66,11 @@ const performanceCards = computed(() => {
   if (!data) return [];
   const samples = (count) => (count ? count + ' 条有效样本' : '暂无有效样本');
   return [
-    { label: '问答请求数', value: data.count, note: '筛选范围内的流式问答' },
-    { label: '首字耗时 P95', value: p95(data.firstTextP95Ms), note: samples(data.firstTextCount) },
-    { label: '总耗时 P95', value: p95(data.p95Ms), note: samples(data.timedCount) },
+    { label: '问答请求数', icon: MessagesSquare, tone: 'blue', value: data.count, note: '筛选范围内的流式问答' },
+    { label: '首字耗时 P95', icon: Zap, tone: 'purple', value: p95(data.firstTextP95Ms), note: samples(data.firstTextCount) },
+    { label: '总耗时 P95', icon: Timer, tone: 'orange', value: p95(data.p95Ms), note: samples(data.timedCount) },
     {
-      label: '10 秒内完成率',
+      label: '10 秒内完成率', icon: CircleCheck, tone: 'green',
       value: data.within10s == null ? '—' : (data.within10s * 100).toFixed(1) + '%',
       note: samples(data.timedCount),
     },
@@ -303,6 +304,11 @@ function download() {
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+function compactId(id) {
+  const text = String(id);
+  return text.length > 18 ? text.slice(0, 8) + '…' + text.slice(-6) : text;
+}
+
 function session(sessionId) {
   slowOnly.value = false;
   filters.value = { ...defaults(), date: '', sessionId };
@@ -323,27 +329,45 @@ onMounted(() => load());
 <template>
   <section class="system-list-page monitor">
     <header>
-      <h2 class="system-list-page-title">Agent日志监控</h2>
+      <h2 class="system-list-page-title">Agent 日志监控</h2>
       <el-button :icon="Refresh" :loading="loading" @click="load()">刷新列表</el-button>
     </header>
-    <section v-if="summary" v-loading="loading" class="performance" aria-label="问答性能统计">
-      <div class="performance-cards">
-        <div v-for="card in performanceCards" :key="card.label" class="performance-card">
+    <section class="performance" aria-label="问答性能统计">
+      <div v-if="summary" v-loading="loading" class="performance-cards">
+        <div v-for="card in performanceCards" :key="card.label" class="performance-card" :class="card.tone">
+          <div class="performance-icon"><component :is="card.icon" :size="21" aria-hidden="true" /></div>
           <span>{{ card.label }}</span>
           <strong>{{ card.value }}</strong>
           <small>{{ card.note }}</small>
         </div>
       </div>
-      <p>
-        耗时和完成率仅统计已完成且有对应计时的问答。<span
-          v-if="[summary.firstTextCount, summary.timedCount].some((n) => n > 0 && n < 20)"
-          >样本不足 20 条时，P95 等于该组最大值，仅供参考。</span
-        >
-      </p>
+      <div class="monitor-options">
+        <div class="slow-filter">
+          <el-switch
+            :model-value="slowOnly"
+            aria-label="仅看超过 10 秒的已完成问答"
+            active-text="仅看慢请求"
+            @change="toggleSlow"
+          />
+          <span>{{ slowOnly ? '按总耗时降序' : '已完成且耗时超过 10 秒' }}</span>
+        </div>
+        <el-tooltip placement="bottom-end" :show-after="150">
+          <template #content>
+            耗时和完成率仅统计已完成且有对应计时的问答。<br />
+            P95 表示至少 95% 的样本耗时不超过该值。<br />
+            样本不足 20 条时，P95 等于该组最大值，仅供参考。
+          </template>
+          <button type="button" class="stat-help">
+            <Info :size="15" aria-hidden="true" />
+            <span v-if="summary && [summary.firstTextCount, summary.timedCount].some(n => n > 0 && n < 20)">
+              样本不足 20 条，P95 仅供参考
+            </span>
+            <span v-else>统计说明</span>
+          </button>
+        </el-tooltip>
+      </div>
     </section>
     <form class="filters" @submit.prevent="query">
-      <el-input v-model="filters.requestId" clearable placeholder="请求 ID" aria-label="请求 ID" />
-      <el-input v-model="filters.sessionId" clearable placeholder="会话 ID" aria-label="会话 ID" />
       <el-input
         v-model="filters.keyword"
         clearable
@@ -351,6 +375,8 @@ onMounted(() => load());
         placeholder="问题摘要或用户 ID"
         aria-label="问题摘要或用户 ID"
       />
+      <el-input v-model="filters.requestId" clearable placeholder="请求 ID" aria-label="请求 ID" />
+      <el-input v-model="filters.sessionId" clearable placeholder="会话 ID" aria-label="会话 ID" />
       <el-date-picker
         v-model="filters.date"
         type="date"
@@ -363,35 +389,46 @@ onMounted(() => load());
         <el-button @click="reset">重置</el-button>
       </div>
     </form>
-    <div class="slow-filter">
-      <el-checkbox :model-value="slowOnly" @change="toggleSlow">仅看超过 10 秒的已完成问答</el-checkbox>
-      <span v-if="slowOnly">按总耗时从高到低排列</span>
-    </div>
     <el-alert v-if="error" type="error" :title="error" :closable="false" />
     <el-table
       v-loading="loading"
       :data="logs"
-      class="system-data-table"
+      class="system-data-table monitor-table"
       row-key="id"
       empty-text="暂无匹配日志"
     >
       <el-table-column label="请求时间（北京时间）" width="183">
         <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
       </el-table-column>
-      <el-table-column label="请求 ID" min-width="134" show-overflow-tooltip>
-        <template #default="{ row }"
-          ><button class="id-link" @click="view(row)">{{ row.id }}</button></template
-        >
+      <el-table-column label="本轮提问" min-width="240" show-overflow-tooltip>
+        <template #default="{ row }">
+          <span class="query-text">{{ row.queryPreview || '—' }}</span>
+        </template>
       </el-table-column>
-      <el-table-column label="会话 ID" min-width="134" show-overflow-tooltip>
-        <template #default="{ row }"
-          ><button v-if="row.sessionId" class="id-link" @click="session(row.sessionId)">
-            {{ row.sessionId }}</button
-          ><span v-else>—</span></template
-        >
+      <el-table-column label="请求 ID" width="180">
+        <template #default="{ row }">
+          <div class="id-cell">
+            <el-tooltip :content="String(row.id)" placement="top">
+              <button class="id-link" @click="view(row)">{{ compactId(row.id) }}</button>
+            </el-tooltip>
+            <button class="copy-id" aria-label="复制请求 ID" title="复制请求 ID" @click="copy(String(row.id))">
+              <el-icon><CopyDocument /></el-icon>
+            </button>
+          </div>
+        </template>
       </el-table-column>
-      <el-table-column label="本轮提问" min-width="215" show-overflow-tooltip>
-        <template #default="{ row }">{{ row.queryPreview || '—' }}</template>
+      <el-table-column label="会话 ID" width="210">
+        <template #default="{ row }">
+          <div v-if="row.sessionId" class="id-cell">
+            <el-tooltip :content="String(row.sessionId)" placement="top">
+              <button class="id-link" @click="session(row.sessionId)">{{ compactId(row.sessionId) }}</button>
+            </el-tooltip>
+            <button class="copy-id" aria-label="复制会话 ID" title="复制会话 ID" @click="copy(String(row.sessionId))">
+              <el-icon><CopyDocument /></el-icon>
+            </button>
+          </div>
+          <span v-else>—</span>
+        </template>
       </el-table-column>
       <el-table-column label="总耗时（秒）" width="118" align="right">
         <template #default="{ row }">
@@ -399,7 +436,7 @@ onMounted(() => load());
         </template>
       </el-table-column>
       <el-table-column prop="toolCallCount" label="工具数" width="78" align="center" />
-      <el-table-column label="报告" width="100" align="center">
+      <el-table-column label="报告" fixed="right" width="100" align="center">
         <template #default="{ row }"
           ><el-button link type="primary" @click="view(row)">查看详情</el-button></template
         >
@@ -648,93 +685,103 @@ header,
   align-items: center;
   justify-content: space-between;
 }
-.monitor header {
-  padding-top: 16px;
-}
-.monitor h2 {
-  padding: 0;
-}
-.performance {
-  margin-top: 18px;
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
-}
+.monitor > header { padding: 16px 0; }
+.monitor h2 { padding: 0; color: #192f50; font-size: 20px; }
+.monitor > header .el-button, .filters .el-button { border-radius: 8px; }
 .performance-cards {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
 }
 .performance-card {
+  --accent: #2876ed;
   display: grid;
-  gap: 7px;
-  padding: 16px 18px;
-  border: 1px solid var(--el-border-color-lighter);
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+  padding: 15px 18px;
+  border: 1px solid #e3eaf4;
+  border-radius: 13px;
+  color: #50647e;
+  font-size: 14px;
+  background: linear-gradient(115deg, color-mix(in srgb, var(--accent) 5%, white), white);
+}
+.performance-card.purple { --accent: #7856de; }
+.performance-card.orange { --accent: #df791e; }
+.performance-card.green { --accent: #04977c; }
+.performance-icon {
+  grid-area: 1 / 2 / 3 / 3;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
   border-radius: 12px;
-  background: var(--el-bg-color);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, white);
 }
 .performance-card strong {
-  color: var(--el-text-color-primary);
-  font-size: 24px;
-  line-height: 1.25;
+  color: #172c49;
+  font-size: 26px;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
 }
-.performance-card small,
-.performance p {
-  font-size: 12px;
-}
-.performance p {
-  margin: 10px 0 0;
-}
-.performance p span {
-  color: var(--el-text-color-regular);
-}
-@media (max-width: 990px) {
-  .performance-cards {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-@media (max-width: 480px) {
-  .performance-cards {
-    gap: 8px;
-  }
-  .performance-card {
-    padding: 12px 8px;
-  }
-  .performance-card strong {
-    font-size: 18px;
-  }
-}
-.filters {
-  display: grid;
-  grid-template-columns: 1fr 1fr 1.3fr 155px auto;
-  gap: 10px;
-  margin: 20px 0 16px;
-}
-.slow-filter {
+.performance-card small { grid-column: 1 / -1; color: #6b7d95; font-size: 12px; }
+.monitor-options, .slow-filter, .stat-help, .filter-buttons, .id-cell {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 0 12px;
-  margin: -8px 0 8px;
-  font-size: 13px;
-  color: var(--el-text-color-secondary);
-}
-.filter-buttons {
-  display: flex;
   gap: 10px;
 }
-.filters :deep(.el-date-editor) {
-  width: 100%;
+.monitor-options, .slow-filter {
+  flex-wrap: wrap;
+  color: #697a91;
+  font-size: 12px;
+  row-gap: 4px;
 }
-.id-link {
-  font: inherit;
-  color: var(--el-color-primary);
-  border: 0;
+.monitor-options { justify-content: space-between; margin: 10px 0; }
+.stat-help, .copy-id, .id-link {
   background: none;
+  border: 0;
   padding: 0;
+  color: inherit;
+  font: inherit;
   cursor: pointer;
 }
-.id-link:hover {
-  text-decoration: underline;
+.stat-help { gap: 5px; }
+.filters {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr 1fr 155px auto;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.filters :deep(.el-input__wrapper) { border-radius: 8px; min-height: 36px; }
+.filters :deep(.el-date-editor) { width: 100%; height: 36px; }
+.filter-buttons .el-button { margin: 0; height: 36px; }
+.monitor-table :deep(.el-table__body-wrapper td.el-table__cell) {
+  height: 50px;
+  padding: 8px 0;
+  font-size: 13px;
+}
+.monitor-table :deep(th.el-table__cell) { font-size: 13px; color: #51627c; }
+.query-text { color: #203651; font-weight: 500; }
+.id-cell { gap: 4px; font-size: 12px; }
+.id-link {
+  color: #316ec2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.id-link:hover { text-decoration: underline; }
+.copy-id { flex: none; display: grid; place-items: center; width: 22px; height: 24px; color: #8192a9; }
+.copy-id:hover, .stat-help:hover { color: #2068cf; }
+.monitor-table .very-slow { background: #fff0ef; padding: 4px 7px; border-radius: 6px; }
+@media (max-width: 990px) {
+  .performance-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .performance-cards { gap: 8px; }
+  .performance-card { padding: 12px 8px; font-size: 12px; }
+  .performance-card strong { font-size: 19px; }
+  .performance-icon { display: none; }
+  .filter-buttons { grid-column: 1 / -1; justify-content: flex-end; }
 }
 .report {
   font-size: 14px;
