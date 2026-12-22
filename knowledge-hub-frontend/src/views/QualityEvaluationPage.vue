@@ -111,6 +111,8 @@ const canSyncDataset = computed(() =>
 const scoreDefinitions = [
   { name: 'answer_term_recall', type: 'rule', label: '关键答案词召回', cue: '关键字是否出现', description: '规则评分：回答中包含期望关键答案词的比例。' },
   { name: 'retrieval_document_recall', type: 'rule', label: '期望文档召回', cue: '目标文档是否引用', description: '规则评分：最终引用中命中期望文档标题的比例。' },
+  { name: 'retrieval_mrr_at_10', type: 'rule', label: 'MRR@10', cue: '首个相关文档的排名', description: '前 10 条引用里，首个命中期望文档的排名取倒数。未命中得 0 分。' },
+  { name: 'retrieval_ndcg_at_10', type: 'rule', label: 'NDCG@10', cue: '相关文档的整体排序', description: '前 10 条引用中，期望文档越靠前得分越高。同一文档只计首次命中，再按理想排序归一化。' },
   { name: 'refusal_accuracy', type: 'rule', label: '拒答准确性', cue: '该拒答时是否拒答', description: '规则评分：系统是否在应拒答时拒答、在应回答时正常回答。' },
   { name: 'citation_index_validity', type: 'rule', label: '引用编号有效性', cue: '[n] 是否真实存在', description: '规则评分：回答内的 [n] 引用编号是否能对应到真实引用；Direct 或拒答不应带引用。' },
   { name: 'answer_correctness', type: 'judge', label: '答案正确性', cue: '结论是否正确完整', description: 'LLM Judge 评分：回答结论与人工参考答案是否一致、完整。' },
@@ -120,8 +122,8 @@ const scoreDefinitions = [
 ];
 
 const scoreGroups = [
-  { type: 'rule', label: '规则评分', description: '按关键字、文档标题、拒答状态和引用编号自动计算。', icon: Collection },
-  { type: 'judge', label: 'LLM Judge 评分', description: '由独立评审模型理解答案和证据后给出语义判断。', icon: DataAnalysis },
+  { type: 'rule', label: '规则评分', description: '按关键词、文档召回与排序、拒答和引用编号自动计算。', icon: Collection },
+  { type: 'judge', label: 'LLM Judge 评分', description: '由评审模型判断答案和证据。直答、预期拒答跳过证据类指标。', icon: DataAnalysis },
 ];
 
 const retrievalModes = [
@@ -633,8 +635,26 @@ function formatDate(value) {
 }
 
 function formatScore(value) {
-  const numeric = Number(value);
-  return Number.isFinite(numeric) ? numeric.toFixed(2) : '-';
+  return Number.isFinite(value) ? value.toFixed(2) : '—';
+}
+
+const coverageRows = computed(() => {
+  const summary = runDetail.value?.run?.summaryScores;
+  const coverage = summary?.coverage ?? {};
+  const names = new Set([...scoreDefinitions.map(item => item.name), ...Object.keys(coverage)]);
+  return [...names].filter(name => coverage[name]).map(name => ({
+    name, ...coverage[name], average: summary[name],
+  }));
+});
+
+function coverageCaption(run) {
+  const count = run?.summaryScores?.coverage?.groundedness;
+  if (!count) return run?.judgeModel === 'disabled' ? 'Judge 未启用' : '最近一次运行平均分';
+  return count.applicable ? `有效样本 ${count.valid} / ${count.applicable}` : '本轮无适用样本';
+}
+
+function localizeFailure(message) {
+  return message?.replace(/[a-z][a-z_0-9]+/g, scoreLabel);
 }
 
 function errorMessage(error, fallback) {
@@ -745,7 +765,7 @@ onBeforeUnmount(() => {
             <article><span>测试用例</span><strong>{{ cases.length }}</strong><small>{{ enabledCaseCount }} 条已启用</small></article>
             <article><span>Dataset 同步</span><strong><el-tag :type="statusType(selectedExperiment.syncStatus)">{{ statusLabel(selectedExperiment.syncStatus) }}</el-tag></strong><small>已同步版本 {{ selectedExperiment.syncedRevision ?? '-' }}</small></article>
             <article><span>最近运行</span><strong :class="['latest-run-status', statusTextClass(detail.latestRun?.status)]">{{ detail.latestRun ? statusLabel(detail.latestRun.status) : '未运行' }}</strong><small>{{ formatDate(detail.latestRun?.createdAt) }}</small></article>
-            <article><span>证据支撑度</span><strong>{{ formatScore(detail.latestRun?.summaryScores?.groundedness) }}</strong><small>最近一次运行平均分</small></article>
+            <article><span>证据支撑度</span><strong>{{ formatScore(detail.latestRun?.summaryScores?.groundedness) }}</strong><small>{{ coverageCaption(detail.latestRun) }}</small></article>
           </section>
 
           <el-alert
@@ -804,7 +824,7 @@ onBeforeUnmount(() => {
                   <el-table-column label="10 秒内完成" width="120"><template #default="{ row }">{{ percentage(row.summaryScores?.within_10s) }}</template></el-table-column>
                   <el-table-column resizable label="正确性" width="110"><template #default="{ row }">{{ formatScore(row.summaryScores?.answer_correctness) }}</template></el-table-column>
                   <el-table-column resizable label="支撑度" width="110"><template #default="{ row }">{{ formatScore(row.summaryScores?.groundedness) }}</template></el-table-column>
-                  <el-table-column resizable label="失败项" min-width="180" show-overflow-tooltip><template #default="{ row }">{{ row.gateFailures?.join('，') || '-' }}</template></el-table-column>
+                  <el-table-column resizable label="失败项" min-width="180" show-overflow-tooltip><template #default="{ row }">{{ localizeFailure(row.gateFailures?.join('，')) || row.errorMessage || '-' }}</template></el-table-column>
                   <el-table-column resizable label="操作" width="168" fixed="right"><template #default="{ row }"><el-button text type="primary" @click="showRun(row)">详情</el-button><el-link v-if="row.langfuseRunUrl" class="langfuse-link" type="primary" :href="row.langfuseRunUrl" target="_blank" :underline="false">Langfuse</el-link></template></el-table-column>
                   <template #empty><el-empty :image-size="76" description="尚未运行实验" /></template>
                 </el-table>
@@ -823,7 +843,7 @@ onBeforeUnmount(() => {
               <el-tab-pane name="score-guide">
                 <template #label><span class="tab-label"><el-icon><DataAnalysis /></el-icon><span>评分指标说明</span></span></template>
                 <section class="score-guide score-guide-page">
-                  <header class="score-guide-heading"><span class="score-guide-heading-icon"><el-icon><DataAnalysis /></el-icon></span><div><strong>如何阅读评分</strong><span>所有评分均为 0–1，越高越好。蓝色是确定性规则，紫色是 LLM Judge 的语义评审。</span></div></header>
+                  <header class="score-guide-heading"><span class="score-guide-heading-icon"><el-icon><DataAnalysis /></el-icon></span><div><strong>如何阅读评分</strong><span>评分范围为 0–1，越高越好。缺少对应标签的指标不计入均分，适用但缺分的用例会导致门禁不通过。</span></div></header>
                   <div class="score-type-grid"><article v-for="group in scoreGroups" :key="group.type" class="score-type-card" :class="`score-type-card--${group.type}`"><header><span class="score-type-icon"><el-icon><component :is="group.icon" /></el-icon></span><div><strong>{{ group.label }}</strong><small>{{ group.description }}</small></div></header><div class="score-metric-list"><el-tooltip v-for="score in scoresOfType(group.type)" :key="score.name" :content="score.description" placement="top"><div class="score-metric"><span class="score-metric-dot"><el-icon><WarningFilled /></el-icon></span><div><strong>{{ score.label }}</strong><small>{{ score.cue }}</small><code>{{ score.name }}</code></div><el-icon class="score-metric-help"><WarningFilled /></el-icon></div></el-tooltip></div></article></div>
                 </section>
               </el-tab-pane>
@@ -865,7 +885,54 @@ onBeforeUnmount(() => {
   </el-dialog>
 
   <el-dialog v-model="runDetailVisible" title="评估运行详情" width="900px" destroy-on-close>
-    <template v-if="runDetail"><div class="run-detail-summary"><el-tag :type="statusType(runDetail.run.status)">{{ statusLabel(runDetail.run.status) }}</el-tag><span>测试集版本 v{{ runDetail.run.sourceRevision }}</span><span>Judge：{{ runDetail.run.judgeModel || 'disabled' }}</span><el-link v-if="runDetail.run.langfuseRunUrl" type="primary" :href="runDetail.run.langfuseRunUrl" target="_blank">打开 Langfuse Dataset Run</el-link></div><el-table :data="runDetail.items" max-height="480"><el-table-column label="用例" min-width="170"><template #default="{ row }">{{ row.caseSnapshot?.caseKey || '-' }}</template></el-table-column><el-table-column label="问题" min-width="260" show-overflow-tooltip><template #default="{ row }">{{ row.caseSnapshot?.input?.query }}</template></el-table-column><el-table-column label="评分" min-width="220"><template #default="{ row }"><el-tooltip v-for="score in row.scores" :key="score.name" :content="scoreDescription(score.name)" placement="top"><el-tag size="small" class="score-tag">{{ scoreLabel(score.name) }}: {{ formatScore(score.value) }}</el-tag></el-tooltip></template></el-table-column><el-table-column label="Trace" width="90"><template #default="{ row }"><el-link v-if="row.langfuseTraceUrl" :href="row.langfuseTraceUrl" target="_blank" type="primary">查看</el-link><span v-else>-</span></template></el-table-column></el-table></template>
+    <template v-if="runDetail">
+      <div class="run-detail-summary">
+        <el-tag :type="statusType(runDetail.run.status)">{{ statusLabel(runDetail.run.status) }}</el-tag>
+        <span>测试集版本 v{{ runDetail.run.sourceRevision }}</span>
+        <span>Judge：{{ runDetail.run.judgeModel || 'disabled' }}</span>
+        <el-link v-if="runDetail.run.langfuseRunUrl" type="primary" :href="runDetail.run.langfuseRunUrl" target="_blank">打开 Langfuse Dataset Run</el-link>
+      </div>
+      <details v-if="coverageRows.length" class="score-coverage" open>
+        <summary>指标均分与样本数</summary>
+        <el-table :data="coverageRows" size="small" max-height="300">
+          <el-table-column label="指标" min-width="145">
+            <template #default="{ row }">{{ scoreLabel(row.name) }}</template>
+          </el-table-column>
+          <el-table-column label="均分" min-width="90">
+            <template #default="{ row }">{{ row.applicable ? formatScore(row.average) : '不适用' }}</template>
+          </el-table-column>
+          <el-table-column label="有效 / 适用" min-width="110">
+            <template #default="{ row }">{{ row.valid }} / {{ row.applicable }}</template>
+          </el-table-column>
+          <el-table-column label="缺失" width="80">
+            <template #default="{ row }"><span :class="{ 'score-error': row.failed }">{{ row.failed }}</span></template>
+          </el-table-column>
+          <el-table-column label="不适用" prop="skipped" width="90" />
+        </el-table>
+      </details>
+      <el-table :data="runDetail.items" max-height="400">
+        <el-table-column label="用例" min-width="140">
+          <template #default="{ row }">{{ row.caseSnapshot?.caseKey || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="问题" min-width="190" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.caseSnapshot?.input?.query }}</template>
+        </el-table-column>
+        <el-table-column label="评分" min-width="300">
+          <template #default="{ row }">
+            <div v-if="row.errorMessage" class="score-error">{{ localizeFailure(row.errorMessage) }}</div>
+            <el-tooltip v-for="score in row.scores" :key="score.name" :content="scoreDescription(score.name)" placement="top">
+              <el-tag size="small" class="score-tag">{{ scoreLabel(score.name) }}: {{ formatScore(score.value) }}</el-tag>
+            </el-tooltip>
+          </template>
+        </el-table-column>
+        <el-table-column label="Trace" width="80">
+          <template #default="{ row }">
+            <el-link v-if="row.langfuseTraceUrl" :href="row.langfuseTraceUrl" target="_blank" type="primary">查看</el-link>
+            <span v-else>-</span>
+          </template>
+        </el-table-column>
+      </el-table>
+    </template>
   </el-dialog>
 </template>
 
@@ -889,7 +956,10 @@ onBeforeUnmount(() => {
 .evaluation-hero-actions > .el-button + .el-button { margin-left: 0; }
 .evaluation-main { padding: 28px 34px; }.evaluation-hero { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; padding: 24px 26px; border-radius: 14px; background: linear-gradient(112deg, #f2f7ff 0%, #fff 62%); border: 1px solid #e4edf9; }.evaluation-hero-title { display: flex; gap: 14px; }.evaluation-title-icon { display: grid; flex: 0 0 auto; width: 44px; height: 44px; place-items: center; color: #fff; border-radius: 12px; background: linear-gradient(135deg, #2478ff, #5b9bff); font-size: 22px; }.title-line { display: flex; align-items: center; gap: 10px; }.title-line h2 { margin: 0; color: #263246; font-size: 22px; }.evaluation-hero p { margin: 8px 0 5px; color: #68758a; font-size: 14px; }.evaluation-hero small { color: #99a5b5; }.evaluation-hero-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .evaluation-summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-top: 16px; }.evaluation-summary-grid article { display: flex; min-height: 112px; flex-direction: column; justify-content: center; gap: 8px; padding: 0 19px; border: 1px solid #edf0f5; border-radius: 12px; background: #fff; box-shadow: 0 2px 8px rgba(40, 54, 78, .03); }.evaluation-summary-grid span, .evaluation-summary-grid small { color: #8994a5; font-size: 12px; }.evaluation-summary-grid strong { color: #2a3548; font-size: 22px; }.evaluation-summary-grid strong.latest-run-status.is-success { color: #16a34a; }.evaluation-summary-grid strong.latest-run-status.is-danger { color: #dc2626; }.evaluation-summary-grid strong.latest-run-status.is-warning { color: #d97706; }
-.sync-alert { margin-top: 16px; }.evaluation-content-card { margin-top: 16px; padding: 2px 22px 22px; border: 1px solid #edf0f5; border-radius: 12px; background: #fff; }.table-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0 17px; }.table-toolbar > div:first-child { display: flex; flex-direction: column; gap: 5px; }.table-toolbar strong { color: #29364a; }.table-toolbar span { color: #8a96a8; font-size: 12px; }.toolbar-actions { display: flex; gap: 8px; }.score-guide { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin: 0 0 16px; padding: 12px 14px; border: 1px solid #e4edf9; border-radius: 8px; background: #f8fbff; }.score-guide > div:first-child { display: flex; min-width: 188px; flex-direction: column; gap: 5px; }.score-guide strong { color: #3b4a62; font-size: 13px; }.score-guide span { color: #78869a; font-size: 12px; line-height: 1.45; }.score-guide-items { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }.score-guide-tag { display: inline-flex; align-items: center; gap: 4px; cursor: help; }.langfuse-link { margin-left: 12px; font-size: 13px; vertical-align: middle; }.evaluation-table { border: 1px solid #edf0f5; border-radius: 8px; overflow: hidden; }.hidden-file-input { display: none; }.form-inline { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }.form-inline.three { grid-template-columns: repeat(3, 1fr); }.form-inline :deep(.el-form-item) { min-width: 0; }.run-detail-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; margin-bottom: 16px; color: #667085; }.score-tag { margin: 2px; cursor: help; }.import-error-table { margin-top: 14px; }
+.sync-alert { margin-top: 16px; }.evaluation-content-card { margin-top: 16px; padding: 2px 22px 22px; border: 1px solid #edf0f5; border-radius: 12px; background: #fff; }.table-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0 17px; }.table-toolbar > div:first-child { display: flex; flex-direction: column; gap: 5px; }.table-toolbar strong { color: #29364a; }.table-toolbar span { color: #8a96a8; font-size: 12px; }.toolbar-actions { display: flex; gap: 8px; }.score-guide { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin: 0 0 16px; padding: 12px 14px; border: 1px solid #e4edf9; border-radius: 8px; background: #f8fbff; }.score-guide > div:first-child { display: flex; min-width: 188px; flex-direction: column; gap: 5px; }.score-guide strong { color: #3b4a62; font-size: 13px; }.score-guide span { color: #78869a; font-size: 12px; line-height: 1.45; }.score-guide-items { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }.score-guide-tag { display: inline-flex; align-items: center; gap: 4px; cursor: help; }.langfuse-link { margin-left: 12px; font-size: 13px; vertical-align: middle; }.evaluation-table { border: 1px solid #edf0f5; border-radius: 8px; overflow: hidden; }.hidden-file-input { display: none; }.form-inline { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }.form-inline.three { grid-template-columns: repeat(3, 1fr); }.form-inline :deep(.el-form-item) { min-width: 0; }.score-coverage { margin-bottom: 18px; }
+.score-coverage summary { cursor: pointer; font-weight: 600; padding-bottom: 8px; }
+.score-error { color: var(--el-color-danger); overflow-wrap: anywhere; }
+.run-detail-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; margin-bottom: 16px; color: #667085; }.score-tag { margin: 2px; cursor: help; }.import-error-table { margin-top: 14px; }
 .evaluation-table-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; margin-top: 10px; color: #8a96a8; font-size: 12px; }
 .evaluation-table-footer .el-pagination { margin-left: auto; }
 .score-guide { display: block; padding: 16px; border-color: #dfe9f7; background: linear-gradient(135deg, #f8fbff 0%, #fcfbff 100%); }

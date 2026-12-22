@@ -15,38 +15,45 @@ export class EvaluationMetricsService {
       .replace(/\s+/g, '');
   }
 
+  private labels(values: unknown): string[] {
+    if (!Array.isArray(values)) return [];
+    return [
+      ...new Set(
+        values
+          .filter((v) => typeof v === 'string')
+          .map((v) => this.normalizeText(v))
+          .filter(Boolean),
+      ),
+    ];
+  }
+
   answerTermRecall(output: any, expected: any) {
-    const terms = expected?.answerTerms ?? [];
-    if (!terms.length) return 1;
+    const terms = this.labels(expected?.answerTerms);
+    if (!terms.length) return null;
     const answer = this.normalizeText(output?.answer);
     return (
-      terms.filter((term: string) => answer.includes(this.normalizeText(term)))
-        .length / terms.length
+      terms.filter((term: string) => answer.includes(term)).length /
+      terms.length
     );
   }
 
   documentRecall(output: any, expected: any) {
-    const titles = expected?.documentTitles ?? [];
-    if (!titles.length) return 1;
+    const titles = this.labels(expected?.documentTitles);
+    if (!titles.length) return null;
     const actual = new Set(
       (output?.citations ?? []).map((item: any) =>
         this.normalizeText(item.documentTitle),
       ),
     );
     return (
-      titles.filter((title: string) => actual.has(this.normalizeText(title)))
-        .length / titles.length
+      titles.filter((title: string) => actual.has(title)).length / titles.length
     );
   }
 
   /** 首个相关文档越靠前分数越高；只检查最终前 10 条引用。 */
   meanReciprocalRankAt10(output: any, expected: any) {
-    const expectedTitles = new Set(
-      (expected?.documentTitles ?? []).map((title: string) =>
-        this.normalizeText(title),
-      ),
-    );
-    if (!expectedTitles.size) return 1;
+    const expectedTitles = new Set(this.labels(expected?.documentTitles));
+    if (!expectedTitles.size) return null;
     const rank = (output?.citations ?? [])
       .slice(0, 10)
       .findIndex((item: any) =>
@@ -57,12 +64,8 @@ export class EvaluationMetricsService {
 
   /** 使用二元文档相关性计算 NDCG@10，重复引用同一预期文档不重复得分。 */
   normalizedDiscountedCumulativeGainAt10(output: any, expected: any) {
-    const expectedTitles = new Set(
-      (expected?.documentTitles ?? []).map((title: string) =>
-        this.normalizeText(title),
-      ),
-    );
-    if (!expectedTitles.size) return 1;
+    const expectedTitles = new Set(this.labels(expected?.documentTitles));
+    if (!expectedTitles.size) return null;
     const matched = new Set<string>();
     const dcg = (output?.citations ?? [])
       .slice(0, 10)
@@ -81,6 +84,7 @@ export class EvaluationMetricsService {
   }
 
   refusalAccuracy(output: any, expected: any) {
+    if (typeof expected?.refusal !== 'boolean') return null;
     return Boolean(output?.insufficientEvidence) === Boolean(expected?.refusal)
       ? 1
       : 0;
@@ -179,7 +183,7 @@ export class EvaluationMetricsService {
         name: 'citation_index_validity',
         value: this.citationIndexValidity(output, expected),
       },
-    ];
+    ].filter((score): score is EvaluationScore => score.value !== null);
   }
 
   mean(values: number[]) {
@@ -187,4 +191,20 @@ export class EvaluationMetricsService {
       ? values.reduce((sum, value) => sum + value, 0) / values.length
       : 0;
   }
+}
+
+export function validScore(value: unknown): value is number {
+  return typeof value === 'number' && value >= 0 && value <= 1;
+}
+
+export function semanticMetrics(expected: any): string[] {
+  const names: string[] = [];
+  if (
+    typeof expected?.referenceAnswer === 'string' &&
+    expected.referenceAnswer.trim()
+  )
+    names.push('answer_correctness');
+  if (!expected?.direct && !expected?.refusal)
+    names.push('context_relevance', 'groundedness', 'citation_correctness');
+  return names;
 }

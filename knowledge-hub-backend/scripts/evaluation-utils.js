@@ -51,8 +51,7 @@ function readGoldenDataset(file = process.env.RAG_EVAL_DATASET_FILE) {
  * 计算“关键答案词召回率”。
  *
  * 例：期望 ["30 分钟", "补卡说明"]，实际答案仅含前者，则为 1 / 2 = 0.5。
- * 空 answerTerms 表示该题不使用关键词判卷（常见于无答案题），按 1 计，避免它
- * 因不存在应检查的关键词而拖低总平均值。
+ * 空 answerTerms 表示该题不使用关键词判卷（常见于无答案题），不参与均分。
  */
 function answerTermRecall(output, expected) {
   return metrics.answerTermRecall(output, expected);
@@ -63,7 +62,7 @@ function answerTermRecall(output, expected) {
  *
  * 这里检查的是最终返回 citations 的 documentTitle，而不是检索中间候选：它衡量
  * 用户最终看到的证据是否包含人工指定文档。标题比较只忽略大小写和空白，不把
- * 不同标题当同义词。空 documentTitles 同样表示该题不检查此项，按 1 计。
+ * 不同标题当同义词。空 documentTitles 同样表示该题不检查此项，不参与均分。
  */
 function documentRecall(output, expected) {
   return metrics.documentRecall(output, expected);

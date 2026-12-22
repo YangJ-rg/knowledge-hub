@@ -55,7 +55,7 @@ export class EvaluationRunEntity {
     type: 'jsonb',
     default: () => "'{}'::jsonb",
   })
-  summaryScores: Record<string, number>;
+  summaryScores: Record<string, number | import('../evaluation-summary').Coverage>;
 
   @Column({
     name: 'gate_failures',

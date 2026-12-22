@@ -1,3 +1,7 @@
+import {
+  summarizeEvaluation,
+  evaluationThresholds,
+} from './evaluation-summary';
 import { latencySummary } from './latency';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -15,10 +19,7 @@ import { EvaluationExperimentEntity } from './entities/evaluation-experiment.ent
 import { EvaluationRunEntity } from './entities/evaluation-run.entity';
 import { EvaluationRunItemEntity } from './entities/evaluation-run-item.entity';
 import { EvaluationJudgeService } from './evaluation-judge.service';
-import {
-  EvaluationMetricsService,
-  EvaluationScore,
-} from './evaluation-metrics.service';
+import { EvaluationMetricsService } from './evaluation-metrics.service';
 
 @Injectable()
 export class EvaluationRunnerService {
@@ -59,7 +60,7 @@ export class EvaluationRunnerService {
         throw new Error('Langfuse Dataset 中没有可运行的 ACTIVE 测试用例');
       }
       const judge = this.judgeService.createJudge();
-      const thresholds = this.thresholds(Boolean(judge));
+      const thresholds = evaluationThresholds(Boolean(judge));
       // API 传入的并发在创建 run 时临时放入快照，随后快照会改为完整门禁阈值。
       const maxConcurrency = this.readConcurrency(run);
       run.judgeModel = judge?.model ?? 'disabled';
@@ -118,20 +119,29 @@ export class EvaluationRunnerService {
         withDeleted: true,
       });
       const caseById = new Map(localCases.map((item) => [item.id, item]));
-      const scores = this.collectScores(result.itemResults);
-      const summaryScores = this.summarizeScores(scores);
-      const failures = this.gateFailures(summaryScores, thresholds);
+      const {
+        items,
+        scores: summaryScores,
+        failures,
+        coverage,
+      } = summarizeEvaluation(
+        activeDatasetItems,
+        result.itemResults,
+        this.metrics,
+        thresholds,
+        judge?.errors,
+      );
       const latency = latencySummary(durations);
       if (latency.count) {
         summaryScores.latency_p95_ms = latency.p95Ms!;
         summaryScores.within_10s = latency.within10s!;
       }
-      await this.persistRunItems(run, result.itemResults, caseById, client);
+      await this.persistRunItems(run, items, caseById, client);
 
       run.langfuseRunId = result.datasetRunId ?? result.experimentId;
       run.langfuseRunName = result.runName;
       run.langfuseRunUrl = result.datasetRunUrl ?? null;
-      run.summaryScores = summaryScores;
+      run.summaryScores = { ...summaryScores, coverage };
       run.gateFailures = failures;
       run.status = failures.length ? 'gate_failed' : 'succeeded';
       run.errorMessage = failures.length
@@ -193,78 +203,11 @@ export class EvaluationRunnerService {
         scores: itemResult.evaluations ?? [],
         langfuseTraceId: traceId ?? null,
         langfuseTraceUrl: traceUrl,
-        status: 'succeeded',
+        status: itemResult.errorMessage ? 'failed' : 'succeeded',
+        errorMessage: itemResult.errorMessage,
       });
       await this.em.save(runItem);
     }
-  }
-
-  private collectScores(itemResults: any[]) {
-    return itemResults.flatMap((item) =>
-      (item.evaluations ?? [])
-        .filter((score: any) => Number.isFinite(Number(score.value)))
-        .map((score: any) => ({
-          name: String(score.name),
-          value: Number(score.value),
-        })),
-    ) as EvaluationScore[];
-  }
-
-  private summarizeScores(scores: EvaluationScore[]) {
-    const grouped = new Map<string, number[]>();
-    for (const score of scores) {
-      grouped.set(score.name, [
-        ...(grouped.get(score.name) ?? []),
-        score.value,
-      ]);
-    }
-    return Object.fromEntries(
-      [...grouped.entries()].map(([name, values]) => [
-        name,
-        this.metrics.mean(values),
-      ]),
-    );
-  }
-
-  private thresholds(semanticEnabled: boolean): Record<string, number> {
-    return {
-      answer_term_recall: Number(
-        process.env.RAG_EVAL_MIN_ANSWER_TERM_RECALL || 0.75,
-      ),
-      retrieval_document_recall: Number(
-        process.env.RAG_EVAL_MIN_DOCUMENT_RECALL || 0.7,
-      ),
-      refusal_accuracy: Number(process.env.RAG_EVAL_MIN_REFUSAL_ACCURACY || 1),
-      citation_index_validity: Number(
-        process.env.RAG_EVAL_MIN_CITATION_VALIDITY || 0.95,
-      ),
-      ...(semanticEnabled
-        ? {
-            answer_correctness: Number(
-              process.env.RAG_EVAL_MIN_ANSWER_CORRECTNESS || 0.7,
-            ),
-            context_relevance: Number(
-              process.env.RAG_EVAL_MIN_CONTEXT_RELEVANCE || 0.7,
-            ),
-            groundedness: Number(process.env.RAG_EVAL_MIN_GROUNDEDNESS || 0.75),
-            citation_correctness: Number(
-              process.env.RAG_EVAL_MIN_CITATION_CORRECTNESS || 0.75,
-            ),
-          }
-        : {}),
-    };
-  }
-
-  private gateFailures(
-    summaryScores: Record<string, number>,
-    thresholds: Record<string, number>,
-  ) {
-    return Object.entries(thresholds)
-      .filter(([name, threshold]) => {
-        const value = summaryScores[name];
-        return !Number.isFinite(value) || value < threshold;
-      })
-      .map(([name]) => `${name}=${(summaryScores[name] ?? 0).toFixed(3)}`);
   }
 
   private readConcurrency(run: EvaluationRunEntity) {
