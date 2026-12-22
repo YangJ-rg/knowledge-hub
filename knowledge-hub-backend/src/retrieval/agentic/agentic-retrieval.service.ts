@@ -7,6 +7,7 @@ import {
 } from '../../config/retrieval.config';
 import { RrfRankerService } from '../rrf-ranker.service';
 import type { RetrievalCandidate } from '../types/retrieval.types';
+import { distinctEvidence } from './evidence-check';
 import { AgenticJudgeService } from './agentic-judge.service';
 import { AgenticPlannerService } from './agentic-planner.service';
 import { AgenticToolExecutorService } from './agentic-tool-executor.service';
@@ -329,6 +330,7 @@ export class AgenticRetrievalService {
         candidates,
         observations,
         documentPlan,
+        mcpEvidence,
         hasFallback: Boolean(deferredStep),
         terminal: supplemental || round >= this.maxRounds || toolCallCount >= maxToolCalls ||
           !!(options.budget && options.budget.toolCalls >= limit),
@@ -341,7 +343,24 @@ export class AgenticRetrievalService {
         reason: decision.reason,
       });
 
+      if (decision.rejectMcpEvidence) {
+        mcpEvidence.length = 0;
+        // 每次问答仅允许一次外部调用，重复规划无法修复该结果。
+        break;
+      }
       if (supplemental || decision.sufficient) break;
+      // 只改写内部召回文本。未缺失的对象继续复用首轮结果，不复制外部调用。
+      if (decision.supplement && !mcpTools.length && options.toolScope !== 'mcp' &&
+          decision.supplement.length <= (this.security?.limits.maxQueryChars ?? Infinity) &&
+          round < this.maxRounds && toolCallCount < maxToolCalls &&
+          !steps.some(step=>step.query===decision.supplement)) {
+        deferredStep = {
+          tool: deferredStep?.tool ?? 'keyword_search',
+          query: decision.supplement,
+          reason: decision.reason,
+          kind: 'internal',
+        };
+      }
       if (toolCallCount >= maxToolCalls) break;
       // 并行子任务共享预算，耗尽后再调用 Planner 也无法执行补检。
       if (options.budget && options.budget.toolCalls >= limit) break;
@@ -431,7 +450,7 @@ export class AgenticRetrievalService {
      * Judge 需要的是“当前候选是否足够”，这里不调用 Cross Encoder，避免每轮判断都产生外部推理成本。
      * 真正返回前的 Cross Encoder 仍由 RetrievalService 统一执行。
      */
-    return rrfCandidates
+    return distinctEvidence(rrfCandidates)
       .map((candidate) => ({
         ...candidate,
         finalScore: candidate.crossEncoderScore ?? candidate.rrfScore ?? 0,

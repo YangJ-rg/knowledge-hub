@@ -133,6 +133,8 @@ export interface AgenticPlanInput {
 }
 
 export interface AgenticJudgeDecision {
+  supplement?: string;
+  rejectMcpEvidence?: boolean;
   sufficient: boolean;
   reason: string;
 }
