@@ -17,6 +17,10 @@ export async function requestJson(url, { timeoutMs = 30000, ...options } = {}) {
   try {
     const response = await fetch(url, { ...options, signal });
     const data = await response.json().catch(() => null);
+    if (response.status === 429) {
+      const seconds = Number(response.headers?.get('Retry-After') || data?.retryAfter);
+      throw new Error(seconds > 0 ? `请求过于频繁，请在 ${Math.ceil(seconds)} 秒后重试` : '请求过于频繁，请稍后重试');
+    }
     if (!response.ok || data === null) {
       const message = data?.message;
       throw new Error(Array.isArray(message) ? message.join('；') : message || '请求失败，请重试');

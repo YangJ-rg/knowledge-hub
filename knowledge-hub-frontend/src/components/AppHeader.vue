@@ -15,6 +15,7 @@ import {
   User,
 } from "@element-plus/icons-vue";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { reviewNotification, subscribeReviews } from "../lib/reviewNotifications";
 import { ElMessage } from "element-plus";
 import { getAuthSession, logoutAuthSession } from "../lib/auth.js";
 import { canAccessModule, fetchCurrentAccess } from "../lib/moduleAccess.js";
@@ -45,10 +46,11 @@ const navItems = [
 const authUser = computed(() => getAuthSession()?.user ?? null);
 const permissionsLoaded = ref(false);
 const currentAccess = ref(null);
-const pendingReviewCount = ref(0);
-const pendingReviewItems = ref([]);
+const pendingReviewCount = computed(() => Math.max(0, Number(reviewNotification.value?.pendingCount) || 0));
+const pendingReviewItems = computed(() => reviewNotification.value?.items ?? []);
 const reviewNotificationVisible = ref(false);
-let reviewNotificationTimer = null;
+let unsubscribeReviews;
+let mounted = false;
 const canReviewDocuments = computed(
   () =>
     currentAccess.value?.isSystemAdmin ||
@@ -99,28 +101,7 @@ async function loadCurrentAccess() {
   } finally {
     permissionsLoaded.value = true;
   }
-  if (canReviewDocuments.value) void loadReviewNotification();
-}
-
-async function loadReviewNotification() {
-  if (!canReviewDocuments.value) {
-    pendingReviewCount.value = 0;
-    pendingReviewItems.value = [];
-    return;
-  }
-  try {
-    const response = await fetch("/api/documents/review-notification", {
-      cache: "no-store",
-    });
-    if (!response.ok) throw new Error("审核通知加载失败");
-    const payload = await response.json();
-    pendingReviewCount.value = Math.max(0, Number(payload?.pendingCount) || 0);
-    pendingReviewItems.value = Array.isArray(payload?.items) ? payload.items : [];
-  } catch {
-    // 通知失败不影响导航与用户菜单，也不在无数据时误显示红点。
-    pendingReviewCount.value = 0;
-    pendingReviewItems.value = [];
-  }
+  if (mounted && canReviewDocuments.value) unsubscribeReviews = subscribeReviews();
 }
 
 function openReviewWorkbench(documentId = "") {
@@ -155,12 +136,13 @@ async function handleCommand(command) {
 }
 
 onMounted(() => {
+  mounted = true;
   void loadCurrentAccess();
-  reviewNotificationTimer = window.setInterval(loadReviewNotification, 30_000);
 });
 
 onBeforeUnmount(() => {
-  if (reviewNotificationTimer) window.clearInterval(reviewNotificationTimer);
+  mounted = false;
+  unsubscribeReviews?.();
 });
 </script>
 

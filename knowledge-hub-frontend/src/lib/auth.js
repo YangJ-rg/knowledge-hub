@@ -1,3 +1,5 @@
+import { createQueryFetch } from './queryFetch';
+let queryFetch;
 const SESSION_KEY = 'kh_login_session';
 const ACCESS_CACHE_KEY = 'kh_current_access_cache';
 let refreshRequest = null;
@@ -31,6 +33,7 @@ export function saveAuthSession(session, remember = true) {
 }
 
 export function clearAuthSession() {
+  queryFetch?.invalidate();
   localStorage.removeItem(SESSION_KEY);
   sessionStorage.removeItem(SESSION_KEY);
   sessionStorage.removeItem(ACCESS_CACHE_KEY);
@@ -64,7 +67,8 @@ export async function restoreAuthSession() {
   if (existing?.accessToken && !isTokenExpiring(existing.accessToken)) {
     return existing;
   }
-  return refreshAuthSession();
+  const refreshed = await refreshAuthSession();
+  return refreshed?.rateLimited ? existing : refreshed;
 }
 
 export async function logoutAuthSession() {
@@ -84,7 +88,8 @@ function rawMessage(data) {
 
 export function installAuthFetchInterceptor() {
   if (globalThis.__khAuthFetchInstalled) return;
-  const originalFetch = globalThis.fetch.bind(globalThis);
+  queryFetch = createQueryFetch(globalThis.fetch.bind(globalThis));
+  const originalFetch = queryFetch.request;
   globalThis.fetch = async (input, init = {}) => {
     const session = getAuthSession();
     const url = typeof input === 'string' ? input : input?.url || '';
@@ -100,6 +105,7 @@ export function installAuthFetchInterceptor() {
     let response = await originalFetch(input, { ...init, headers });
     if (response.status === 401 && !url.startsWith('/api/auth/')) {
       const refreshed = await refreshAuthSession(originalFetch);
+      if (refreshed?.rateLimited) return refreshed.rateLimited.clone();
       if (refreshed?.accessToken) {
         const retryHeaders = new Headers(headers);
         retryHeaders.set('Authorization', `Bearer ${refreshed.accessToken}`);
@@ -140,6 +146,7 @@ async function refreshAuthSession(fetchImpl = globalThis.fetch.bind(globalThis))
         credentials: 'include',
       });
       if (!response.ok) {
+        if (response.status === 429) return { rateLimited: response };
         clearAuthSession();
         return null;
       }

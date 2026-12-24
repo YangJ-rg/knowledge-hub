@@ -104,12 +104,22 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async fixedWindowHit(key: string, windowMs: number): Promise<number | null> {
+  async fixedWindowHit(key: string, windowMs: number) {
     return this.run(async (client) => {
-      const redisKey = `kh:rate-limit:${key}`;
-      const count = await client.incr(redisKey);
-      if (count === 1) await client.pexpire(redisKey, windowMs);
-      return count;
+      // 原子计数并读取实际剩余时间，避免进程中断留下永久计数器。
+      const [count, ttlMs] = (await client.eval(
+        `local count = redis.call('INCR', KEYS[1])
+         local ttl = redis.call('PTTL', KEYS[1])
+         if ttl < 0 then
+           redis.call('PEXPIRE', KEYS[1], ARGV[1])
+           ttl = tonumber(ARGV[1])
+         end
+         return {count, ttl}`,
+        1,
+        'kh:rate-limit:' + key,
+        windowMs,
+      )) as [number, number];
+      return { count, ttlMs };
     }, null);
   }
 

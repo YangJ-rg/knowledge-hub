@@ -14,6 +14,17 @@ export interface AppConfig {
 
 export const APP_CONFIG_NAMESPACE = 'app';
 
+export const rateLimitDefaults = {
+  query: 600,
+  metadata: 300,
+  graph: 120,
+  chat: 30,
+  build: 20,
+  login: 10,
+  write: 120,
+};
+export type Bucket = keyof typeof rateLimitDefaults;
+
 export interface AppSecurityConfig {
   /** 是否要求所有非公开接口携带用户认证。生产环境默认开启。 */
   authRequired: boolean;
@@ -28,6 +39,8 @@ export interface AppSecurityConfig {
   rateLimitEnabled: boolean;
   rateLimitWindowMs: number;
   rateLimitMax: number;
+  rateLimits?: Record<Bucket, number>;
+  trustedProxies?: string[];
 }
 
 function parseBoolean(value: string | undefined, fallback: boolean): boolean {
@@ -77,7 +90,18 @@ export function resolveAppConfigFromEnv(): AppConfig {
       apiKey: process.env.API_KEY ?? '',
       rateLimitEnabled: parseBoolean(process.env.RATE_LIMIT_ENABLED, true),
       rateLimitWindowMs: Number(process.env.RATE_LIMIT_WINDOW_MS ?? 60000),
-      rateLimitMax: Number(process.env.RATE_LIMIT_MAX ?? 120),
+      rateLimitMax: Number(process.env.RATE_LIMIT_MAX || 1800),
+      trustedProxies: process.env.TRUSTED_PROXY_IPS?.split(',')
+        .map((ip) => ip.trim())
+        .filter(Boolean),
+      rateLimits: Object.fromEntries(
+        Object.entries(rateLimitDefaults).map(([name, limit]) => [
+          name,
+          Number(
+            process.env['RATE_LIMIT_' + name.toUpperCase() + '_MAX'] || limit,
+          ),
+        ]),
+      ) as Record<Bucket, number>,
     },
   };
 }

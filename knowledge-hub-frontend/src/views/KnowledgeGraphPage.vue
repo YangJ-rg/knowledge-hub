@@ -60,7 +60,8 @@ const graphSourceOptions = [
 
 const graphRef = ref(null);
 let graphChart = null;
-let graphRequestVersion = 0;
+const latestRequest = useLatestRequest();
+let searchTimer;
 const loading = ref(false);
 const nodeLoading = ref(false);
 const codeGraphSyncing = ref(false);
@@ -195,11 +196,10 @@ function handleGraphHashChange() {
   if (activeSidebar.value !== nextTab) {
     activeSidebar.value = nextTab;
   }
-  if (focusChanged && nextTab === 'global') void loadGraph();
+  if (focusChanged && nextTab === 'global') scheduleSearch();
 }
 
-async function loadGraph() {
-  const requestVersion = ++graphRequestVersion;
+async function loadGraph(signal) {
   const focusNodeId = filters.value.focusNodeId.trim();
   loading.value = true;
   try {
@@ -212,28 +212,25 @@ async function loadGraph() {
     if (filters.value.source !== 'all') params.set('source', filters.value.source);
     if (focusNodeId) params.set('focusNodeId', focusNodeId);
 
-    const payload = await fetchJson(`/api/graph/overview?${params.toString()}`);
+    const payload = await fetchJson(`/api/graph/overview?${params.toString()}`, { signal });
     // 页面快速切换筛选条件时，丢弃较早返回的全局图谱响应，避免覆盖当前节点图谱。
-    if (requestVersion !== graphRequestVersion) return;
+    if (signal.aborted) return;
     const normalized = normalizeGraphPayload(payload);
     graphData.value = focusNodeId
       ? restrictGraphToFocus(normalized, focusNodeId)
       : normalized;
     await nextTick();
-    renderGraph();
+    if (!signal.aborted) renderGraph();
   } catch (err) {
-    if (requestVersion === graphRequestVersion) {
+    if (!signal.aborted) {
       ElMessage.error(err instanceof Error ? err.message : '知识图谱加载失败');
     }
   } finally {
-    if (requestVersion === graphRequestVersion) loading.value = false;
+    if (!signal.aborted) loading.value = false;
   }
 }
 
-const latestRequest = useLatestRequest();
-async function loadNodes() {
-  nodeLoading.value = true;
-  const signal = latestRequest();
+async function loadNodes(signal) {
   try {
     const params = new URLSearchParams({
       page: String(nodePage.value),
@@ -262,7 +259,7 @@ async function syncCodeGraph() {
     codeGraphSyncing.value = true;
     await fetchJson('/api/graph/code/sync', { method: 'POST' });
     ElMessage.success('代码图谱已同步');
-    await Promise.all([loadGraph(), activeSidebar.value === 'nodes' ? loadNodes() : Promise.resolve()]);
+    scheduleSearch();
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '代码图谱同步失败');
   } finally {
@@ -287,7 +284,6 @@ function resetFilters() {
     source: 'all',
     focusNodeId: '',
   };
-  nodePage.value = 1;
   runSearch();
 }
 
@@ -295,24 +291,30 @@ function runSearch() {
   // 手动搜索退出节点定位模式，避免用户后续搜索仍被旧节点 ID 限制。
   filters.value.focusNodeId = '';
   syncGraphTabToUrl(activeSidebar.value);
-  if (activeSidebar.value === 'nodes') {
-    nodePage.value = 1;
-    loadNodes();
-    return;
-  }
-
-  loadGraph();
+  if (activeSidebar.value === 'nodes') nodePage.value = 1;
+  scheduleSearch();
 }
 
-async function locateNode(row) {
+function scheduleSearch() {
+  clearTimeout(searchTimer);
+  // 切换页面、分页与点击搜索可能同时发生，只提交最后一次查询。
+  const signal = latestRequest();
+  loading.value = activeSidebar.value !== 'nodes';
+  nodeLoading.value = activeSidebar.value === 'nodes';
+  searchTimer = setTimeout(() => {
+    if (activeSidebar.value === 'nodes') void loadNodes(signal);
+    else void loadGraph(signal);
+  }, 180);
+}
+
+function locateNode(row) {
   activeSidebar.value = 'global';
   filters.value.focusNodeId = String(row?.id ?? '');
   filters.value.keyword = String(row?.name ?? '');
   filters.value.nodeType = '';
   filters.value.categoryId = '';
   filters.value.source = row?.type?.startsWith?.('code_') ? 'code' : 'document';
-  await nextTick();
-  await loadGraph();
+  scheduleSearch();
 }
 
 async function deleteNode(row) {
@@ -344,7 +346,7 @@ async function deleteNode(row) {
     if (nodeRows.value.length === 1 && nodePage.value > 1) {
       nodePage.value -= 1;
     }
-    await Promise.all([loadNodes(), loadGraph()]);
+    scheduleSearch();
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '删除节点失败');
   }
@@ -678,28 +680,14 @@ function disposeGraph() {
   graphChart = null;
 }
 
-watch(
-  () => graphData.value.nodes,
-  () => {
-    nextTick(renderGraph);
-  },
-);
-
-watch(activeSidebar, async (next) => {
+watch(activeSidebar, (next) => {
   syncGraphTabToUrl(next);
-  if (next === 'nodes') {
-    disposeGraph();
-    await loadNodes();
-    return;
-  }
-  await nextTick();
-  renderGraph();
+  if (next === 'nodes') disposeGraph();
+  scheduleSearch();
 });
 
 watch([nodePage, nodePageSize], () => {
-  if (activeSidebar.value === 'nodes') {
-    loadNodes();
-  }
+  if (activeSidebar.value === 'nodes') scheduleSearch();
 });
 
 onMounted(() => {
@@ -712,14 +700,11 @@ onMounted(() => {
   window.addEventListener('resize', resizeGraph);
   window.addEventListener('hashchange', handleGraphHashChange);
   loadCategories();
-  if (activeSidebar.value === 'nodes') {
-    loadNodes();
-  } else {
-    loadGraph();
-  }
+  scheduleSearch();
 });
 
 onUnmounted(() => {
+  clearTimeout(searchTimer);
   window.removeEventListener('resize', resizeGraph);
   window.removeEventListener('hashchange', handleGraphHashChange);
   disposeGraph();
@@ -783,7 +768,7 @@ onUnmounted(() => {
             />
           </el-select>
           <el-button v-if="activeSidebar !== 'nodes' && filters.source !== 'code'" @click="insights.open()">图谱分析</el-button>
-          <GraphInsights ref="insights" :manage="currentAccess.isSystemAdmin || currentAccess.permissionCodes?.some(p=>['graph:manage','graph:node_manage'].includes(p))" @changed="loadGraph" />
+          <GraphInsights ref="insights" :manage="currentAccess.isSystemAdmin || currentAccess.permissionCodes?.some(p=>['graph:manage','graph:node_manage'].includes(p))" @changed="scheduleSearch" />
           <el-button @click="resetFilters">重置</el-button>
           <el-button type="primary" @click="runSearch">搜索</el-button>
           <el-button
@@ -798,7 +783,7 @@ onUnmounted(() => {
             <el-icon><Download /></el-icon>
             导出图谱
           </el-button>
-          <el-button v-else class="graph-export" @click="loadNodes">
+          <el-button v-else class="graph-export" @click="scheduleSearch">
             <el-icon><Refresh /></el-icon>
             刷新列表
           </el-button>

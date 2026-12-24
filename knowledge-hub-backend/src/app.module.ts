@@ -1,3 +1,4 @@
+import { RateLimiter, RateLimitGuard } from './common/security/rate-limit';
 import { Module } from '@nestjs/common';
 import { join } from 'node:path';
 import { APP_GUARD } from '@nestjs/core';
@@ -101,6 +102,7 @@ import { SkillModule } from './skill/skill.module';
   controllers: [AppController],
   providers: [
     AppService,
+    RateLimiter,
     {
       provide: APP_GUARD,
       useClass: ApiKeyGuard,
@@ -109,6 +111,7 @@ import { SkillModule } from './skill/skill.module';
       provide: APP_GUARD,
       useClass: AuthGuard,
     },
+    { provide: APP_GUARD, useClass: RateLimitGuard },
     {
       provide: APP_GUARD,
       useClass: PermissionGuard,

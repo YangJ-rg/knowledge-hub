@@ -1,3 +1,4 @@
+import { rateLimitDefaults } from './app.config';
 type Env = Record<string, unknown>;
 
 const TRUE_VALUES = new Set(['1', 'true', 'yes', 'on']);
@@ -188,6 +189,11 @@ export function validateEnv(config: Env): Env {
   validateInt(config, 'KG_LLM_MAX_BATCHES', { min: 1 });
   validateInt(config, 'RATE_LIMIT_WINDOW_MS', { min: 1000 });
   validateInt(config, 'RATE_LIMIT_MAX', { min: 1 });
+  for (const bucket of Object.keys(rateLimitDefaults)) {
+    validateInt(config, 'RATE_LIMIT_' + bucket.toUpperCase() + '_MAX', {
+      min: 1,
+    });
+  }
   validateInt(config, 'LANGFUSE_FLUSH_AT', { min: 1 });
   validateInt(config, 'LANGFUSE_FLUSH_INTERVAL', { min: 1 });
   validateInt(config, 'LANGFUSE_TIMEOUT', { min: 1 });

@@ -2386,6 +2386,7 @@ onBeforeUnmount(() => {
                   <AnswerText
                     :text="message.content || (message.isLiveAnswer && !message.hasAnswerText ? waitingAnswerMessage : '')"
                     :progress="message.progress"
+                    :compact="message.role === 'assistant'"
                   />
                 </template>
 

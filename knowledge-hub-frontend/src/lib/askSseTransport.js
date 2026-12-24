@@ -56,12 +56,17 @@ export function createAskSseTransport({ api = DEFAULT_ASK_API } = {}) {
       headers.set('accept', 'text/event-stream');
 
       try {
-        return await globalThis.fetch(url, {
+        const response = await globalThis.fetch(url, {
           method: 'GET',
           headers,
           credentials: init.credentials,
           signal: controller.signal,
         });
+        if (response.status === 429) {
+          const seconds = Number(response.headers.get('Retry-After'));
+          throw new Error(seconds > 0 ? `请求过于频繁，请在 ${seconds} 秒后重试` : '请求过于频繁，请稍后重试');
+        }
+        return response;
       } finally {
         init.signal?.removeEventListener('abort', abortFromSdk);
       }

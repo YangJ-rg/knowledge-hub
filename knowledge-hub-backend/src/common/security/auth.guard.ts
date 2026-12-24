@@ -36,7 +36,7 @@ export class AuthGuard implements CanActivate {
       apiKey: '',
       rateLimitEnabled: true,
       rateLimitWindowMs: 60_000,
-      rateLimitMax: 120,
+      rateLimitMax: 1800,
     };
   }
 
