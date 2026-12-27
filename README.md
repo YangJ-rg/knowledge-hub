@@ -1,16 +1,31 @@
 # Knowledge Hub 使用与部署指南
 
-## 直接使用预构建镜像
+## Docker 快速部署
 
-无需源码和本地构建的安装方式见 [独立部署指南](deploy/public/README.md)。1.0.0-rc.1 的应用镜像面向 Linux AMD64。本地候选版使用单独交付并校验的双应用镜像归档，无需登录 Docker Hub。应用镜像未公开发布，安装器不会拉取同名应用标签。安装包不含模型、IK 插件或基础设施镜像。
+在包含 `deploy/public/registry/prepare.py` 的[开源仓库](https://github.com/YangJ-rg/knowledge-hub)根目录，首次启动只需一条命令。
 
-在可信渠道校验制品后，于独立空目录解压本地版，进入解包目录运行：
-
-```bash
-python3 install.py --archive ../knowledge-hub-apps-1.0.0-rc.1.tar
+```sh
+python3 deploy/public/registry/prepare.py --install
 ```
 
-默认入口为 `http://127.0.0.1:39830/`。请先注册并激活账号，在安装目录用 `python3 install.py --admin 用户名` 授权，重新登录配置模型。安装目录中的 `.kh` 必须私密保存并与卷一起备份。请勿在开发项目中解包或挂接开发卷。
+[Docker Hub 仓库](https://hub.docker.com/r/yangjia8620/knowledge-hub)已公开 [`backend-1.0.0-rc.1` 和 `frontend-1.0.0-rc.1`](https://hub.docker.com/r/yangjia8620/knowledge-hub/tags)。安装器按[固定摘要](deploy/public/registry/release.json)匿名拉取镜像，无需本地构建、Node.js 或开发用 `.env`。镜像与源码分开发布，若当前检出版本缺少上述入口，请先取得包含它的版本。
+
+- **环境**　Linux 或 macOS、Python ≥ 3.9、本机 Docker Linux 引擎（默认上下文使用 Unix socket）、Compose ≥ 2.24。应用为 `linux/amd64`，ARM 需仿真。首次安装需联网获取镜像和 IK 插件。
+- **访问与首管**　打开 [http://127.0.0.1:39830/](http://127.0.0.1:39830/)，注册并激活账号。将下方用户名换成实际账号执行授权，最多等待 60 秒后重新登录，在「AI智能问答 → 模型配置」接入自备的 1024 维向量模型和回答模型。
+
+```sh
+cd "$HOME/knowledge-hub-rc1" && python3 install.py --admin 已注册用户名
+```
+
+**日常操作**　运行目录生成后，重试、启动和停止都在该目录执行，无需重新准备。
+
+```sh
+cd "$HOME/knowledge-hub-rc1" && python3 install.py
+```
+
+用 `python3 install.py status` 查状态，暂停写入后用 `python3 install.py stop` 停止。密钥保存在运行目录的 `.kh`，数据在独立 Docker 命名卷中，请一起加密备份。自定义端口、依赖与恢复见[部署指南](deploy/public/registry/README.md)。
+
+已持有单独交付的本地候选镜像包时，按[本地归档指南](deploy/public/README.md)操作。下方源码开发环境使用根目录 Compose 和 `.env`，与上述两种部署方式分开。
 
 ## 源码开发环境
 
@@ -174,7 +189,7 @@ X-API-Key: khmcp_...
 
 更换域名时，仅修改 `MCP_PUBLIC_BASE_URL` 并重启后端、刷新应用列表即可。应用标识、资源绑定和 API Key 无需修改；同时应确保新域名的反向代理将 `/mcp/apps/*` 转发到后端，并且使用 HTTPS。历史部署若已设置 `MCP_BASE_URL`，仍可作为兼容别名读取，但新部署建议统一使用 `MCP_PUBLIC_BASE_URL`。
 
-## 维护者生成独立部署包
+## 维护者生成本地候选归档和部署包
 
 维护者在独立构建机使用 `pnpm run public:build --out "$AUDIT"` 生成本地应用镜像和审计清单，目标为仓库外空目录，已有同名标签时停止。已具备通过审计的预加载镜像和清单时可跳过构建。请将 `AUDIT` 和 `OUT` 分别设为审计目录和另一新建私有输出目录的绝对路径。以下命令仅核验和导出本地制品。
 
@@ -189,7 +204,7 @@ python3 deploy/public/package.py --output "$OUT" --candidate "$CANDIDATE" --imag
 
 ## 原有源码镜像维护流程（独立部署包不使用）
 
-默认配置不依赖任何预构建镜像。普通使用者可按前文在本地构建和运行。维护者如需发布镜像，应先登录目标镜像仓库，并显式指定镜像仓库地址：
+源码开发模式可以在本机构建应用镜像。维护者如需发布镜像，应先登录目标镜像仓库，并显式指定镜像仓库地址：
 
 ```bash
 docker login <registry>
@@ -268,19 +283,19 @@ DOCKER_VOLUME_DIRECTORY=/data/knowledge-hub
 
 中国大陆地域通过域名对外提供服务通常需要完成 ICP 备案。临时内测可使用受限公网 IP 或其他合规访问方式，但正式对外服务应使用域名、HTTPS、备案和定期数据盘快照。
 
-服务器可直接从公开源码构建：
+下列服务器示例适用于源码模式的根目录 Compose。首次部署时按前文配置环境变量和 MongoDB 应用账号，保留已有配置。
 
 ```bash
-cp .env.example .env
+test -e .env || cp .env.example .env
 # 填写 .env 中必填密钥和密码
 pnpm run docker:build
 pnpm run docker:up
 ```
 
-如使用维护者发布的镜像，在服务器 `.env` 中设置四个 `KNOWLEDGE_HUB_*_IMAGE` 变量，并先登录对应镜像仓库后执行：
+如已自行取得适配根目录 Compose 的四个镜像，可在服务器 `.env` 中设置相应的 `KNOWLEDGE_HUB_*_IMAGE` 变量。仅在仓库要求认证时登录。页首公开的 RC1 仅提供前后端两个应用镜像，使用它们时请走页首的独立部署流程。
 
 ```bash
-docker login <registry>
+# 仅需认证时执行 docker login <registry>
 pnpm run docker:pull
 docker compose up -d --no-build
 ```
@@ -313,7 +328,7 @@ DOCKER_VOLUME_DIRECTORY=/path/to/knowledge-hub-data
 - `pnpm run start` 提示已经运行：无需再次启动，使用 `pnpm run status` 查看状态；需要重新加载环境变量时执行 `pnpm run stop`，再执行 `pnpm run start`。如果只启动了部分服务，也先检查对应日志。
 - 前端打不开或显示 5174 等其他端口：查看 `.knowledge-hub-runtime/logs/frontend.log` 中 Vite 实际输出的地址，并检查 5173、3000、8080 等端口是否被其他进程占用。不要同时运行本机后端和容器版后端。
 - 注册、知识管理提示数据库表不存在：确认基础设施已就绪，在项目根目录执行 `pnpm --dir knowledge-hub-backend run migration:run`，然后重启本机后端；容器版则检查 `docker compose logs backend` 中的自动迁移日志。
-- 容器未就绪或镜像拉取失败：先运行 `docker compose ps` 和 `docker compose logs --tail=100 <服务名>` 查看具体原因。默认配置会从当前源码构建；只有显式配置 `KNOWLEDGE_HUB_*_IMAGE` 时才会拉取外部镜像。若提示容器名称冲突，先用 `docker ps -a` 确认旧容器归属，不要直接删除 `volumes` 或不明容器。
+- 容器未就绪或镜像拉取失败：先运行 `docker compose ps` 和 `docker compose logs --tail=100 <服务名>` 查看具体原因。根目录 Compose 默认从源码构建应用，数据库等基础服务仍需获取对应镜像。若提示容器名称冲突，先用 `docker ps -a` 确认旧容器归属，不要直接删除 `volumes` 或不明容器。
 - 问答结果不符合预期：检查 `.env` 中模型开关、API Key、模型地址、文档是否已发布并完成索引，以及当前用户是否为文档所有者或具备相应 ACL。状态正常的注册用户会自动获得问答和检索功能权限，但检索结果仍受资源级权限过滤；修改 `.env` 后应重启对应应用进程或容器。
 
 ## 安全与开源

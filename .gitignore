@@ -18,6 +18,13 @@ knowledge-hub-backend/test-files/
 **/.temp/
 **/.tmp/
 .knowledge-hub-runtime/
+**/.kh/
+deploy/public/**/__pycache__/
+deploy/public/**/*.py[cod]
+deploy/public/**/*.tar
+deploy/public/**/*.tar.gz
+deploy/public/**/*.sha256
+deploy/public/**/ik.zip
 
 # Environment and local credentials
 **/.env

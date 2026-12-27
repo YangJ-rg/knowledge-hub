@@ -1,0 +1,19 @@
+{
+  "repository": "docker.io/yangjia8620/knowledge-hub",
+  "version": "1.0.0-rc.1",
+  "platform": "linux/amd64",
+  "images": {
+    "backend": {
+      "tag": "backend-1.0.0-rc.1",
+      "manifestDigest": "sha256:3eb56df1748b82fb3e3eedfa55b2b2b07d026f0cc6e315cfc6a3e20d256f8fb3",
+      "imageDigest": "sha256:3eb56df1748b82fb3e3eedfa55b2b2b07d026f0cc6e315cfc6a3e20d256f8fb3",
+      "configDigest": "sha256:c17911d7a8eb7aa1e230a6ba7c75d3e08b7c615dac60cc31df672173a0605db9"
+    },
+    "frontend": {
+      "tag": "frontend-1.0.0-rc.1",
+      "manifestDigest": "sha256:5497f6b0b02a076377a82c694134930391ceef63caca91f43186f7940d5a924a",
+      "imageDigest": "sha256:5497f6b0b02a076377a82c694134930391ceef63caca91f43186f7940d5a924a",
+      "configDigest": "sha256:6d21bb1bcc62d5e7a0d2e272693cab570f5ae55f358268aaf2b7526fd766527e"
+    }
+  }
+}

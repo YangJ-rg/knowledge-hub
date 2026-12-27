@@ -1,6 +1,6 @@
 # Knowledge Hub 1.0.0-rc.1 本地镜像安装指南
 
-本地候选版，尚未公开发布。无需源码、Node、pnpm、本地构建或 Docker Hub 登录。请从可信渠道取得本地交付目录和独立校验值。应用镜像与部署工具分包。**需要联网获取未缓存的基础设施镜像和 IK 插件，问答还需自行配置模型。**
+本指南仅适用于单独交付的本地候选归档。已公开的同名镜像有独立摘要及安装入口，请勿与本地候选包混用。无需源码、Node、pnpm、本地构建或 Docker Hub 登录。请从可信渠道取得本地交付目录和独立校验值。应用镜像与部署工具分包。**需要联网获取未缓存的基础设施镜像和 IK 插件，问答还需自行配置模型。**
 
 ## 安装条件
 
@@ -25,7 +25,7 @@ python3 install.py --archive ../knowledge-hub-apps-1.0.0-rc.1.tar
 
 最后一行一次完成导入和启动。若希望分开执行，先运行 `python3 images.py load ../knowledge-hub-apps-1.0.0-rc.1.tar`，再运行 `python3 install.py`。镜像工具按部署包内的归档摘要、双标签、平台和候选清单核对。逐张核对本机 ID 或经典存储引擎的配置摘要，匹配则跳过，冲突时停止。只加载缺失的标签，再次核对 ID 与平台。不同引擎间的导入兼容性尚未实测。请勿同时执行其他导入、重打标签或部署。若已由可信渠道预载两张匹配镜像，校验并解包部署文件后，直接运行 `python3 install.py`。
 
-应用标签为 `docker.io/yangjia8620/knowledge-hub:backend-1.0.0-rc.1` 与 `docker.io/yangjia8620/knowledge-hub:frontend-1.0.0-rc.1`，本地 ID 和配置摘要仅用于本次制品校验，未取得远端发布摘要。镜像许可证仍有 NOASSERTION 记录（后端 36、前端 1），此次本地交付不代表已取得公开再分发授权。安装器不拉取这两个标签，启动参数为 `docker compose up -d --pull never --no-build --wait`。请勿手动使用裸 Compose 命令，安装器会指定项目、文件和独立配置。
+应用标签为 `docker.io/yangjia8620/knowledge-hub:backend-1.0.0-rc.1` 与 `docker.io/yangjia8620/knowledge-hub:frontend-1.0.0-rc.1`，本地 ID 和配置摘要仅用于本次制品校验，不能用作已公开镜像的远端摘要。镜像许可证仍有 NOASSERTION 记录（后端 36、前端 1），此次本地交付不代表已取得公开再分发授权。安装器不拉取这两个标签，启动参数为 `docker compose up -d --pull never --no-build --wait`。请勿手动使用裸 Compose 命令，安装器会指定项目、文件和独立配置。
 
 首次可在启动命令末尾添加 `--port 39832 --project khdemo01 --timeout 600` 指定未占用的端口、项目及健康等待秒数。项目名以 kh 开始，5–30 位小写字母或数字，默认随机。可加 `--mineru https://mineru.example.org` 指向已获授权且后端可达的独立服务，勿携带凭据。默认关闭 MinerU、图谱、外部 OCR、Mem0、Langfuse、重排和 Codex 工作进程。RustFS 用于内部保存原件和图片，未开放外部对象下载域名。正文存 MongoDB，元数据和权限存 PostgreSQL，搜索和向量索引存 ES。
 

@@ -66,6 +66,20 @@ def candidate(path):
     return refs
 
 
+def add_image_option(parser):
+    parser.add_argument("--archive", dest="source", type=Path, help="同时核验并导入可信应用镜像归档")
+
+
+def release():
+    return candidate(HERE / "candidate.json")
+
+
+def ensure_images(refs, archive, *, first_install):
+    if archive:
+        import_archive(archive.resolve(), refs)
+    check(not inspect_refs(refs), "缺少预加载应用镜像，请按指南导入。")
+
+
 def inspect_refs(refs):
     missing = []
     for ref, identities in refs.items():

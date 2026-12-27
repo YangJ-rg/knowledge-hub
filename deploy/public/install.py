@@ -15,7 +15,8 @@ from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener
 
 sys.dont_write_bytecode = True
-from images import HERE, DOCKER_ENV, candidate, check, docker, import_archive, inspect_refs, local_engine
+# The local packager and registry preparer each supply their own images.py.
+from images import HERE, DOCKER_ENV, add_image_option, check, docker, ensure_images, local_engine, release
 
 STATE = HERE / ".kh"
 CONFIG = STATE / "state.json"
@@ -127,6 +128,7 @@ def plugin(source):
 
 
 def operate(args):
+    refs = release()
     state = settings(args)
     live = resources(state)
     env = dict(DOCKER_ENV, COMPOSE_DISABLE_ENV_FILE="1", KH_OWNER=state["owner"],
@@ -164,15 +166,12 @@ def operate(args):
             except OSError:
                 sys.exit("回环端口不可用，请检查占用或在首次安装时指定 --port。")
 
-    refs = candidate(HERE / "candidate.json")
     images = set(compose("config", "--images").splitlines())
     infra = images - set(refs)
     check(set(refs) <= images and len(infra) == len(INFRA) and
           all(re.fullmatch("[a-z0-9./-]+@sha256:[0-9a-f]{64}", ref) for ref in infra),
           "镜像集合或依赖摘要无效。")
-    if args.archive:
-        import_archive(args.archive.resolve(), refs)
-    check(not inspect_refs(refs), "缺少预加载应用镜像，请按指南导入。")
+    ensure_images(refs, args.source, first_install=not (STATE / "installed").exists())
     if not CONFIG.exists():
         with CONFIG.open("x") as stream:
             json.dump(state, stream)
@@ -201,7 +200,7 @@ def operate(args):
 def main():
     parser = argparse.ArgumentParser(description="Knowledge Hub 独立部署")
     parser.add_argument("action", nargs="?", choices=["install", "status", "stop"], default="install")
-    parser.add_argument("--archive", type=Path, help="同时核验并导入可信应用镜像归档")
+    add_image_option(parser)
     parser.add_argument("--admin", help="授予已注册的激活账号平台管理员权限")
     parser.add_argument("--project", help="kh 开头的 5–30 位小写字母或数字，默认随机")
     parser.add_argument("--port", type=int)
@@ -209,9 +208,11 @@ def main():
     parser.add_argument("--ik", type=Path, help="由用户提供的 IK 8.17.0 zip")
     parser.add_argument("--timeout", type=int, default=360)
     args = parser.parse_args()
-    check(not args.archive or (args.action == "install" and not args.admin), "导入参数仅适用于安装。")
+    check(not args.source or (args.action == "install" and not args.admin), "镜像参数仅适用于安装。")
     check(30 <= args.timeout <= 3600 and (args.admin is None or
           (args.admin.strip() and args.action == "install")), "超时或授权参数无效。")
+    check((HERE / "init.js").is_file() and (HERE / "init.sql").is_file(),
+          "请先生成独立运行目录或解包，再运行安装器。")
     os.umask(0o077)
     local_engine()
     version = docker("compose", "version", "--short")
