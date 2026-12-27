@@ -55,13 +55,15 @@ export class AuthorizationService {
   async resolveUserContext(
     userId?: string | null,
     teamIds: string[] = [],
+    fresh = false,
   ): Promise<RbacUserContext> {
     const normalizedUserId = this.normalize(userId);
     const normalizedTeams = [
       ...new Set(teamIds.map((id) => this.normalize(id)).filter(Boolean)),
     ];
     const cacheKey = `${normalizedUserId ?? 'anonymous'}:${normalizedTeams.join(',')}`;
-    const cached = this.cache.get(cacheKey);
+    // 回看历史证据需重新核实授权，不能依赖撤权前缓存的角色和权限。
+    const cached = fresh ? undefined : this.cache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) return cached.context;
 
     const context: RbacUserContext = {
@@ -151,8 +153,9 @@ export class AuthorizationService {
   async resolveRetrievalContext(
     userId?: string | null,
     teamIds: string[] = [],
+    fresh = false,
   ): Promise<RetrievalPermissionContext> {
-    const context = await this.resolveUserContext(userId, teamIds);
+    const context = await this.resolveUserContext(userId, teamIds, fresh);
     const effectiveRoleCodes = context.isSystemAdmin
       ? context.roleCodes
       : context.roleGrants.length

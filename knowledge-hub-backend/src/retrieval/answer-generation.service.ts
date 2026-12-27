@@ -1,3 +1,4 @@
+import { mapCitationMarkers } from './citation-markers';
 import { startFirstToken } from '../observability/stage-timing';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -25,6 +26,9 @@ import {
   PromptBudgetExceededError,
 } from '../prompts/token-budget';
 import { formatAnswerCitation } from './answer-context-builder.service';
+
+const CODE_ANSWER_PROMPT =
+  '你是企业代码业务分析助手。只依据给出的源码证据回答，不能虚构类、字段、条件或调用。只输出一段不超过两句的中文结论，不要分点或展示源码细节。仅在结论有直接证据时，紧跟结论标注对应的原始编号，如 [C1]，不得猜测或重排编号。不要把静态推断当成运行事实。若证据无法证明结论，只输出“当前已同步代码中没有足以回答该问题的可验证证据。”';
 
 export interface AnswerStreamChunk {
   type: 'delta' | 'final';
@@ -160,7 +164,12 @@ export class AnswerGenerationService {
     try {
       const messages = await this.buildMessages(query, context, options);
       const response = options.onPreview
-        ? await this.streamPreview(this.llm, messages, options.onPreview, options.abortSignal)
+        ? await this.streamPreview(
+            this.llm,
+            messages,
+            options.onPreview,
+            options.abortSignal,
+          )
         : await this.llm.invoke(messages, { signal: options.abortSignal });
       const answer = this.normalizeAnswer(response);
 
@@ -272,9 +281,7 @@ export class AnswerGenerationService {
 
     try {
       const messages = [
-        new SystemMessage(
-          '你是企业代码业务分析助手。只能依据给出的源码证据得出结论，不能虚构类、字段、条件或调用。只输出一段不超过两句的中文结论，不要分点、不要解释调用链、不要展示源码细节、不要使用 [C编号]。若证据无法证明结论，只输出“当前已同步代码中没有足以回答该问题的可验证证据。”',
-        ),
+        new SystemMessage(CODE_ANSWER_PROMPT),
         new HumanMessage(
           `用户问题：${query}\n\n源码证据：\n${options.evidenceText}`,
         ),
@@ -301,7 +308,7 @@ export class AnswerGenerationService {
     }
   }
 
-  /** 代码问答的流式生成；正文只输出结论，源码证据在完成事件中单独返回。 */
+  /** 流式输出代码结论和原始标号，源码证据在持久化后按权限查询。 */
   async *generateCodeStream(
     query: string,
     options: CodeGenerationOptions,
@@ -344,8 +351,7 @@ export class AnswerGenerationService {
         apiKey: this.config.apiKey,
         baseURL: this.config.baseUrl,
       });
-      const codeSystem =
-        '你是企业代码业务分析助手。只能依据给出的源码证据得出结论，不能虚构类、字段、条件或调用。只输出一段不超过两句的中文结论，不要分点、不要解释调用链、不要展示源码细节、不要使用 [C编号]。若证据无法证明结论，只输出“当前已同步代码中没有足以回答该问题的可验证证据。”';
+      const codeSystem = CODE_ANSWER_PROMPT;
       const codeUser = `用户问题：${query}\n\n源码证据：\n${options.evidenceText}`;
       this.budget.assertMessages([
         new SystemMessage(codeSystem),
@@ -972,10 +978,10 @@ export class AnswerGenerationService {
   private ensureCitation(answer: string, context: AnswerContext) {
     const normalized = answer || this.extractiveFallback(context);
     if (this.answerIndicatesInsufficient(normalized)) {
-      return normalized
-        .replace(/\n*\s*参考[:：]\s*(?:\[\d+]\s*)+$/g, '')
-        .replace(/\s*\[\d+]/g, '')
-        .trim();
+      return mapCitationMarkers(
+        normalized.replace(/\n*\s*参考[:：]\s*(?:\[\d+]\s*)+$/g, ''),
+        () => '',
+      ).trim();
     }
 
     const validIndexes = new Set(

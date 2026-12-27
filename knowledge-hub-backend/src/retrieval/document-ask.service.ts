@@ -1,3 +1,4 @@
+import { presentAgent, presentAnswer } from './answer-presentation';
 import { directDocumentPlan } from '../intent/read-only-lookup';
 import { documentLinkLookup } from './utils/document-link-lookup';
 import type { DocumentPlan } from './agentic/document-plan';
@@ -551,7 +552,7 @@ export class DocumentAskService {
                   type: 'data-citations',
                   id: 'citations',
                   data: {
-                    citations: multiResponse.citations,
+                    citations: [],
                     insufficient: multiResponse.insufficientEvidence,
                     insufficientReason: null,
                   },
@@ -575,7 +576,7 @@ export class DocumentAskService {
                 writer.write({
                   type: 'data-done',
                   id: 'done',
-                  data: multiResponse,
+                  data: presentAnswer(multiResponse),
                 });
                 writer.write({ type: 'finish', finishReason: 'stop' });
                 return;
@@ -680,7 +681,7 @@ export class DocumentAskService {
                   writer.write({
                     type: 'data-done',
                     id: 'done',
-                    data: doneData,
+                    data: presentAnswer(doneData),
                   });
                   writer.write({
                     type: 'finish',
@@ -736,8 +737,7 @@ export class DocumentAskService {
                 codeContext.callChain,
               );
               // 不提前推送 data-code：此时只是候选源码，还没有经过回答生成和引用校验。
-              // 最终的 data-done 会携带 CodeAskService.toResponse() 产出的有效代码分析，
-              // 前端据此在回答完成后再展示调用链和源码证据。
+              // 回答持久化后，前端凭问答记录 ID 按当前权限单独查询代码证据。
               writer.write({
                 type: 'data-citations',
                 id: 'citations',
@@ -804,7 +804,7 @@ export class DocumentAskService {
                   qaRecordId: persisted.qaRecordId,
                 };
               }
-              writer.write({ type: 'data-done', id: 'done', data: doneData });
+              writer.write({ type: 'data-done', id: 'done', data: presentAnswer(doneData) });
               writer.write({
                 type: 'finish',
                 finishReason: 'stop',
@@ -842,7 +842,7 @@ export class DocumentAskService {
                   mode: retrieval.mode,
                   plan: retrieval.plan,
                   pipeline: this.emptyPipeline(),
-                  agent: retrieval.agent ?? null,
+                  agent: presentAgent(retrieval.agent) ?? null,
                   resultCount: 0,
                   context: conversation.stats,
                 },
@@ -937,7 +937,7 @@ export class DocumentAskService {
               writer.write({
                 type: 'data-done',
                 id: 'done',
-                data: doneData,
+                data: presentAnswer(doneData),
               });
               writer.write({
                 type: 'finish',
@@ -1019,7 +1019,7 @@ export class DocumentAskService {
                   mode: retrieval.mode,
                   plan: retrieval.plan,
                   pipeline: retrieval.pipeline,
-                  agent: retrieval.agent ?? null,
+                  agent: presentAgent(retrieval.agent) ?? null,
                   resultCount: retrieval.results.length,
                   context: conversation.stats,
                 },
@@ -1062,7 +1062,7 @@ export class DocumentAskService {
                 llm: this.llmInfo(),
               };
               this.attachActiveTrace(doneData);
-              writer.write({ type: 'data-done', id: 'done', data: doneData });
+              writer.write({ type: 'data-done', id: 'done', data: presentAnswer(doneData) });
               writer.write({
                 type: 'finish',
                 finishReason: 'stop',
@@ -1097,7 +1097,7 @@ export class DocumentAskService {
                 mode: retrieval.mode,
                 plan: retrieval.plan,
                 pipeline: retrieval.pipeline,
-                agent: retrieval.agent ?? null,
+                agent: presentAgent(retrieval.agent) ?? null,
                 resultCount: retrieval.results.length,
                 context: conversation.stats,
               },
@@ -1120,7 +1120,7 @@ export class DocumentAskService {
               type: 'data-citations',
               id: 'citations',
               data: {
-                citations: context.citations,
+                citations: [],
                 insufficient: context.insufficient,
                 insufficientReason: context.insufficientReason ?? null,
               },
@@ -1226,7 +1226,7 @@ export class DocumentAskService {
             writer.write({
               type: 'data-done',
               id: 'done',
-              data: doneData,
+              data: presentAnswer(doneData),
             });
             writer.write({
               type: 'finish',

@@ -1,3 +1,4 @@
+import { mapCitationMarkers } from '../retrieval/citation-markers';
 import { fallbackDocumentQuery } from './business-document-fallback';
 import type { DocumentPlan } from '../retrieval/agentic/document-plan';
 import { measureStage } from '../observability/stage-timing';
@@ -534,16 +535,15 @@ export function mergeInputCitations(inputs: IntentResult[]) {
       if (!existing) citations.push({ ...citation, index });
       indexes.set(citation.index, index);
     }
-    return (
-      input.code
-        ? input.text.replace(/\[(\d+)\]/g, (_, value) => {
-            const c = input.code?.citations[Number(value) - 1];
-            return c ? `（${c.relativePath}:${c.startLine}）` : '';
-          })
-        : input.text
-    ).replace(/\[(\d+)\]/g, (_, value) =>
-      indexes.has(Number(value)) ? `[${indexes.get(Number(value))}]` : '',
-    );
+    return mapCitationMarkers(input.text, (value) => {
+      if (input.code) {
+        const index = Number(value.replace(/^C/, ''));
+        const c = input.code.citations[index - 1];
+        return c ? '（' + c.relativePath + ':' + c.startLine + '）' : '';
+      }
+      const index = indexes.get(Number(value));
+      return index ? '[' + index + ']' : '';
+    });
   });
   return { text: parts.join('\n\n'), citations };
 }

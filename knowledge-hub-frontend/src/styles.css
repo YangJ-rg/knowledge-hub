@@ -923,6 +923,7 @@ button {
 
 .chat-panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 60px minmax(0, 1fr) auto;
   overflow: hidden;
   padding: 0;
@@ -7891,6 +7892,7 @@ button {
   }
 
   .message-stack {
+    min-width: 0;
     max-width: 100%;
   }
 
@@ -7913,6 +7915,30 @@ button {
 
   .composer-region {
     padding: 0 12px 12px;
+  }
+
+  .chat-panel .composer-footer {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .chat-panel .composer-context-controls {
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .chat-panel .skill-context-control {
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  .chat-panel .composer-length {
+    margin: 0 auto 0 0;
+  }
+
+  .citation-drawer.el-drawer {
+    max-width: 92vw;
   }
 
   .dashboard-workspace {

@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Param,
   Patch,
   Post,
@@ -12,6 +13,7 @@ import {
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { DocumentAskService } from '../retrieval/document-ask.service';
+import { presentAnswer } from '../retrieval/answer-presentation';
 import { ChatService } from './chat.service';
 import { ChatAskSseDto } from './dto/chat-ask-sse.dto';
 import { CreateChatSessionDto } from './dto/create-chat-session.dto';
@@ -23,7 +25,10 @@ import { RequirePermission } from '../common/security/auth.decorator';
 import { RBAC_PERMISSIONS } from '../rbac/rbac.types';
 import { CurrentUser } from '../common/security/current-user.decorator';
 import type { AuthenticatedUser } from '../common/security/auth.types';
-import { resolveRequestUserId } from '../common/security/request-user';
+import {
+  resolveRequestTeams,
+  resolveRequestUserId,
+} from '../common/security/request-user';
 import { McpPendingCallService } from '../mcp/mcp-pending-call.service';
 
 @Controller('chat')
@@ -69,14 +74,19 @@ export class ChatController {
 
   @Get('sessions/:id')
   @RequirePermission(RBAC_PERMISSIONS.CHAT_READ)
-  getSession(@Param('id') id: string, @CurrentUser() user?: AuthenticatedUser) {
-    return this.chatService.getSession(
+  async getSession(
+    @Param('id') id: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    const session = await this.chatService.getSession(
       id,
       resolveRequestUserId(user, undefined, { required: Boolean(user) }),
     );
+    return { ...session, lastMessage: null };
   }
 
   @Get('sessions/:id/messages')
+  @Header('Cache-Control', 'private, no-store')
   @RequirePermission(RBAC_PERMISSIONS.CHAT_READ)
   listMessages(
     @Param('id') id: string,
@@ -84,14 +94,32 @@ export class ChatController {
     @Query('limit') limit?: string,
     @Query('beforeSequence') before?: string,
   ) {
-    const owner = resolveRequestUserId(user, undefined, { required: Boolean(user) });
-    return this.chatService.listMessages(id, owner, limit, before);
+    const owner = resolveRequestUserId(user, undefined, {
+      required: Boolean(user),
+    });
+    return this.chatService.listMessages(
+      id,
+      owner,
+      limit,
+      before,
+      resolveRequestTeams(user),
+    );
   }
 
   @Get('sessions/:id/turns/:questionId')
+  @Header('Cache-Control', 'private, no-store')
   @RequirePermission(RBAC_PERMISSIONS.CHAT_READ)
-  turn(@Param('id') id: string, @Param('questionId') questionId: string, @CurrentUser() user?: AuthenticatedUser) {
-    return this.chatService.turn(id, questionId, resolveRequestUserId(user, undefined, { required: true }));
+  turn(
+    @Param('id') id: string,
+    @Param('questionId') questionId: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return this.chatService.turn(
+      id,
+      questionId,
+      resolveRequestUserId(user, undefined, { required: true }),
+      resolveRequestTeams(user),
+    );
   }
 
   @Get('sessions/:id/short-term-memories')
@@ -148,17 +176,21 @@ export class ChatController {
   }
 
   @Get('qa-records')
+  @Header('Cache-Control', 'private, no-store')
   @RequirePermission(RBAC_PERMISSIONS.CHAT_READ)
   listQaRecords(
     @Query() query: QueryQaRecordDto,
     @CurrentUser() user?: AuthenticatedUser,
   ) {
-    return this.chatService.listQaRecords({
-      ...query,
-      userId: resolveRequestUserId(user, query.userId, {
-        required: Boolean(user),
-      }),
-    });
+    return this.chatService.listQaRecords(
+      {
+        ...query,
+        userId: resolveRequestUserId(user, query.userId, {
+          required: Boolean(user),
+        }),
+      },
+      resolveRequestTeams(user),
+    );
   }
 
   @Post('qa-records/:id/feedback')
@@ -176,6 +208,7 @@ export class ChatController {
   }
 
   @Get('qa-records/:id/code-evidence')
+  @Header('Cache-Control', 'private, no-store')
   @RequirePermission(RBAC_PERMISSIONS.CHAT_READ)
   listCodeEvidence(
     @Param('id') id: string,
@@ -184,6 +217,7 @@ export class ChatController {
     return this.chatService.listCodeEvidence(
       id,
       resolveRequestUserId(user, undefined, { required: Boolean(user) }),
+      resolveRequestTeams(user),
     );
   }
 
@@ -372,7 +406,7 @@ export class ChatController {
       );
       if (resumed?.sessionId) {
         if (result.app) resumed.response.apps = [result.app];
-        await this.chatService.persistIntentContinuation(
+        const qaRecordId = await this.chatService.persistIntentContinuation(
           resumed.sessionId,
           String(user?.id ?? ''),
           resumed.response,
@@ -380,7 +414,10 @@ export class ChatController {
         return {
           ...result,
           answer: resumed.response.answer,
-          intentResponse: resumed.response,
+          intentResponse: presentAnswer({
+            ...resumed.response,
+            observability: { ...resumed.response.observability, qaRecordId },
+          }),
         };
       }
     }
@@ -411,7 +448,7 @@ export class ChatController {
         { text: '用户已取消工具调用。', valid: false },
       );
       if (resumed?.sessionId) {
-        await this.chatService.persistIntentContinuation(
+        const qaRecordId = await this.chatService.persistIntentContinuation(
           resumed.sessionId,
           userId,
           resumed.response,
@@ -419,7 +456,10 @@ export class ChatController {
         return {
           ...result,
           answer: resumed.response.answer,
-          intentResponse: resumed.response,
+          intentResponse: presentAnswer({
+            ...resumed.response,
+            observability: { ...resumed.response.observability, qaRecordId },
+          }),
         };
       }
     }

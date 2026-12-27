@@ -1,5 +1,6 @@
 <script setup>
 import McpAppCard from '../components/McpAppCard.vue';
+import AnswerSources from '../components/AnswerSources.vue';
 import AnswerText from '../components/AnswerText.vue';
 import { useLatestRequest, requestJson } from '../lib/requests';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
@@ -21,9 +22,9 @@ import {
   Setting,
   User,
 } from '@element-plus/icons-vue';
-import { Code2, FileSearch, GitBranch, ListChecks, LoaderCircle, MessagesSquare, Sparkles, Star, ThumbsDown, ThumbsUp } from '@lucide/vue';
+import { Code2, Copy, FileSearch, GitBranch, ListChecks, LoaderCircle, MessagesSquare, Sparkles, Star, ThumbsDown, ThumbsUp } from '@lucide/vue';
 import { createAskSseTransport } from '../lib/askSseTransport';
-import { stripCitationMarkers, hideEvidenceFooter } from '../lib/citationMarkers';
+import { stripCitationMarkers, withoutReferenceFooter, hideEvidenceFooter } from '../lib/citationMarkers';
 import { getLatestFinishedMcpCall, mergeMcpCallEvents } from '../lib/mcpCalls';
 import { advanceTypewriterText, transferTypewriterProgress } from '../lib/typewriter';
 import { getCurrentUserContext } from '../lib/userContext';
@@ -75,6 +76,8 @@ const selectedSkillId = ref('');
 const messageList = ref(null);
 const messageTimeCache = ref({});
 const feedbackState = ref({});
+// 来源面板复核时可能发现旧回答已被撤权，立即隐藏正文、附件以及复制和反馈入口。
+const restrictedRecords = ref(new Set());
 const feedbackAnimationState = ref({});
 const mcpInputState = ref({});
 const mcpInputTargets = ref({});
@@ -189,8 +192,6 @@ const contextCompressionMessage = ref('');
 const waitingSince = ref(0);
 const waitingSeconds = ref(0);
 const processingStageMessage = ref('请稍后，正在检索中');
-const codeDrawerVisible = ref(false);
-const activeCodeCitation = ref(null);
 const activePendingQuestion = ref(null);
 const stopRequested = ref(false);
 const stoppingAnswer = ref(false);
@@ -357,6 +358,18 @@ const displayMessages = computed(() => {
   const isLiveSession = String(activeConversation.value?.id ?? '') === messagesSessionId.value;
   const baseMessages = sourceMessages.map((message, index) => {
     const { evaluation, fullContent, apps, multiIntent, intentEvents, completed, calls } = parseMessage(message);
+    if (evaluation.qaRecordId && restrictedRecords.value.has(evaluation.qaRecordId)) {
+      return {
+        id: message.id,
+        role: 'assistant',
+        content: '该回答的部分来源已不可用，暂无法查看原回答。',
+        isCompleted: true,
+        hasAnswerText: true,
+        mcpInputRequests: [],
+        mcpCalls: [],
+        time: formatMessageTime(getMessageCreatedAt(message, index)),
+      };
+    }
     const local = feedbackState.value[message.id] ?? {};
     const key = getTypewriterMessageKey(message);
     const isTyping = isLiveSession && typingIds.value.has(key);
@@ -368,7 +381,6 @@ const displayMessages = computed(() => {
       isTyping,
       progress: isTyping ? () => typewriterContent.value[key] : undefined,
       hasAnswerText: Boolean(fullContent.trim()),
-      code: getMessageCode(),
       apps, multiIntent, intentEvents, historical: message.historical,
       mcpInputRequests: getMessageMcpInputRequests(message),
       mcpCalls: calls ?? getMessageMcpCalls(
@@ -431,7 +443,6 @@ const displayMessages = computed(() => {
         id: `mcp-input-${syntheticRequests.map((request) => request.requestId).join('-')}`,
         role: 'assistant',
         content: `为继续调用 ${[...new Set(syntheticRequests.map((request) => request.tool || 'MCP 工具'))].join('、')}，请在下方补充并确认参数。`,
-        code: null,
         mcpInputRequests: syntheticRequests,
         mcpCalls: [],
         time: '',
@@ -452,7 +463,7 @@ const displayMessages = computed(() => {
   })).filter((message) =>
     message.role !== 'assistant' || message.isLiveAnswer || message.isTyping ||
     message.apps?.length || message.content.trim() || message.mcpInputRequests.length || message.mcpCalls.length ||
-    message.intentEvents?.length || message.multiIntent || message.code,
+    message.intentEvents?.length || message.multiIntent,
   );
 });
 
@@ -934,15 +945,6 @@ async function sendQuestion() {
   });
 }
 
-function openCodeCitation(citation) {
-  if (!citation) {
-    ElMessage.warning('该调用链节点没有可展示的源码片段');
-    return;
-  }
-  activeCodeCitation.value = citation;
-  codeDrawerVisible.value = true;
-}
-
 async function stopAnswer() {
   if (!isAnswering.value || stoppingAnswer.value) return;
   queueAutoAdvance.value = false;
@@ -991,6 +993,15 @@ async function stopAnswer() {
 
 function clearContextCompressionStatus() {
   contextCompressionMessage.value = '';
+}
+
+async function copyAnswer(text) {
+  try {
+    await navigator.clipboard.writeText(stripCitationMarkers(text));
+    ElMessage.success('回答已复制');
+  } catch {
+    ElMessage.warning('复制失败，请手动选择回答文本');
+  }
 }
 
 async function submitFeedback(message, rating) {
@@ -1207,7 +1218,7 @@ function getDisplayText(message) {
   const preview = !text && !complete
     ? message.parts?.findLast(part => part.type === 'data-intent-preview')
     : undefined;
-  return hideEvidenceFooter(text || stripCitationMarkers(preview?.data ?? ''), !complete);
+  return hideEvidenceFooter(withoutReferenceFooter(text || preview?.data), !complete);
 }
 
 function getMessageText(message) {
@@ -1216,19 +1227,13 @@ function getMessageText(message) {
   const finalAnswer = message.role === 'assistant'
     ? message.parts.findLast(part => part.type === 'data-done')?.data?.answer
     : undefined;
-  if (typeof finalAnswer === 'string') return stripCitationMarkers(finalAnswer);
+  if (typeof finalAnswer === 'string') return finalAnswer;
   const text = message.parts
     .filter((part) => part.type === 'text' && typeof part.text === 'string')
     .map((part) => part.text)
     .join('');
 
-  return message.role === 'assistant' ? stripCitationMarkers(text) : text;
-}
-
-function getMessageCode() {
-  // 代码问答使用源码证据生成结论，但用户可见结果不展示证据列表卡片。
-  // 保留后端返回的 code 元数据，便于回答生成、审计和后续诊断使用。
-  return null;
+  return text;
 }
 
 function registerMcpInputRequest(request) {
@@ -1678,6 +1683,7 @@ function getMessageEvaluation(message) {
     .find((part) => part.type === 'data-done');
   return {
     qaRecordId: donePart?.data?.observability?.qaRecordId,
+    hasSources: donePart?.data?.hasSources,
     feedbackRating: donePart?.data?.evaluation?.feedbackRating ?? null,
     feedbackComment: donePart?.data?.evaluation?.feedbackComment ?? null,
     reviewStatus: donePart?.data?.evaluation?.reviewStatus,
@@ -1811,6 +1817,8 @@ async function openConversation(conversation, { resumeOnLoad = false } = {}) {
   loadingEarlier.value = false;
   followAnswer.value = true;
   isConversationHistoryLoading.value = true;
+  // 重新进入历史会话前不展示旧快照，等待服务端按当前权限重新返回。
+  delete sessionMessageCache.value[conversation.id];
   clearContextCompressionStatus();
   const existing = conversations.value.find(
     (item) => item.id === conversation.id,
@@ -1826,7 +1834,7 @@ async function openConversation(conversation, { resumeOnLoad = false } = {}) {
   const sessionId = String(conversation.id);
   // 切回正在回答的会话时直接使用仍在增长的 useChat 消息，不能用数据库里
   // 尚未完成的快照覆盖它。
-  if (sessionId === messagesSessionId.value) {
+  if (sessionId === messagesSessionId.value && (isAnswering.value || typingIds.value.size)) {
     mobileSidebarOpen.value = false;
     isConversationHistoryLoading.value = false;
     await nextTick();
@@ -1837,7 +1845,7 @@ async function openConversation(conversation, { resumeOnLoad = false } = {}) {
   let loadedMessages = [];
   try {
     const persistedMessages = await requestJson(
-      `/api/chat/sessions/${conversation.id}/messages?limit=30`, { signal },
+      `/api/chat/sessions/${conversation.id}/messages?limit=30`, { signal, cache: 'no-store' },
     );
     if (revision !== conversationOpenRevision) return;
     setCursor(sessionId, persistedMessages);
@@ -2026,6 +2034,7 @@ function toUiMessage(message) {
   const parts = [{ type: 'text', text: message.content }];
 
   if (message.role === 'assistant') {
+    if (message.metadata?.qaRecordId) restrictedRecords.value.delete(message.metadata.qaRecordId);
     for (const card of message.metadata?.apps ?? []) {
       parts.push({ type: 'data-mcp-app', data: card });
     }
@@ -2043,7 +2052,7 @@ function toUiMessage(message) {
           reviewStatus: message.metadata?.reviewStatus,
         },
         multiIntent: message.metadata?.multiIntent ?? null,
-        code: message.metadata?.code ?? null,
+        hasSources: message.metadata?.hasSources,
         retrieval: { agent: message.retrieval?.agent ?? null },
         durationMs: message.metadata?.durationMs ?? undefined,
       },
@@ -2383,7 +2392,14 @@ onBeforeUnmount(() => {
             <div class="message-stack">
               <div class="bubble" :class="{ 'is-typing': message.isTyping }">
                 <template v-if="message.content || !message.mcpInputRequests.length">
+                  <AnswerSources
+                    v-if="message.role === 'assistant' && message.isCompleted && message.evaluation?.qaRecordId && message.evaluation.hasSources !== false"
+                    :record-id="message.evaluation.qaRecordId"
+                    :text="message.content"
+                    @restricted="restrictedRecords.add($event)"
+                  />
                   <AnswerText
+                    v-else
                     :text="message.content || (message.isLiveAnswer && !message.hasAnswerText ? waitingAnswerMessage : '')"
                     :progress="message.progress"
                     :compact="message.role === 'assistant'"
@@ -2405,45 +2421,6 @@ onBeforeUnmount(() => {
                   @confirm="confirmMcpInput(request)"
                   @cancel="cancelMcpInput(request)"
                 />
-
-                <section v-if="message.code" class="code-analysis-card">
-                  <div class="code-analysis-heading">
-                    <span><Code2 :size="17" /> 代码证据列表</span>
-                    <small>
-                      只读静态分析
-                      <template v-if="message.code.sourceRevision"> · 版本 {{ message.code.sourceRevision }}</template>
-                    </small>
-                  </div>
-                  <div class="code-evidence-list">
-                    <button
-                      v-for="(citation, citationIndex) in message.code.citations"
-                      :key="citation.id"
-                      type="button"
-                      class="code-evidence-item"
-                      @click="openCodeCitation(citation)"
-                    >
-                      <strong>[C{{ citationIndex + 1 }}] {{ citation.qualifiedName }}</strong>
-                      <span>{{ citation.relativePath }}:{{ citation.startLine }}-{{ citation.endLine }}</span>
-                    </button>
-                  </div>
-                  <details
-                    v-if="message.code.diagnostics"
-                    class="code-retrieval-diagnostics"
-                  >
-                    <summary>查看检索诊断</summary>
-                    <p>
-                      已扫描 {{ message.code.diagnostics.scannedSymbols }} 个代码符号，
-                      命中 {{ message.code.diagnostics.matchedSymbols }} 个，
-                      返回 {{ message.code.diagnostics.returnedSymbols }} 条证据。
-                    </p>
-                    <p v-if="message.code.diagnostics.terms?.length">
-                      <strong>检索词：</strong>{{ message.code.diagnostics.terms.join('、') }}
-                    </p>
-                    <p v-if="message.code.diagnostics.matchedPaths?.length">
-                      <strong>命中文件：</strong>{{ message.code.diagnostics.matchedPaths.join('；') }}
-                    </p>
-                  </details>
-                </section>
               </div>
               <IntentTaskDetails v-if="message.role === 'assistant'" :summary="message.multiIntent" :events="message.intentEvents" />
               <div v-if="message.mcpCalls.length" class="mcp-call-list">
@@ -2509,8 +2486,18 @@ onBeforeUnmount(() => {
                   message.evaluation?.qaRecordId
                 "
                 class="answer-feedback"
-                aria-label="回答反馈"
+                aria-label="回答操作"
               >
+                <el-button
+                  text
+                  circle
+                  size="small"
+                  aria-label="复制回答"
+                  title="复制回答"
+                  @click="copyAnswer(message.content)"
+                >
+                  <Copy :size="15" />
+                </el-button>
                 <el-button
                   text
                   circle
@@ -2838,29 +2825,6 @@ onBeforeUnmount(() => {
         </div>
       </el-main>
     </el-container>
-
-    <el-drawer
-      v-model="codeDrawerVisible"
-      size="52%"
-      direction="rtl"
-      class="citation-drawer code-drawer"
-    >
-      <template #header>
-        <div class="viewer-title">
-          <strong>{{ activeCodeCitation?.qualifiedName || '代码证据' }}</strong>
-          <span>{{ activeCodeCitation?.relativePath }}:{{ activeCodeCitation?.startLine }}-{{ activeCodeCitation?.endLine }}</span>
-        </div>
-      </template>
-      <div v-if="activeCodeCitation" class="code-viewer-shell">
-        <div class="code-viewer-meta">
-          <el-tag size="small">{{ activeCodeCitation.language }}</el-tag>
-          <el-tag size="small" type="info">{{ activeCodeCitation.symbolKind }}</el-tag>
-          <span>{{ activeCodeCitation.signature }}</span>
-        </div>
-        <pre class="code-source"><code>{{ activeCodeCitation.content }}</code></pre>
-      </div>
-      <el-empty v-else description="请选择一条代码证据" />
-    </el-drawer>
 
     <el-dialog v-model="modelConfigVisible" class="model-config-dialog" width="min(94vw, 920px)" destroy-on-close>
       <template #header>

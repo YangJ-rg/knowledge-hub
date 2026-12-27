@@ -1,3 +1,5 @@
+import { presentAgent, presentIntent } from '../retrieval/answer-presentation';
+import { evidenceDependencies, QaSourcesService } from './qa-sources.service';
 import {
   BadRequestException,
   ForbiddenException,
@@ -6,8 +8,9 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectEntityManager } from '@nestjs/typeorm';
+import { isUUID } from 'class-validator';
 import { randomUUID } from 'crypto';
-import { EntityManager, LessThan } from 'typeorm';
+import { EntityManager, In, LessThan } from 'typeorm';
 import { nextSnowflakeId } from '../common/snowflake-id';
 import { MemoryService } from '../memory/memory.service';
 import { ShortTermMemoryService } from '../memory/short-term-memory.service';
@@ -44,6 +47,7 @@ export class ChatService {
     private readonly langfuse: LangfuseService,
     private readonly conversationContext: ConversationContextService,
     private readonly shortTermMemory: ShortTermMemoryService,
+    private readonly sources?: QaSourcesService,
   ) {}
 
   async createSession(dto: CreateChatSessionDto) {
@@ -83,7 +87,13 @@ export class ChatService {
       .take(pageSize);
 
     const [items, total] = await qb.getManyAndCount();
-    return { items, total, page, pageSize };
+    // 列表仅显示会话标题，旧的答案摘要可能包含已撤权的原文。
+    return {
+      items: items.map((item) => ({ ...item, lastMessage: null })),
+      total,
+      page,
+      pageSize,
+    };
   }
 
   async getSession(id: string, userId?: string, allowUnowned = false) {
@@ -102,23 +112,144 @@ export class ChatService {
     return session;
   }
 
-  async listMessages(sessionId: string, userId?: string, limit?: string, before?: string) {
-    await this.getSession(sessionId, userId);
-    if (limit === undefined && before === undefined) {
-      return this.em.find(ChatMessageEntity, { where: { sessionId }, order: { sequenceNo: 'ASC' } });
-    }
-    const take = Number(limit ?? 30);
-    if (!Number.isInteger(take) || take < 1 || take > 100 ||
-      (before !== undefined && (!Number.isInteger(+before) || +before < 1 || +before > 2147483647)))
-      throw new BadRequestException('无效的消息分页参数');
-    const rows = await this.em.find(ChatMessageEntity, {
-      where: { sessionId, ...(before ? { sequenceNo: LessThan(+before) } : {}) },
-      order: { sequenceNo: 'DESC' }, take,
+  /** 批量校验历史回答依赖的来源。抽取式回答可能直接包含原文，撤权后连同正文一起隐藏。 */
+  private async presentHistory(
+    messages: ChatMessageEntity[],
+    userId: string | undefined,
+    teamIds: string[],
+  ) {
+    const dependencies = messages.map(evidenceDependencies);
+    // 旧消息可能只留有问答 ID。按会话批量补查依赖，不把原文和代码载入历史列表。
+    const recordIds = messages.map((message) => {
+      const id = message.metadata?.qaRecordId;
+      return message.role === ChatMessageRole.Assistant &&
+        typeof id === 'string' &&
+        isUUID(id)
+        ? id.toLowerCase()
+        : null;
     });
-    return rows.reverse();
+    const ids = recordIds.filter((id): id is string => id !== null);
+    const linked = new Map<string, ReturnType<typeof evidenceDependencies>>();
+    if (ids.length) {
+      const rows: {
+        id: string;
+        documents: string[];
+        repositories: string[];
+      }[] = await this.em.query(
+        `SELECT q.id,
+          ARRAY(SELECT c->>'documentId' FROM jsonb_array_elements(q.citations) c) AS documents,
+          ARRAY(SELECT DISTINCT e.repository_id::text FROM kh_code_evidence e
+                WHERE e.qa_record_id = q.id) AS repositories
+         FROM kh_qa_record q
+         WHERE q.session_id = $1 AND q.id = ANY($2::uuid[])`,
+        [messages[0].sessionId, ids],
+      );
+      for (const row of rows) linked.set(row.id, row);
+    }
+    const records = recordIds.map((id) => (id ? linked.get(id) : undefined));
+    records.forEach((record, index) => {
+      if (!record) return;
+      dependencies[index].documents.push(...record.documents);
+      dependencies[index].repositories.push(...record.repositories);
+    });
+    const access = await this.currentAccess(userId, dependencies, teamIds);
+    return messages.map((message, index) => {
+      if (message.role !== ChatMessageRole.Assistant) return message;
+      const { code: _code, multiIntent, ...metadata } = message.metadata ?? {};
+      const { documents, repositories } = dependencies[index];
+      if (
+        (metadata.qaRecordId && !records[index]) ||
+        documents.some((id) => !access.documents.has(id)) ||
+        repositories.some((id) => !access.repositories.has(id))
+      ) {
+        return {
+          ...message,
+          content: '该回答的部分来源已不可用，暂无法查看原回答。',
+          citations: [],
+          retrieval: null,
+          metadata: { hasSources: false },
+        };
+      }
+      return {
+        ...message,
+        citations: [],
+        retrieval: message.retrieval && {
+          ...message.retrieval,
+          agent: presentAgent(message.retrieval.agent),
+        },
+        metadata: {
+          ...metadata,
+          multiIntent: presentIntent(
+            multiIntent as AskDocumentResponse['multiIntent'],
+          ),
+          hasSources: Boolean(
+            records[index]?.documents.length ||
+            records[index]?.repositories.length,
+          ),
+        },
+      };
+    });
   }
 
-  async turn(sessionId: string, questionId: string, userId?: string) {
+  private async currentAccess(
+    userId: string | undefined,
+    dependencies: { documents: string[]; repositories: string[] }[],
+    teamIds: string[],
+  ) {
+    const docs = new Set(dependencies.flatMap((d) => d.documents));
+    const repos = new Set(dependencies.flatMap((d) => d.repositories));
+    if (userId && this.sources && (docs.size || repos.size)) {
+      return this.sources.readableEvidence(
+        userId,
+        [...docs],
+        [...repos],
+        teamIds,
+      );
+    }
+    return { documents: new Set<string>(), repositories: new Set<string>() };
+  }
+
+  async listMessages(
+    sessionId: string,
+    userId?: string,
+    limit?: string,
+    before?: string,
+    teamIds: string[] = [],
+  ) {
+    await this.getSession(sessionId, userId);
+    if (limit === undefined && before === undefined) {
+      const rows = await this.em.find(ChatMessageEntity, {
+        where: { sessionId },
+        order: { sequenceNo: 'ASC' },
+      });
+      return this.presentHistory(rows, userId, teamIds);
+    }
+    const take = Number(limit ?? 30);
+    if (
+      !Number.isInteger(take) ||
+      take < 1 ||
+      take > 100 ||
+      (before !== undefined &&
+        (!Number.isInteger(+before) || +before < 1 || +before > 2147483647))
+    )
+      throw new BadRequestException('无效的消息分页参数');
+    const rows = await this.em.find(ChatMessageEntity, {
+      where: {
+        sessionId,
+        ...(before ? { sequenceNo: LessThan(+before) } : {}),
+      },
+      order: { sequenceNo: 'DESC' },
+      take,
+    });
+    return this.presentHistory(rows.reverse(), userId, teamIds);
+  }
+
+  async turn(
+    sessionId: string,
+    questionId: string,
+    userId?: string,
+    teamIds: string[] = [],
+  ) {
     await this.getSession(sessionId, userId);
     const question = await this.em.findOne(ChatMessageEntity, {
       where: { id: questionId, sessionId, role: ChatMessageRole.User },
@@ -126,10 +257,18 @@ export class ChatService {
     });
     if (!question?.turnId) throw new NotFoundException('未找到本轮问题');
     const answer = await this.em.findOne(ChatMessageEntity, {
-      where: { sessionId, turnId: question.turnId, role: ChatMessageRole.Assistant },
+      where: {
+        sessionId,
+        turnId: question.turnId,
+        role: ChatMessageRole.Assistant,
+      },
       order: { sequenceNo: 'DESC' },
     });
-    return { answer };
+    return {
+      answer: answer
+        ? (await this.presentHistory([answer], userId, teamIds))[0]
+        : null,
+    };
   }
 
   async removeSession(id: string, userId?: string) {
@@ -161,7 +300,7 @@ export class ChatService {
     return { sessionId: id, key, deleted };
   }
 
-  async listQaRecords(query: QueryQaRecordDto) {
+  async listQaRecords(query: QueryQaRecordDto, teamIds: string[] = []) {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
     const qb = this.em
@@ -200,7 +339,62 @@ export class ChatService {
       .take(pageSize);
 
     const [items, total] = await qb.getManyAndCount();
-    return { items, total, page, pageSize };
+    // QA 列表也不能绕过来源检查。代码证据与问答记录分表存储。
+    const ids = items.map((item) => item.id);
+    const [evidence, messages] = ids.length
+      ? await Promise.all([
+          this.em.find(CodeEvidenceEntity, {
+            select: { qaRecordId: true, repositoryId: true },
+            where: { qaRecordId: In(ids) },
+          }),
+          this.em
+            .createQueryBuilder(ChatMessageEntity, 'message')
+            .select(['message.metadata'])
+            .where('message.session_id IN (:...sessions)', {
+              sessions: items.map((item) => item.sessionId),
+            })
+            .andWhere("message.metadata ->> 'qaRecordId' IN (:...ids)", { ids })
+            .getMany(),
+        ])
+      : [[], []];
+    const dependencies = items.map((item) => {
+      const metadata = messages.find(
+        (m) => m.metadata?.qaRecordId === item.id,
+      )?.metadata;
+      const result = evidenceDependencies({
+        citations: item.citations,
+        metadata,
+      });
+      for (const row of evidence) {
+        if (row.qaRecordId === item.id)
+          result.repositories.push(row.repositoryId);
+      }
+      return result;
+    });
+    const access = await this.currentAccess(
+      query.userId,
+      dependencies,
+      teamIds,
+    );
+    const records = items.map((item, index) => {
+      const { documents, repositories } = dependencies[index];
+      const visible =
+        documents.every((id) => access.documents.has(id)) &&
+        repositories.every((id) => access.repositories.has(id));
+      return {
+        ...item,
+        session: { ...item.session, lastMessage: null },
+        answer: visible ? item.answer : '',
+        feedbackComment: visible ? item.feedbackComment : null,
+        reviewComment: visible ? item.reviewComment : null,
+        citations: [],
+        retrieval:
+          visible && item.retrieval
+            ? { ...item.retrieval, agent: presentAgent(item.retrieval.agent) }
+            : null,
+      };
+    });
+    return { items: records, total, page, pageSize };
   }
 
   async ensureSession(options: {
@@ -467,7 +661,7 @@ export class ChatService {
             auditId: args.response.observability?.auditId,
             stages: args.response.stages,
             apps: args.response.apps,
-            // 代码问答的证据与调用链保存在消息元数据中，历史会话重新打开时可恢复代码面板。
+            // 仅服务端保留原始顺序，历史引用查询需重新核对仓库权限和索引版本。
             code: args.response.code ?? null,
             multiIntent: args.response.multiIntent ?? null,
             qaRecordId,
@@ -603,13 +797,9 @@ export class ChatService {
     return { qaRecordId };
   }
 
-  async listCodeEvidence(id: string, userId?: string) {
-    const record = await this.getQaRecord(id);
-    await this.assertSessionOwnership(record.sessionId, userId);
-    return this.em.find(CodeEvidenceEntity, {
-      where: { qaRecordId: id },
-      order: { startLine: 'ASC' },
-    });
+  async listCodeEvidence(id: string, userId?: string, teamIds: string[] = []) {
+    if (!this.sources) throw new NotFoundException();
+    return this.sources.listCodeEvidence(id, userId, teamIds);
   }
 
   /** @description 多意图补参完成后更新原助手消息，不新增重复问答；重复确认同样幂等。 */
@@ -619,7 +809,7 @@ export class ChatService {
     response: AskDocumentResponse,
   ) {
     await this.assertSessionOwnership(sessionId, userId);
-    await this.em.transaction(async (manager) => {
+    return this.em.transaction(async (manager) => {
       await manager.query(
         'SELECT id FROM kh_chat_session WHERE id = $1 FOR UPDATE',
         [sessionId],
@@ -640,7 +830,9 @@ export class ChatService {
         retrieval: response.retrieval,
         metadata: {
           ...message.metadata,
-          apps: response.apps ?? message.metadata.apps,
+          apps:
+            response.apps ??
+            (message.metadata.apps as AskDocumentResponse['apps']),
           multiIntent: response.multiIntent,
           confidence: response.confidence,
           insufficientEvidence: response.insufficientEvidence,
@@ -664,6 +856,7 @@ export class ChatService {
         lastMessage: response.answer.slice(0, 500),
         updatedAt: new Date(),
       });
+      return message.metadata?.qaRecordId as string | undefined;
     });
   }
 

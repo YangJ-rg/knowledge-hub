@@ -1,3 +1,4 @@
+import { mapCitationMarkers } from '../retrieval/citation-markers';
 import { createHash } from 'node:crypto';
 import type {
   AnswerCitation,
@@ -42,13 +43,14 @@ export function composeIntentResponse(
     }
     const sourceText =
       result.code && !result.citations.length
-        ? result.text.replace(/\[(\d+)\]/g, (_, value) => {
-            const c = result.code?.citations[Number(value) - 1];
+        ? mapCitationMarkers(result.text, (value) => {
+            const c =
+              result.code?.citations[Number(value.replace(/^C/, '')) - 1];
             return c ? `（${c.relativePath}:${c.startLine}）` : '';
           })
         : result.text;
     const remap = (text: string) =>
-      text.replace(/\[(\d+)\]/g, (_, number) =>
+      mapCitationMarkers(text, (number) =>
         indexes.has(Number(number)) ? `[${indexes.get(Number(number))}]` : '',
       );
     if (json) {

@@ -1,3 +1,4 @@
+import { mapCitationMarkers } from '../retrieval/citation-markers';
 import type { AgentSecurityService } from '../security/agent-security.service';
 import type { IntentPlan } from './intent.types';
 
@@ -22,14 +23,12 @@ export function orderedIntentPreview(
         )
       )
         break;
-      const body = (
-        item.complete
-          ? item.text
-          : item.text.replace(/[a-zA-Z0-9_+\/=~-]+$/, '')
+      const text = (
+        item.complete ? item.text : item.text.replace(/[a-zA-Z0-9_+/=~-]+$/, '')
       )
         .replace(/\[\d*$/, '')
-        .replace(/[ \t]*\[\d+\]/g, '')
         .trim();
+      const body = mapCitationMarkers(text, () => '').trim();
       if (!body) break;
       sections.push(`${task.instruction}\n${body}`);
       if (!item.complete) break;
