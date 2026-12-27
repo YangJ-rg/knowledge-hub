@@ -173,7 +173,7 @@ export class AnswerGenerationService {
         : await this.llm.invoke(messages, { signal: options.abortSignal });
       const answer = this.normalizeAnswer(response);
 
-      const text = this.ensureCitation(answer, context);
+      const text = this.finalizeAnswer(answer, context);
       return {
         text,
         telemetry: this.langChainTelemetry(response, !answer),
@@ -486,7 +486,7 @@ export class AnswerGenerationService {
         yield { type: 'delta', text: delta };
       }
 
-      const finalAnswer = this.ensureCitation(answer.trim(), context);
+      const finalAnswer = this.finalizeAnswer(answer.trim(), context);
       if (
         finalAnswer !== answer.trim() &&
         finalAnswer.startsWith(answer.trim())
@@ -975,7 +975,7 @@ export class AnswerGenerationService {
     return entries.length ? Object.fromEntries(entries) : undefined;
   }
 
-  private ensureCitation(answer: string, context: AnswerContext) {
+  private finalizeAnswer(answer: string, context: AnswerContext) {
     const normalized = answer || this.extractiveFallback(context);
     if (this.answerIndicatesInsufficient(normalized)) {
       return mapCitationMarkers(
@@ -984,23 +984,8 @@ export class AnswerGenerationService {
       ).trim();
     }
 
-    const validIndexes = new Set(
-      context.citations.map((citation) => citation.index),
-    );
-    const citedIndexes = [...normalized.matchAll(/\[(\d+)]/g)].map((match) =>
-      Number(match[1]),
-    );
-    const hasValidCitation = citedIndexes.some((index) =>
-      validIndexes.has(index),
-    );
-
-    if (hasValidCitation) return normalized;
-
-    if (!context.citations.length) return normalized;
-    return `${normalized}\n\n参考：${context.citations
-      .slice(0, 3)
-      .map((citation) => `[${citation.index}]`)
-      .join(' ')}`;
+    // 召回顺序不代表回答引用关系。未标注的回答不自动追加编号。
+    return normalized;
   }
 
   private hasEvidence(context: AnswerContext) {

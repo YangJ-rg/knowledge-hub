@@ -67,15 +67,15 @@ export function evidenceDependencies(
   return { documents, repositories };
 }
 
-/** 生成器可能自动追加“参考：[1]”尾注，不能以此断定正文明确引用。 */
-function bodyMarkers(answer: string) {
+/** 旧记录可能有自动追加的尾注，不能用它建立正文关联。 */
+function answerEvidence(answer: string) {
   const text = answer.replace(/^[ \t]*参考\s*[:：]\s*(?:\[C?\d+]\s*)+$/gm, '');
   const markers = new Set<string>();
   mapCitationMarkers(text, (marker, token) => {
     markers.add(marker);
     return token;
   });
-  return markers;
+  return { markers, text: text.trim() };
 }
 
 /**
@@ -252,15 +252,39 @@ export class QaSourcesService {
     record: QaRecordEntity,
     docs: DocumentEntity[],
     markers: Set<string>,
+    text: string,
   ) {
     const citations = Array.isArray(record.citations) ? record.citations : [];
-    if (!citations.length) return [];
+    // 完整依赖已由 loadEvidence 验权。仅展示正文指向的原编号，不按召回顺序补位。
+    const selected = citations.filter((citation) => {
+      if (!citation || typeof citation.content !== 'string') return false;
+      if (markers.size) {
+        const index = citation.index;
+        return (
+          Number.isSafeInteger(index) &&
+          markers.has(String(index)) &&
+          citations.filter((c) => c?.index === index).length === 1
+        );
+      }
+      // 没有编号时只接受可逐字核对的完整句子，不用相似度推断引文。
+      return (
+        !record.insufficientEvidence &&
+        /[。！？.!?]$/.test(text) &&
+        citation.content
+          .split(/(?<=[。！？.!?])\s*|\n+/)
+          .some((s) => s.trim() === text)
+      );
+    });
+    if (!selected.length || (!markers.size && selected.length !== 1)) return [];
     const rows = await this.contents
-      .find({ documentId: { $in: docs.map((doc) => doc.id) }, deleted: false })
+      .find({
+        documentId: { $in: selected.map((c) => c.documentId) },
+        deleted: false,
+      })
       .select('documentId content')
       .lean();
     const result: QaSource[] = [];
-    for (const citation of citations) {
+    for (const citation of selected) {
       const doc = docs.find((d) => d.id === citation?.documentId);
       if (!doc || typeof citation.content !== 'string') continue;
       const body = rows.find(
@@ -270,18 +294,12 @@ export class QaSourcesService {
       const located = locate(citation, body.content.replace(/\r\n/g, '\n'));
       if (!located) continue;
       const { partial, ...excerpt } = located;
-      const index = citation.index;
-      const unique =
-        Number.isSafeInteger(index) &&
-        citations.filter((c) => c?.index === index).length === 1;
+      if (!markers.size && !excerpt.content.includes(text)) continue;
       // 文档可能重新发布，旧页码和旧标题路径不能指向更新后的版本。
       const unchanged = doc.updatedAt <= record.createdAt;
       result.push({
         kind: 'document',
-        marker:
-          !partial && unique && markers.has(String(index))
-            ? String(index)
-            : null,
+        marker: !partial && markers.size ? String(citation.index) : null,
         title: doc.title,
         documentId: doc.id,
         updatedAt: doc.updatedAt.toISOString(),
@@ -315,7 +333,7 @@ export class QaSourcesService {
     markers: Set<string>,
   ) {
     // 审计表不存原序号。必须与当轮消息中原始的有序证据逐条比对，
-    // 多意图可能合并多个局部 C1，旧记录缺少映射时也只作参考。
+    // 多意图可能合并多个局部 C1，旧记录缺少映射时不能选作正文来源。
     const code = message?.metadata?.code as CodeAskResult | undefined;
     return rows.map(({ row, repo }): QaSource => {
       const matches = Array.isArray(code?.citations)
@@ -371,12 +389,21 @@ export class QaSourcesService {
     const evidence = await this.loadEvidence(id, userId, teamIds);
     if (!evidence) return { restricted: true, sources: [] as QaSource[] };
     const { record, message, docs, currentRows } = evidence;
-    const markers = bodyMarkers(record.answer);
-    const documents = await this.documentSources(record, docs, markers);
+    const { markers, text } = answerEvidence(record.answer);
+    const documents = await this.documentSources(record, docs, markers, text);
     const code = this.codeSources(message, currentRows, markers);
+    // 相同引用在正文中可重复出现，但只能指向一条可核对的证据。
+    const byMarker = new Map<string, QaSource | null>();
+    for (const source of [...documents, ...code]) {
+      const key = source.marker;
+      if (key) byMarker.set(key, byMarker.has(key) ? null : source);
+    }
+    const cited = [...markers].flatMap((key) => byMarker.get(key) ?? []);
+    // 部分匹配只能作无编号的检索参考，不能挤入已核实的正文引用列表。
+    const visible = cited.length ? cited : documents.filter((s) => !s.marker);
     return {
       // 新增的段落上下文也必须经过与回答相同的敏感信息脱敏。
-      sources: [...documents, ...code].map((source) => {
+      sources: visible.map((source) => {
         const context = source.context;
         return {
           ...source,
