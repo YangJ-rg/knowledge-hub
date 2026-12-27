@@ -1,0 +1,198 @@
+# Use install.py. No ambient .env, build contexts, host data paths or external volumes.
+x-owner: &owner
+  io.knowledgehub.install: ${KH_OWNER:?run install.py}
+x-service: &service
+  labels: *owner
+  restart: unless-stopped
+  logging: {driver: "none"}
+x-probe: &probe
+  interval: 8s
+  timeout: 6s
+  retries: 24
+  start_period: 30s
+x-volume: &volume
+  labels: *owner
+
+networks:
+  default:
+    labels: *owner
+volumes:
+  postgres: *volume
+  mongodb: *volume
+  mongoconfig: *volume
+  rabbitmq: *volume
+  redis: *volume
+  elastic: *volume
+  rustfs: *volume
+  repositories: *volume
+
+services:
+  postgres:
+    <<: *service
+    image: pgvector/pgvector@sha256:1d533553fefe4f12e5d80c7b80622ba0c382abb5758856f52983d8789179f0fb
+    environment:
+      POSTGRES_USER: knowledge_hub
+      POSTGRES_DB: knowledge_hub
+      POSTGRES_PASSWORD: ${KH_PG:?}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      <<: *probe
+      test: ["CMD-SHELL", 'PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U knowledge_hub -d knowledge_hub -Atc "SELECT 1" | grep -qx 1']
+
+  mongodb:
+    <<: *service
+    image: mongo@sha256:b0c1f837c31921c93689559d5848fd14b7c421afb92d9b5a11e5a8769f98cad1
+    environment:
+      MONGO_INITDB_DATABASE: knowledge_hub
+      MONGO_INITDB_ROOT_USERNAME: kh_root
+      MONGO_INITDB_ROOT_PASSWORD: ${KH_ROOT:?}
+      MONGO_APP_USER: knowledge_hub_user
+      MONGO_APP_PASSWORD: ${KH_MONGO:?}
+    volumes:
+      - mongodb:/data/db
+      - mongoconfig:/data/configdb
+      - ./init.js:/docker-entrypoint-initdb.d/init.js:ro
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "mongosh", "--quiet", "knowledge_hub", "--eval", "db.auth(process.env.MONGO_APP_USER,process.env.MONGO_APP_PASSWORD); if(!db.runCommand({connectionStatus:1}).authInfo.authenticatedUsers.length || !db.getCollectionNames().includes('document_content')) quit(1)"]
+
+  rabbitmq:
+    <<: *service
+    image: rabbitmq@sha256:e582c0bc7766f3342496d8485efb5a1df782b5ce3886ad017e2eaae442311f69
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: knowledge_hub
+      RABBITMQ_DEFAULT_PASS: ${KH_AMQP:?}
+    volumes:
+      - rabbitmq:/var/lib/rabbitmq
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+
+  redis:
+    <<: *service
+    image: redis@sha256:e7723ff73d963f5cc6d9c4643ea3d989527a402a319239054e9472a7fb9219a2
+    environment:
+      REDISCLI_AUTH: ${KH_REDIS:?}
+    command: ["sh", "-ec", 'echo "requirepass $$REDISCLI_AUTH" | exec redis-server - --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru']
+    volumes:
+      - redis:/data
+    healthcheck:
+      <<: *probe
+      test: ["CMD-SHELL", "redis-cli ping | grep -qx PONG"]
+
+  es:
+    <<: *service
+    image: elasticsearch@sha256:0681af5779b516b0652df86aa1db52e225f2d4e68bb3a3099534377b7f788739
+    command:
+      - bash
+      - -ec
+      - |
+        if ! bin/elasticsearch-plugin list | grep -qx analysis-ik; then
+          echo '${KH_IK_SHA:?}  /tmp/ik.zip' | sha256sum -c -
+          bin/elasticsearch-plugin install --batch file:///tmp/ik.zip
+        fi
+        exec /usr/local/bin/docker-entrypoint.sh eswrapper
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "true"
+      xpack.security.http.ssl.enabled: "false"
+      xpack.security.transport.ssl.enabled: "false"
+      ingest.geoip.downloader.enabled: "false"
+      ELASTIC_PASSWORD: ${KH_ES:?}
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+    volumes:
+      - elastic:/usr/share/elasticsearch/data
+      - ./.kh/ik.zip:/tmp/ik.zip:ro
+    healthcheck:
+      <<: *probe
+      test: ["CMD-SHELL", 'echo "user = elastic:$$ELASTIC_PASSWORD" | curl -fsS -K - http://127.0.0.1:9200/_cat/plugins?h=component | grep -qw analysis-ik']
+
+  rustfs:
+    <<: *service
+    image: rustfs/rustfs@sha256:60f4f2f41ce95216f8cac676e69f9d90c0bfec458a3bc7fd7fb9b7c2452ac57a
+    environment:
+      RUSTFS_VOLUMES: /data/rustfs0
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_ACCESS_KEY: ${KH_ACCESS:?}
+      RUSTFS_SECRET_KEY: ${KH_STORAGE:?}
+    volumes:
+      - rustfs:/data
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "curl", "-fs", "http://127.0.0.1:9000/health"]
+
+  backend:
+    <<: *service
+    image: docker.io/yangjia8620/knowledge-hub:backend-1.0.0-rc.1
+    platform: linux/amd64
+    pull_policy: never
+    depends_on:
+      postgres: {condition: service_healthy}
+      mongodb: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      es: {condition: service_healthy}
+      rustfs: {condition: service_healthy}
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3000"
+      RUN_MIGRATIONS: "true"
+      AUTH_REQUIRED: "true"
+      JWT_SECRET: ${KH_JWT:?}
+      MODEL_CONFIG_ENCRYPTION_KEY: ${KH_MODEL:?}
+      CORS_ORIGIN: http://127.0.0.1:${KH_PORT:?}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: knowledge_hub
+      POSTGRES_DB: knowledge_hub
+      POSTGRES_PASSWORD: ${KH_PG:?}
+      MONGO_HOST: mongodb
+      MONGO_PORT: "27017"
+      MONGO_DB: knowledge_hub
+      MONGO_APP_USER: knowledge_hub_user
+      MONGO_APP_PASSWORD: ${KH_MONGO:?}
+      RABBITMQ_URL: amqp://knowledge_hub:${KH_AMQP:?}@rabbitmq:5672
+      SHORT_TERM_MEMORY_REDIS_URL: redis://:${KH_REDIS:?}@redis:6379/0
+      ELASTICSEARCH_NODE: http://es:9200
+      ELASTICSEARCH_USERNAME: elastic
+      ELASTICSEARCH_PASSWORD: ${KH_ES:?}
+      RUSTFS_ENABLED: "true"
+      RUSTFS_ENDPOINT: http://rustfs:9000
+      RUSTFS_ACCESS_KEY: ${KH_ACCESS:?}
+      RUSTFS_SECRET_KEY: ${KH_STORAGE:?}
+      CODE_REPOSITORY_CLONE_ROOT: /data/code-repositories
+      EMBEDDING_DIMENSION: "1024"
+      MINERU_ENABLED: "${KH_MINERU_ENABLED:?}"
+      MINERU_API_URL: "${KH_MINERU:-}"
+      NEO4J_ENABLED: "false"
+      KG_LLM_EXTRACTION_ENABLED: "false"
+      IMAGE_OCR_ENABLED: "false"
+      MEM0_ENABLED: "false"
+      LANGFUSE_ENABLED: "false"
+      CROSS_ENCODER_ENABLED: "false"
+      CODEX_WORKER_ENABLED: "false"
+      AGENTIC_RAG_DEFAULT_ENABLED: "false"
+      SHORT_TERM_MEMORY_LLM_EXTRACTION_ENABLED: "false"
+    volumes:
+      - repositories:/data/code-repositories
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health/redis').then(async r=>{const j=await r.json(); if(!r.ok||j.enabled!==true||j.available!==true)process.exit(1)}).catch(()=>process.exit(1))"]
+
+  frontend:
+    <<: *service
+    image: docker.io/yangjia8620/knowledge-hub:frontend-1.0.0-rc.1
+    platform: linux/amd64
+    pull_policy: never
+    depends_on:
+      backend: {condition: service_healthy}
+    ports:
+      - "127.0.0.1:${KH_PORT:?}:80"
+    healthcheck:
+      <<: *probe
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/healthz | grep -qx ok && wget -qO- http://127.0.0.1/api/health/redis >/dev/null"]

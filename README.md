@@ -1,5 +1,19 @@
 # Knowledge Hub 使用与部署指南
 
+## 直接使用预构建镜像
+
+无需源码和本地构建的安装方式见 [独立部署指南](deploy/public/README.md)。1.0.0-rc.1 的应用镜像面向 Linux AMD64。本地候选版使用单独交付并校验的双应用镜像归档，无需登录 Docker Hub。应用镜像未公开发布，安装器不会拉取同名应用标签。安装包不含模型、IK 插件或基础设施镜像。
+
+在可信渠道校验制品后，于独立空目录解压本地版，进入解包目录运行：
+
+```bash
+python3 install.py --archive ../knowledge-hub-apps-1.0.0-rc.1.tar
+```
+
+默认入口为 `http://127.0.0.1:39830/`。请先注册并激活账号，在安装目录用 `python3 install.py --admin 用户名` 授权，重新登录配置模型。安装目录中的 `.kh` 必须私密保存并与卷一起备份。请勿在开发项目中解包或挂接开发卷。
+
+## 源码开发环境
+
 Knowledge Hub 包含 Vue 前端、NestJS 后端，以及 PostgreSQL、MongoDB、Elasticsearch、Neo4j、RabbitMQ、RustFS、Redis、MinerU 和 Langfuse 等服务。日常开发建议在宿主机运行前后端、用 Docker 运行基础设施；也可以将整个项目交给 Docker Compose 运行。以下命令均在**项目根目录**执行。
 
 ## 环境要求
@@ -12,7 +26,7 @@ Knowledge Hub 包含 Vue 前端、NestJS 后端，以及 PostgreSQL、MongoDB、
 
 ## 统一环境变量配置
 
-项目根目录的 `.env` 是唯一的运行时环境变量文件。后端、前端开发服务器、数据库迁移、维护脚本和 Docker Compose 都会读取该文件。请勿在 `knowledge-hub-backend` 或 `knowledge-hub-frontend` 中创建额外的 `.env` 文件。
+源码模式下，项目根目录的 `.env` 是应用运行时环境变量文件。后端、前端开发服务器、数据库迁移、维护脚本和 Docker Compose 都会读取该文件。请勿在 `knowledge-hub-backend` 或 `knowledge-hub-frontend` 中创建额外的 `.env` 文件。
 
 直接在宿主机开发时，`MONGO_URI`、`RABBITMQ_URL` 等变量使用宿主机地址。Docker Compose 会将对应的 `*_CONTAINER_*` 变量映射为 Docker 服务名，因此同一份根目录 `.env` 可以同时支持宿主机开发和容器部署。
 
@@ -35,6 +49,19 @@ cp .env.example .env
 - 如果 URL 密码中包含保留字符，需要对密码部分进行百分号编码。
 - 如需真实模型生成和文档向量检索，配置相应服务商的 `ANSWER_LLM_API_KEY`、`EMBEDDING_API_KEY` 等参数；示例配置的 `ANSWER_LLM_ENABLED=false`，未启用或未配置模型时不能期待完整的模型问答能力。MCP 也默认关闭，使用前需按需启用并在系统管理中配置服务。
 - 如需将场景化 MCP 应用开放给外部客户端，在 `.env` 设置 `MCP_ENABLED=true`、`MCP_SERVER_ENABLED=true`，并设置外部客户端实际可访问的 `MCP_PUBLIC_BASE_URL`。本地开发可使用 `http://127.0.0.1:3000`；生产环境应填写 HTTPS 网关域名，例如 `https://knowledge.example.com`。
+
+### 源码模式首次初始化 MongoDB
+
+已初始化的卷沿用原账号、密码和 URI，无需改动。空卷首次启动需额外提供独立的应用密码。使用权限为 0600 的私有文件（以下以 `$HOME/.kh-mongo-init` 为例）保存 `MONGO_APP_USER`（默认 `knowledge_hub_user`）和 `MONGO_APP_PASSWORD` 原文，密码须与 Mongo root 密码不同。请在密码管理器生成并保存随机值，不要向终端打印。
+
+根 `.env` 中的 `MONGO_URI` 和 `MONGO_CONTAINER_URI` 均使用该应用账号和密码，分别指向宿主和容器地址。用户名和密码按 URI 组件编码，数据库名和 `authSource` 均等于 `MONGO_DB`（默认 `knowledge_hub`）。完整 URI 与分项凭据不可同时传给后端，故只给 Mongo 首次启动的 Compose 插值额外提供私有文件，不将两个 `MONGO_APP_*` 变量加入根 `.env` 或导出到当前 shell。
+
+```bash
+docker compose --env-file .env --env-file "$HOME/.kh-mongo-init" -p knowledge-hub \
+  -f compose.infrastructure.yml up -d --wait mongodb
+```
+
+初始化完成后按下文运行。若空卷初始化中断，请先核对数据库实际状态，不要删除有数据的卷。
 
 ## 本地运行（前后端源码）
 
@@ -147,7 +174,20 @@ X-API-Key: khmcp_...
 
 更换域名时，仅修改 `MCP_PUBLIC_BASE_URL` 并重启后端、刷新应用列表即可。应用标识、资源绑定和 API Key 无需修改；同时应确保新域名的反向代理将 `/mcp/apps/*` 转发到后端，并且使用 HTTPS。历史部署若已设置 `MCP_BASE_URL`，仍可作为兼容别名读取，但新部署建议统一使用 `MCP_PUBLIC_BASE_URL`。
 
-## 维护者发布镜像
+## 维护者生成独立部署包
+
+维护者在独立构建机使用 `pnpm run public:build --out "$AUDIT"` 生成本地应用镜像和审计清单，目标为仓库外空目录，已有同名标签时停止。已具备通过审计的预加载镜像和清单时可跳过构建。请将 `AUDIT` 和 `OUT` 分别设为审计目录和另一新建私有输出目录的绝对路径。以下命令仅核验和导出本地制品。
+
+```bash
+pnpm run public:verify --out "$AUDIT"
+CANDIDATE="$AUDIT/candidate.json"
+python3 deploy/public/images.py save "$OUT/knowledge-hub-apps-1.0.0-rc.1.tar" --candidate "$CANDIDATE"
+python3 deploy/public/package.py --output "$OUT" --candidate "$CANDIDATE" --images "$OUT/knowledge-hub-apps-1.0.0-rc.1.tar"
+```
+
+打包器只读取清单中的部署文件和两个初始化脚本。镜像归档与部署包须分别核验，发布前仍需人工复核内容、许可、SBOM 及安全风险。
+
+## 原有源码镜像维护流程（独立部署包不使用）
 
 默认配置不依赖任何预构建镜像。普通使用者可按前文在本地构建和运行。维护者如需发布镜像，应先登录目标镜像仓库，并显式指定镜像仓库地址：
 
@@ -177,7 +217,7 @@ pnpm run docker:release -- --components backend,frontend
 pnpm run docker:release -- --components all
 ```
 
-## 服务器部署
+## 源码全栈服务器部署
 
 ### 阿里云演示规格
 

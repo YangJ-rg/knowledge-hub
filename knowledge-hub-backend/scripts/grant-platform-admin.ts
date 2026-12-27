@@ -2,55 +2,71 @@ import 'reflect-metadata';
 import { randomUUID } from 'node:crypto';
 import dataSource from '../src/config/typeorm-data-source';
 
+class GrantError extends Error {}
+
 async function main() {
-  const username = process.argv[2]?.trim();
-  if (!username || username.length > 64) {
-    throw new Error(
-      'Usage: pnpm run rbac:grant-admin -- <registered-username>',
+  const args = process.argv.slice(2);
+  if (args[0] === '--') args.shift();
+  const username = args[0];
+  if (
+    args.length !== 1 ||
+    !/^[a-zA-Z0-9_\u4e00-\u9fa5-]{3,64}$/.test(username)
+  ) {
+    throw new GrantError(
+      'Usage: node dist/scripts/grant-platform-admin.js <registered-username>',
     );
   }
 
   await dataSource.initialize();
   try {
-    await dataSource.transaction(async (manager) => {
-      const users: Array<{ id: string }> = await manager.query(
-        'SELECT id FROM kh_user WHERE username = $1 AND status = $2 LIMIT 1',
-        [username, 'active'],
+    const granted = await dataSource.transaction(async (manager) => {
+      // Lock before checking status so a concurrent disable cannot race the grant.
+      const users: Array<{ id: string; status: string }> = await manager.query(
+        'SELECT id, status FROM kh_user WHERE username = $1::varchar LIMIT 2 FOR UPDATE',
+        [username],
       );
-      if (!users[0]?.id) throw new Error('Active registered user not found');
-
-      const roles: Array<{ id: string }> = await manager.query(
-        "SELECT id FROM kh_role WHERE code = 'platform_admin' AND enabled = true LIMIT 1",
-      );
-      if (!roles[0]?.id) {
-        throw new Error('platform_admin role not found; run migrations first');
+      if (users.length !== 1 || !users[0].id || users[0].status !== 'active') {
+        throw new GrantError('Expected exactly one active registered user');
       }
 
+      const roles: Array<{ id: string; enabled: boolean }> =
+        await manager.query(
+          "SELECT id, enabled FROM kh_role WHERE code = 'platform_admin' LIMIT 2 FOR SHARE",
+        );
+      if (roles.length !== 1 || !roles[0].id || !roles[0].enabled) {
+        throw new GrantError(
+          'Expected one enabled platform_admin role. Check migrations.',
+        );
+      }
+
+      // Match uq_kh_user_role_scope. Keep an existing valid grant (and its
+      // expiry) intact. An expired grant is reactivated and audited once.
       const assignments: Array<{ id: string }> = await manager.query(
         `INSERT INTO kh_user_role(id, user_id, role_id, scope_type)
-         SELECT $1::uuid, $2, $3::uuid, 'global'
-         WHERE NOT EXISTS (
-           SELECT 1 FROM kh_user_role
-           WHERE user_id = $2 AND role_id = $3::uuid
-             AND scope_type = 'global' AND scope_id IS NULL
-         )
+         VALUES ($1::uuid, $2::varchar, $3::uuid, 'global')
+         ON CONFLICT (user_id, role_id, scope_type, COALESCE(scope_id::text, ''))
+         DO UPDATE SET expires_at = NULL
+         WHERE kh_user_role.expires_at <= NOW()
          RETURNING id`,
         [randomUUID(), users[0].id, roles[0].id],
       );
-      if (assignments[0]?.id) {
-        await manager.query(
-          `INSERT INTO kh_rbac_audit_log(
-             id, operator_id, action, target_type, target_id, after_data
-           ) VALUES (
-             $1::uuid, $2, 'bootstrap_platform_admin', 'user', $2,
-             jsonb_build_object('roleCode', 'platform_admin', 'scopeType', 'global')
-           )`,
-          [randomUUID(), users[0].id],
-        );
-      }
+      if (!assignments.length) return false;
+
+      await manager.query(
+        `INSERT INTO kh_rbac_audit_log(
+           id, operator_id, action, target_type, target_id, after_data
+         ) VALUES (
+           $1::uuid, $2::varchar, 'bootstrap_platform_admin', 'user', $2::varchar,
+           jsonb_build_object('roleCode', 'platform_admin', 'scopeType', 'global')
+         )`,
+        [randomUUID(), users[0].id],
+      );
+      return true;
     });
     console.log(
-      `Platform administrator granted to registered user: ${username}`,
+      granted
+        ? 'Platform administrator granted.'
+        : 'Platform administrator already granted.',
     );
   } finally {
     await dataSource.destroy();
@@ -59,7 +75,9 @@ async function main() {
 
 void main().catch((error: unknown) => {
   console.error(
-    `Grant platform administrator failed: ${error instanceof Error ? error.message : String(error)}`,
+    error instanceof GrantError
+      ? error.message
+      : 'Grant failed. Check PostgreSQL connectivity, schema and migrations.',
   );
   process.exitCode = 1;
 });

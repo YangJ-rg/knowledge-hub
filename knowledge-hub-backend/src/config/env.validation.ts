@@ -1,3 +1,4 @@
+import { mongoUri } from './mongo-uri';
 import { rateLimitDefaults } from './app.config';
 type Env = Record<string, unknown>;
 
@@ -281,11 +282,7 @@ export function validateEnv(config: Env): Env {
       ['POSTGRES_PASSWORD'],
       'production database credentials are required',
     );
-    requireAny(
-      config,
-      ['MONGO_URI'],
-      'production MongoDB credentials are required',
-    );
+    mongoUri(config);
     if (boolValue(config, 'RABBITMQ_ENABLED', true)) {
       requireAny(
         config,

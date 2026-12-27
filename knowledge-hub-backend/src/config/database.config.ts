@@ -1,3 +1,4 @@
+import { mongoUri } from './mongo-uri';
 import { IntentRunEntity } from '../intent/entities/intent-run.entity';
 import { MongooseModuleOptions } from '@nestjs/mongoose';
 import { ConfigService, registerAs } from '@nestjs/config';
@@ -79,18 +80,10 @@ export const postgresConfig = registerAs(
   }),
 );
 
-/**
- * 注册 Mongo 配置命名空间。
- *
- * 这里保留一个完整连接串而不是拆成 host / port / user / password，
- * 是因为当前 Mongoose 接入方式直接消费 `uri`，并且认证库、查询参数、
- * `authSource` 等信息都已经编码在连接串里，拆开反而会增加组装复杂度。
- */
+// 保留原有完整 URI，公共部署按需编码独立的应用账号和认证库。
 export const mongoConfig = registerAs(
   MONGO_CONFIG_NAMESPACE,
-  (): MongoConfig => ({
-    uri: process.env.MONGO_URI ?? 'mongodb://localhost:27017/knowledge_hub',
-  }),
+  (): MongoConfig => ({ uri: mongoUri(process.env) }),
 );
 
 /**

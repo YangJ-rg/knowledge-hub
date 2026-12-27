@@ -68,7 +68,11 @@ export class ModelConfigService {
     await this.em.query(
       `
       INSERT INTO kh_model_config(purpose, provider, api_key_cipher, base_url, model, enabled, updated_at)
-      VALUES ($1,$2,COALESCE($3,(SELECT api_key_cipher FROM kh_model_config WHERE purpose=$1)),$4,$5,$6,NOW())
+      VALUES (
+        $1::varchar, $2::varchar,
+        COALESCE($3::text, (SELECT api_key_cipher FROM kh_model_config WHERE purpose = $1::varchar)),
+        $4::text, $5::varchar, $6::boolean, NOW()
+      )
       ON CONFLICT (purpose) DO UPDATE SET provider=EXCLUDED.provider, api_key_cipher=EXCLUDED.api_key_cipher, base_url=EXCLUDED.base_url, model=EXCLUDED.model, enabled=EXCLUDED.enabled, updated_at=NOW()
     `,
       [
