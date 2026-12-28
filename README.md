@@ -1,5 +1,57 @@
 # Knowledge Hub 使用与部署指南
 
+[简体中文](README.md) · [English](README.en.md)
+
+上传一份差旅政策 Excel，向 Knowledge Hub 询问上海的住宿费上限，再展开来源核对金额和单位。
+
+**[下载 Excel 示例](examples/travel-policy.xlsx)** · [四步教程](#excel) · [问题与预期答案](examples/travel-policy.md)
+
+**下图为 RC1 中文界面实图。** RC1 解析合成工作簿、检索证据并展示来源。本地模拟端提供向量、意图规划和回答。本次验证覆盖该中文演示流程。
+
+<a name="citation"></a>
+
+[![RC1 中文截图。上海的住宿费上限是多少元每人每晚？请给出依据。回答为 580 元/人/晚，置信度中，展开的唯一来源 travel-policy 显示表头、上海 580 和“查看片段”入口。](docs/images/excel-citation.png)](docs/images/excel-citation.png)
+
+RC1 中文界面 · 模拟回答 · 已展开来源卡片，片段抽屉尚未打开。
+
+<a name="excel"></a>
+
+## 用差旅政策表核对住宿费上限
+
+开始前请按[公开镜像安装指南](deploy/public/registry/README.md)部署并配置向量模型和回答模型。表中限额均为虚构数据。
+
+### 01 上传 Excel
+
+在「知识管理 → 我的文档」点击「文件上传」，选择 [travel-policy.xlsx](examples/travel-policy.xlsx)。配套的 Markdown 只供核对，请仅上传工作簿。
+
+[![RC1 中文截图。知识管理的“我的文档”列表中，travel-policy.xlsx 是一条 XLSX 草稿。](docs/images/excel-upload.png)](docs/images/excel-upload.png)
+
+### 02 审核并发布
+
+管理员在「审核工作台」审核通过后，提交人回到「我的文档」手动发布。确认状态为「已发布」，再等待解析和索引完成。草稿详情可能返回 404 并持续加载，请先核对发布状态。
+
+[![RC1 中文截图。提交人手动发布后，“我的文档”中的 travel-policy.xlsx 状态为“已发布”，构建记录列有“查看详情”。](docs/images/excel-publish.png)](docs/images/excel-publish.png)
+
+### 03 用自然语言提问
+
+进入「AI智能问答」，在「知识范围」选择「文档」，输入下面的问题并发送。此选项设置文档检索范围。
+
+> 上海的住宿费上限是多少元每人每晚？请给出依据。
+
+[![RC1 中文截图。发送前，“知识范围”已选“文档”，输入框内是“上海的住宿费上限是多少元每人每晚？请给出依据。”](docs/images/excel-question.png)](docs/images/excel-question.png)
+
+本次演示以 `travel-policy.xlsx` 为唯一来源。模拟端从检索证据中提取 580，回答为 **580 元/人/晚**。
+
+### 04 展开引用核对原文
+
+展开「参考来源 1」，核对[首图中的来源卡片](#citation)。来源标题为 `travel-policy`，回答置信度为「中」。点击「查看片段」后，界面提示如下。
+
+> 无法精确定位，以下为当前可查看的证据片段。
+
+片段含表头和三条城市数据。先读表头「住宿费上限（元/人/晚）」确认单位，再核对上海一行的 580。
+
+要逐格比对，请手动打开 [Excel 原件](examples/travel-policy.xlsx) 的「差旅政策」工作表，查看 B1 的单位、A2 的城市和 B2 的金额。
+
 ## Docker 快速部署
 
 在包含 `deploy/public/registry/prepare.py` 的[开源仓库](https://github.com/YangJ-rg/knowledge-hub)根目录，首次启动只需一条命令。
