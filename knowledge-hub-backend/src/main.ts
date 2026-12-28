@@ -48,6 +48,7 @@ async function bootstrap() {
     }),
   );
 
+  app.enableShutdownHooks(['SIGTERM', 'SIGINT']);
   await app.listen(appConfig.port, appConfig.host);
 }
 

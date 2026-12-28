@@ -13,7 +13,7 @@ VERSION = "1.0.0-rc.1"
 REPO = "docker.io/yangjia8620/knowledge-hub"
 PLATFORM = "linux/amd64"
 LOCK_SHA = "1bca4afec5966d4c3eacdaf84205b64aa62d34bb02ecf4dddb33afe1cd9a26a3"
-COMPOSE_SHA = "bfc17cd1225877ce96301c4cb32053de5f0da8e918a3c99d1c192fedc707454f"
+COMPOSE_SHA = "62d0391ee789fdfdf23aa9dc273981b745492d5b0000f0bd5ba27f1abc3ef60a"
 DEPLOYMENT = {
     "compose.yaml": COMPOSE_SHA,
     "init.js": "30c80d12024d506807fccf99a85ba6b79f220c2a4311e0b660557d2ae7a949d4",

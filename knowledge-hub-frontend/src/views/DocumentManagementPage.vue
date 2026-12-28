@@ -14,12 +14,9 @@ import {
   Download,
   FolderOpened,
   House,
-  More,
-  Promotion,
   Refresh,
   Search,
   Upload,
-  View,
 } from '@element-plus/icons-vue';
 import {
   getDocumentCategoryTagStyle,
@@ -32,6 +29,8 @@ import {
   getCurrentUserContext,
   withUserContextUrl,
 } from '../lib/userContext';
+import { useMobileLayout } from '../lib/useMobileLayout';
+import DocumentRowActions from '../components/DocumentRowActions.vue';
 import AppHeader from '../components/AppHeader.vue';
 import { fetchCurrentAccess } from '../lib/moduleAccess.js';
 
@@ -74,6 +73,24 @@ const categoryFilter = ref('');
 const page = ref(1);
 const pageSize = ref(10);
 const total = ref(0);
+const mobile = useMobileLayout();
+const filtersOpen = ref(false);
+const listFailed = ref(false);
+const documentCriteria = () => ({
+  keyword: keyword.value.trim(),
+  status: Number.isInteger(statusFilter.value) ? statusFilter.value : null,
+  fileType: fileTypeFilter.value || '',
+  category: categoryFilter.value || '',
+  permission: permissionFilter.value || '',
+});
+const appliedCriteria = ref(documentCriteria());
+const appliedFilterCount = computed(() => {
+  const { status, fileType, category, permission } = appliedCriteria.value;
+  return [status, fileType, category, permission].filter((value) => value !== '' && value !== null).length;
+});
+const hasDocumentCriteria = computed(() => Boolean(appliedCriteria.value.keyword || appliedFilterCount.value));
+const documentPageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)));
+
 const selectedRows = ref([]);
 const fileInput = ref(null);
 const retryFileInput = ref(null);
@@ -169,6 +186,8 @@ const activeUploadTaskCount = computed(
     uploadTasks.value.filter((task) => activeUploadStatuses.has(task.status))
       .length,
 );
+const canUploadDocuments = computed(() => currentAccess.value.isSystemAdmin ||
+  currentAccess.value.permissionCodes?.includes('document:create'));
 const canReviewDocuments = computed(
   () => currentAccess.value.isSystemAdmin || currentAccess.value.permissionCodes.includes('document:review'),
 );
@@ -191,7 +210,7 @@ const visibleUploadTasks = computed(() => {
 });
 const activeDocumentMarkdownHtml = computed(() => {
   return renderMarkdownPreview(
-    activeDocument.value?.content || '',
+    localizeGeneratedOcrSection(activeDocument.value),
     activeDocument.value?.parseAssets ?? [],
   );
 });
@@ -251,16 +270,12 @@ const activeImageDiagnostics = computed(() => {
 });
 
 const displayedDocuments = computed(() => {
+  const { fileType, permission } = mobile.value ? appliedCriteria.value : documentCriteria();
   return documents.value.filter((item) => {
     if (activeScope.value === 'public' && !item.isPublic) return false;
-    if (
-      fileTypeFilter.value &&
-      getFileExtension(item) !== fileTypeFilter.value
-    ) {
-      return false;
-    }
-    if (permissionFilter.value === 'public' && !item.isPublic) return false;
-    if (permissionFilter.value === 'private' && item.isPublic) return false;
+    if (fileType && getFileExtension(item) !== fileType) return false;
+    if (permission === 'public' && !item.isPublic) return false;
+    if (permission === 'private' && item.isPublic) return false;
     return true;
   });
 });
@@ -813,17 +828,17 @@ const latestRequest = useLatestRequest();
 async function loadDocuments() {
   loading.value = true;
   const signal = latestRequest();
+  listFailed.value = false;
+  const criteria = mobile.value ? appliedCriteria.value : documentCriteria();
   try {
     const params = new URLSearchParams({
       page: String(page.value),
       pageSize: String(pageSize.value),
     });
 
-    if (keyword.value.trim()) params.set('keyword', keyword.value.trim());
-    if (Number.isInteger(statusFilter.value)) {
-      params.set('status', String(statusFilter.value));
-    }
-    if (categoryFilter.value) params.set('categoryId', categoryFilter.value);
+    if (criteria.keyword) params.set('keyword', criteria.keyword);
+    if (criteria.status !== null) params.set('status', String(criteria.status));
+    if (criteria.category) params.set('categoryId', criteria.category);
     params.set('scope', activeScope.value === 'public' ? 'public' : 'mine');
     appendUserContextToSearchParams(params);
 
@@ -831,8 +846,11 @@ async function loadDocuments() {
     if (signal.aborted) return;
     documents.value = Array.isArray(payload.items) ? payload.items : [];
     total.value = Number(payload.total ?? 0);
+    appliedCriteria.value = criteria;
   } catch (err) {
     if (signal.aborted) return;
+    listFailed.value = true;
+    if (mobile.value) return;
     const message = err instanceof Error ? err.message : '';
     ElMessage.error(
       message.toLowerCase() === 'internal server error'
@@ -850,13 +868,14 @@ function resetFilters() {
   fileTypeFilter.value = '';
   permissionFilter.value = '';
   categoryFilter.value = '';
-  page.value = 1;
-  loadDocuments();
+  queryDocumentFilters();
 }
 
 function queryDocumentFilters() {
-  page.value = 1;
-  void loadDocuments();
+  appliedCriteria.value = documentCriteria();
+  filtersOpen.value = false;
+  if (page.value === 1) void loadDocuments();
+  else page.value = 1;
 }
 
 async function loadCategories() {
@@ -1558,6 +1577,36 @@ function formatBbox(value) {
   return Array.isArray(value) && value.length ? value.join(', ') : '-';
 }
 
+// Translate only the generated section in the preview. Stored Markdown and
+// parse blocks keep their canonical headings for indexing and OCR corrections.
+function localizeGeneratedOcrSection(doc) {
+  const content = doc?.content || '';
+  const meta = doc?.parseMeta;
+  const ocrText = meta?.imageAnalysis?.ocrText;
+  if (getFileExtension(doc ?? {}) !== 'image' || typeof ocrText !== 'string') return content;
+
+  const heading = '## OCR 文本';
+  const emptyText = '未提取 OCR 文本';
+  const body = ocrText || emptyText;
+  const marker = `${heading}\n\n${body}`;
+  const generatedBlock = doc.parseBlocks?.some((block) =>
+    block?.layoutType === 'image-ocr-text' && block.content === marker,
+  );
+  if (!generatedBlock && !meta.imageCorrectedAt) return content;
+
+  const search = new RegExp('^' + heading + '$', 'gm');
+  for (const match of content.matchAll(search)) {
+    const start = match.index;
+    const end = start + marker.length;
+    if (!content.startsWith(marker, start)) continue;
+    if (end < content.length && content[end] !== '\n') continue;
+    const label = `## ${t('content.manage.generatedOcrHeading')}`;
+    const localizedBody = ocrText || t('content.manage.generatedOcrEmpty');
+    return content.slice(0, start) + `${label}\n\n${localizedBody}` + content.slice(end);
+  }
+  return content;
+}
+
 function replaceOcrSection(content, ocrText) {
   const normalized = String(content ?? '');
   const replacement = `## OCR 文本\n\n${ocrText || '未提取 OCR 文本'}`;
@@ -1713,7 +1762,7 @@ onBeforeUnmount(() => {
           </section>
         </section>
         <template v-else-if="!activeScope.startsWith('code-')">
-        <div class="document-toolbar">
+        <div class="document-toolbar mobile-document-toolbar">
           <el-input
             v-model="keyword"
             class="document-search"
@@ -1748,70 +1797,80 @@ onBeforeUnmount(() => {
               @change="handleRejectedDocumentFileChange"
             />
             <el-button
+              v-if="!mobile || canUploadDocuments"
               class="document-upload-button"
               type="primary"
               @click="triggerUpload"
             >
               <el-icon><Upload /></el-icon>
-              {{ t('content.guide.upload') }}
+              {{ t(mobile ? 'content.manage.uploadFile' : 'content.guide.upload') }}
             </el-button>
 
-            <el-select
-              v-model="statusFilter"
-              class="doc-filter"
-              :placeholder="t('content.manage.status')"
-              clearable
-            >
-              <el-option :label="t('content.manage.draft')" :value="0" />
-              <el-option :label="t('content.manage.published')" :value="1" />
-              <el-option :label="t('content.manage.archived')" :value="2" />
-            </el-select>
-            <el-select
-              v-model="fileTypeFilter"
-              class="doc-filter"
-              :placeholder="t('content.manage.fileType')"
-              clearable
-            >
-              <el-option label="PDF" value="pdf" />
-              <el-option label="DOCX" value="docx" />
-              <el-option label="XLSX" value="xlsx" />
-              <el-option label="PPTX" value="pptx" />
-              <el-option :label="t('content.guide.image')" value="image" />
-            </el-select>
-            <el-select
-              v-model="categoryFilter"
-              class="doc-filter"
-              :placeholder="t('content.manage.category')"
-              clearable
-            >
-              <el-option
-                v-for="category in categories"
-                :key="category.id"
-                :label="category.label"
-                :value="category.id"
-              />
-            </el-select>
-            <el-select
-              v-model="permissionFilter"
-              class="doc-filter"
-              :placeholder="t('content.manage.access')"
-              clearable
-            >
-              <el-option :label="t('content.manage.everyone')" value="public" />
-              <el-option :label="t('content.manage.onlyMe')" value="private" />
-            </el-select>
-            <el-button type="primary" @click="queryDocumentFilters">
-              <el-icon><Search /></el-icon>
-              {{ t('content.manage.query') }}
-            </el-button>
-            <el-button plain @click="resetFilters">
-              <el-icon><Refresh /></el-icon>
-              {{ t('content.manage.reset') }}
-            </el-button>
+            <el-button
+              v-if="mobile"
+              aria-controls="document-filters"
+              :aria-expanded="filtersOpen"
+              @click="filtersOpen = !filtersOpen"
+            >{{ appliedFilterCount ? t('content.manage.filtersCount', { count: formatNumber(appliedFilterCount) }) : t('content.manage.filters') }}</el-button>
+
+            <div v-show="!mobile || filtersOpen" id="document-filters" class="document-filters">
+              <el-select
+                v-model="statusFilter"
+                class="doc-filter"
+                :placeholder="t('content.manage.status')"
+                clearable
+              >
+                <el-option :label="t('content.manage.draft')" :value="0" />
+                <el-option :label="t('content.manage.published')" :value="1" />
+                <el-option :label="t('content.manage.archived')" :value="2" />
+              </el-select>
+              <el-select
+                v-model="fileTypeFilter"
+                class="doc-filter"
+                :placeholder="t('content.manage.fileType')"
+                clearable
+              >
+                <el-option label="PDF" value="pdf" />
+                <el-option label="DOCX" value="docx" />
+                <el-option label="XLSX" value="xlsx" />
+                <el-option label="PPTX" value="pptx" />
+                <el-option :label="t('content.guide.image')" value="image" />
+              </el-select>
+              <el-select
+                v-model="categoryFilter"
+                class="doc-filter"
+                :placeholder="t('content.manage.category')"
+                clearable
+              >
+                <el-option
+                  v-for="category in categories"
+                  :key="category.id"
+                  :label="category.label"
+                  :value="category.id"
+                />
+              </el-select>
+              <el-select
+                v-model="permissionFilter"
+                class="doc-filter"
+                :placeholder="t('content.manage.access')"
+                clearable
+              >
+                <el-option :label="t('content.manage.everyone')" value="public" />
+                <el-option :label="t('content.manage.onlyMe')" value="private" />
+              </el-select>
+              <el-button type="primary" @click="queryDocumentFilters">
+                <el-icon><Search /></el-icon>
+                {{ t(mobile ? 'content.manage.applyFilters' : 'content.manage.query') }}
+              </el-button>
+              <el-button plain @click="resetFilters">
+                <el-icon><Refresh /></el-icon>
+                {{ t('content.manage.reset') }}
+              </el-button>
+            </div>
           </div>
         </div>
 
-        <section class="upload-task-panel" aria-labelledby="upload-task-title">
+        <section v-if="!mobile || uploadTasks.length" class="upload-task-panel" aria-labelledby="upload-task-title">
           <header class="upload-task-header">
             <div>
               <strong id="upload-task-title">{{ t('content.guide.uploads') }}</strong>
@@ -1913,7 +1972,41 @@ onBeforeUnmount(() => {
         </section>
 
         <section v-loading="loading" class="document-table-card">
+          <div v-if="mobile" class="mobile-document-results">
+            <div v-if="!loading && listFailed" role="alert" class="mobile-document-empty">
+              <p>{{ t('content.manage.listFailed') }}</p>
+              <el-button @click="loadDocuments">{{ t('content.manage.previewRetryAction') }}</el-button>
+            </div>
+            <el-empty
+              v-else-if="!loading && !displayedDocuments.length"
+              :image-size="48"
+              :description="t(hasDocumentCriteria ? 'content.manage.noMatchingDocuments' : 'content.manage.noDocuments')"
+            >
+              <el-button v-if="hasDocumentCriteria" @click="resetFilters">{{ t('content.manage.clearFilters') }}</el-button>
+              <el-button v-else-if="activeScope === 'mine' && canUploadDocuments" type="primary" @click="triggerUpload">{{ t('content.manage.uploadFile') }}</el-button>
+            </el-empty>
+            <ul v-else class="mobile-document-list">
+              <li v-for="row in displayedDocuments" :key="row.id">
+                <div class="mobile-document-title">
+                  <span class="file-badge" :class="getFileTone(row)">{{ getFileBadge(row) }}</span>
+                  <strong>{{ getOriginalFileName(row) }}</strong>
+                </div>
+                <p>{{ getStatusLabel(row.status) }} · {{ getPermissionLabel(row) }} · {{ getCategoryLabel(row) }}</p>
+                <DocumentRowActions
+                  :row="row"
+                  :owned="isOwnedByCurrentUser(row)"
+                  @preview="openPreview(row)"
+                  @download="downloadDocument(row)"
+                  @publish="publishDocument(row)"
+                  @resubmit="resubmitDocument(row)"
+                  @make-public="setPublicDocument(row)"
+                  @delete="deleteDocument(row)"
+                />
+              </li>
+            </ul>
+          </div>
           <el-table
+            v-else
             :data="displayedDocuments"
             row-key="id"
             height="500px"
@@ -2007,82 +2100,16 @@ onBeforeUnmount(() => {
             </el-table-column>
             <el-table-column :label="t('content.manage.actions')" width="205" fixed="right">
               <template #default="{ row }">
-                <div class="document-row-actions">
-                  <button
-                    type="button"
-                    :title="row.reviewStatus === 'approved' ? t('content.manage.publish') : t('content.manage.approvalRequired')"
-                    :disabled="row.status !== 0 || row.reviewStatus !== 'approved' || !isOwnedByCurrentUser(row)"
-                    @click="publishDocument(row)"
-                  >
-                    <el-icon><Promotion /></el-icon>
-                  </button>
-                  <button
-                    v-if="row.reviewStatus === 'rejected'"
-                    type="button"
-                    :title="t('content.manage.retryReview')"
-                    :disabled="!isOwnedByCurrentUser(row)"
-                    @click="resubmitDocument(row)"
-                  >
-                    <el-icon><Refresh /></el-icon>
-                  </button>
-                  <button type="button" :title="t('content.manage.preview')" @click="openPreview(row)">
-                    <el-icon><View /></el-icon>
-                  </button>
-                  <button
-                    type="button"
-                    :title="t('content.manage.download')"
-                    @click="downloadDocument(row)"
-                  >
-                    <el-icon><Download /></el-icon>
-                  </button>
-                  <el-dropdown trigger="click">
-                    <button type="button" :title="t('content.manage.more')">
-                      <el-icon><More /></el-icon>
-                    </button>
-                    <template #dropdown>
-                      <el-dropdown-menu>
-                        <el-dropdown-item @click="openPreview(row)">
-                          <el-icon><View /></el-icon>
-                          {{ t('content.call.details') }}
-                        </el-dropdown-item>
-                        <el-dropdown-item
-                          :disabled="row.status !== 0 || row.reviewStatus !== 'approved' || !isOwnedByCurrentUser(row)"
-                          @click="publishDocument(row)"
-                        >
-                          <el-icon><Promotion /></el-icon>
-                          {{ t('content.manage.publishDocument') }}
-                        </el-dropdown-item>
-                        <el-dropdown-item
-                          v-if="row.reviewStatus === 'rejected'"
-                          :disabled="!isOwnedByCurrentUser(row)"
-                          @click="resubmitDocument(row)"
-                        >
-                          <el-icon><Refresh /></el-icon>
-                          {{ t('content.manage.uploadAndReview') }}
-                        </el-dropdown-item>
-                        <el-dropdown-item
-                          :disabled="
-                            row.status !== 1 ||
-                            row.isPublic ||
-                            !isOwnedByCurrentUser(row)
-                          "
-                          @click="setPublicDocument(row)"
-                        >
-                          <el-icon><House /></el-icon>
-                          {{ t('content.manage.publicAction') }}
-                        </el-dropdown-item>
-                        <el-dropdown-item
-                          divided
-                          :disabled="!isOwnedByCurrentUser(row)"
-                          @click="deleteDocument(row)"
-                        >
-                          <el-icon><Delete /></el-icon>
-                          {{ t('content.manage.deleteDocument') }}
-                        </el-dropdown-item>
-                      </el-dropdown-menu>
-                    </template>
-                  </el-dropdown>
-                </div>
+                <DocumentRowActions
+                  :row="row"
+                  :owned="isOwnedByCurrentUser(row)"
+                  @preview="openPreview(row)"
+                  @download="downloadDocument(row)"
+                  @publish="publishDocument(row)"
+                  @resubmit="resubmitDocument(row)"
+                  @make-public="setPublicDocument(row)"
+                  @delete="deleteDocument(row)"
+                />
               </template>
             </el-table-column>
           </el-table>
@@ -2090,9 +2117,15 @@ onBeforeUnmount(() => {
           
         </section>
 
-        <div class="document-pagination">
-          <span>{{ t('content.manage.total', { count: formatNumber(total) }) }}</span>
+        <div v-if="!mobile || (total && !listFailed)" class="document-pagination">
+          <span v-if="!mobile || documentPageCount === 1">{{ t('content.manage.total', { count: formatNumber(total) }) }}</span>
+          <div v-if="mobile && documentPageCount > 1" class="mobile-document-pagination">
+            <el-button :disabled="loading || page <= 1" @click="page--">{{ t('content.manage.previousPage') }}</el-button>
+            <span role="status">{{ t('content.manage.pagePosition', { page: formatNumber(page), pages: formatNumber(documentPageCount) }) }}</span>
+            <el-button :disabled="loading || page >= documentPageCount" @click="page++">{{ t('content.manage.nextPage') }}</el-button>
+          </div>
           <el-pagination
+            v-if="!mobile"
             v-model:current-page="page"
             v-model:page-size="pageSize"
             :page-sizes="[10, 20, 50]"
@@ -2695,6 +2728,8 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.document-filters { display: contents; }
+
 .document-preview-error { overflow-wrap: anywhere; }
 .document-sidebar { overflow-wrap: anywhere; }
 .document-workspace .document-main, .document-table-card, .review-list-card, .code-repository-panel,
@@ -2758,5 +2793,69 @@ onBeforeUnmount(() => {
   .document-pagination .el-pagination, .review-pagination .el-pagination { max-width: 100%; overflow-x: auto; }
   .citation-drawer table, .document-markdown-body :deep(table) { display: block; max-width: 100%; overflow-x: auto; }
   .git-import-dialog :deep(.el-form-item__content) { min-width: 0; flex-wrap: wrap; }
+}
+@media (width < 768px) {
+  .document-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    min-width: 0;
+  }
+  .document-workspace .document-sidebar {
+    display: flex;
+    flex-wrap: wrap;
+    width: 100% !important;
+    height: auto;
+    gap: 4px;
+  }
+  .document-sidebar h1 { flex-basis: 100%; }
+  .document-sidebar .document-side-item { flex: 1 1 100px; min-height: 44px; min-width: 0; }
+  .document-sidebar .document-side-item span { display: inline; overflow-wrap: anywhere; }
+  .document-workspace .document-main:not(.is-review-main, .is-code-main) {
+    grid-template-rows: none;
+    grid-auto-rows: max-content;
+    align-content: start;
+    overflow-y: auto;
+  }
+  .document-main .mobile-document-toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+  .mobile-document-toolbar .document-search { width: 100%; min-width: 0; min-height: 44px; }
+  .document-main .mobile-document-toolbar .document-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+  }
+  .mobile-document-toolbar .el-button {
+    width: 100%;
+    min-height: 44px;
+    margin-left: 0;
+    padding-inline: 6px;
+    white-space: normal;
+  }
+  .document-filters {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .mobile-document-toolbar .document-filters .doc-filter { width: 100%; min-width: 0; }
+  .document-table-card:has(.mobile-document-results) { height: auto; min-height: 120px; overflow: visible; }
+  .mobile-document-empty { padding: 16px; overflow-wrap: anywhere; }
+  .mobile-document-list { margin: 0; padding: 0; list-style: none; }
+  .mobile-document-list li { padding: 12px; overflow-wrap: anywhere; }
+  .mobile-document-list li + li { border-top: 1px solid var(--el-border-color-light); }
+  .mobile-document-title { display: flex; align-items: center; gap: 8px; }
+  .mobile-document-title .file-badge { flex-shrink: 0; }
+  .mobile-document-list :deep(.document-row-actions) { justify-content: flex-start; flex-wrap: wrap; }
+  .mobile-document-list :deep(.document-row-actions button) { min-width: 44px; min-height: 44px; }
+  .mobile-document-pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; }
+  .mobile-document-pagination .el-button { min-height: 44px; margin-left: 0; }
 }
 </style>

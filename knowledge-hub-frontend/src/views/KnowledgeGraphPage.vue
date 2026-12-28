@@ -24,6 +24,7 @@ import {
 import GraphInsights from '../components/GraphInsights.vue';
 import AppHeader from '../components/AppHeader.vue';
 import { categoryDisplayName } from '../lib/documentCategory';
+import { useMobileLayout } from '../lib/useMobileLayout';
 import { fetchCurrentAccess } from '../lib/moduleAccess.js';
 
 use([CanvasRenderer, GraphChart, LegendComponent, TooltipComponent]);
@@ -34,6 +35,30 @@ const sidebarItems = computed(() => [
 ]);
 const sidebarKeys = new Set(sidebarItems.value.map((item) => item.key));
 const insights = ref(null);
+const mobile = useMobileLayout();
+const graphToolbarPanel = ref('');
+const graphFiltersButton = ref(null);
+const graphMoreButton = ref(null);
+const openGraphSelects = new Set();
+
+function setGraphSelectOpen(field, open) {
+  if (open) openGraphSelects.add(field);
+  else openGraphSelects.delete(field);
+}
+function toggleGraphToolbar(panel) {
+  graphToolbarPanel.value = graphToolbarPanel.value === panel ? '' : panel;
+}
+
+function dismissGraphToolbar(event) {
+  if (!mobile.value || !graphToolbarPanel.value || event.defaultPrevented) return;
+  // Let the open Select handle Esc before its parent disclosure does.
+  if (graphToolbarPanel.value === 'filters' && openGraphSelects.size) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const trigger = graphToolbarPanel.value === 'more' ? graphMoreButton : graphFiltersButton;
+  graphToolbarPanel.value = '';
+  trigger.value?.$el.focus();
+}
 const currentAccess = ref({ permissionCodes: [], isSystemAdmin: false });
 const visibleSidebarItems = computed(() => {
   if (currentAccess.value.isSystemAdmin) return sidebarItems.value;
@@ -705,18 +730,18 @@ onUnmounted(() => {
           :key="item.key"
           type="button"
           class="graph-side-item"
-          :aria-label="item.label"
+          :aria-label="mobile && item.key === 'global' ? t('core.nav.graph') : item.label"
           :aria-pressed="activeSidebar === item.key"
           :class="{ active: activeSidebar === item.key }"
           @click="selectSidebar(item.key)"
         >
           <el-icon><component :is="item.icon" /></el-icon>
-          <span>{{ item.label }}</span>
+          <span>{{ mobile && item.key === 'global' ? t('core.nav.graph') : item.label }}</span>
         </button>
       </el-aside>
 
       <el-main class="graph-main">
-        <section class="graph-toolbar">
+        <section class="graph-toolbar" @keydown.esc.capture="dismissGraphToolbar">
           <el-input
             v-model="filters.keyword"
             class="graph-search"
@@ -726,51 +751,71 @@ onUnmounted(() => {
             @keyup.enter="runSearch"
             @clear="runSearch"
           />
-          <el-select v-model="filters.nodeType" class="graph-filter" clearable :placeholder="t('core.graph.type')">
-            <el-option
-              v-for="item in nodeTypeOptions"
-              :key="item.value"
-              :label="item.label"
-              :value="item.value"
-            />
-          </el-select>
-          <el-select v-model="filters.source" class="graph-filter" :placeholder="t('core.graph.source')">
-            <el-option
-              v-for="item in graphSourceOptions"
-              :key="item.value"
-              :label="item.label"
-              :value="item.value"
-            />
-          </el-select>
-          <el-select v-model="filters.categoryId" class="graph-filter" clearable :placeholder="t('core.graph.category')">
-            <el-option :label="t('core.graph.all')" value="" />
-            <el-option
-              v-for="item in categories"
-              :key="item.id"
-              :label="categoryDisplayName(item)"
-              :value="String(item.id)"
-            />
-          </el-select>
-          <el-button v-if="activeSidebar !== 'nodes' && filters.source !== 'code'" @click="insights.open()">{{ t('core.graph.insights') }}</el-button>
-          <GraphInsights ref="insights" :manage="currentAccess.isSystemAdmin || currentAccess.permissionCodes?.some(p=>['graph:manage','graph:node_manage'].includes(p))" @changed="scheduleSearch" />
-          <el-button @click="resetFilters">{{ t('core.reset') }}</el-button>
-          <el-button type="primary" @click="runSearch">{{ t('core.search') }}</el-button>
+          <el-button v-if="mobile" type="primary" class="graph-mobile-search" @click="runSearch">{{ t('core.search') }}</el-button>
           <el-button
-            v-if="filters.source !== 'document'"
-            :loading="codeGraphSyncing"
-            @click="syncCodeGraph"
-          >
-            <el-icon><Refresh /></el-icon>
-            {{ t('core.graph.sync') }}
-          </el-button>
-          <el-button v-if="activeSidebar !== 'nodes'" class="graph-export" @click="exportGraph">
-            <el-icon><Download /></el-icon>
-            {{ t('core.graph.export') }}
-          </el-button>
-          <el-button v-else class="graph-export" @click="scheduleSearch">
-            <el-icon><Refresh /></el-icon>
-            {{ t('core.graph.refresh') }}
-          </el-button>
+            v-if="mobile"
+            ref="graphFiltersButton"
+            aria-controls="graph-filters"
+            :aria-expanded="graphToolbarPanel === 'filters'"
+            @click="toggleGraphToolbar('filters')"
+          >{{ t('core.graph.filters') }}</el-button>
+          <el-button
+            v-if="mobile"
+            ref="graphMoreButton"
+            aria-controls="graph-more"
+            :aria-expanded="graphToolbarPanel === 'more'"
+            @click="toggleGraphToolbar('more')"
+          >{{ t('core.graph.more') }}</el-button>
+
+          <div v-show="!mobile || graphToolbarPanel === 'filters'" id="graph-filters" class="graph-toolbar-group">
+            <el-select v-model="filters.nodeType" @visible-change="setGraphSelectOpen('nodeType', $event)" class="graph-filter" clearable :placeholder="t('core.graph.type')">
+              <el-option
+                v-for="item in nodeTypeOptions"
+                :key="item.value"
+                :label="item.label"
+                :value="item.value"
+              />
+            </el-select>
+            <el-select v-model="filters.source" @visible-change="setGraphSelectOpen('source', $event)" class="graph-filter" :placeholder="t('core.graph.source')">
+              <el-option
+                v-for="item in graphSourceOptions"
+                :key="item.value"
+                :label="item.label"
+                :value="item.value"
+              />
+            </el-select>
+            <el-select v-model="filters.categoryId" @visible-change="setGraphSelectOpen('categoryId', $event)" class="graph-filter" clearable :placeholder="t('core.graph.category')">
+              <el-option :label="t('core.graph.all')" value="" />
+              <el-option
+                v-for="item in categories"
+                :key="item.id"
+                :label="categoryDisplayName(item)"
+                :value="String(item.id)"
+              />
+            </el-select>
+            <el-button @click="resetFilters">{{ t('core.reset') }}</el-button>
+          </div>
+          <el-button v-if="!mobile" type="primary" @click="runSearch">{{ t('core.search') }}</el-button>
+          <GraphInsights ref="insights" :manage="currentAccess.isSystemAdmin || currentAccess.permissionCodes?.some(p=>['graph:manage','graph:node_manage'].includes(p))" @changed="scheduleSearch" />
+          <div v-show="!mobile || graphToolbarPanel === 'more'" id="graph-more" class="graph-toolbar-group">
+            <el-button v-if="activeSidebar !== 'nodes' && filters.source !== 'code'" @click="insights.open()">{{ t('core.graph.insights') }}</el-button>
+            <el-button
+              v-if="filters.source !== 'document'"
+              :loading="codeGraphSyncing"
+              @click="syncCodeGraph"
+            >
+              <el-icon><Refresh /></el-icon>
+              {{ t('core.graph.sync') }}
+            </el-button>
+            <el-button v-if="activeSidebar !== 'nodes'" class="graph-export" @click="exportGraph">
+              <el-icon><Download /></el-icon>
+              {{ t('core.graph.export') }}
+            </el-button>
+            <el-button v-else class="graph-export" @click="scheduleSearch">
+              <el-icon><Refresh /></el-icon>
+              {{ t('core.graph.refresh') }}
+            </el-button>
+          </div>
         </section>
 
         <section v-if="activeSidebar === 'nodes'" class="graph-node-management">
@@ -856,7 +901,9 @@ onUnmounted(() => {
               v-if="!loading && !graphData.nodes.length"
               class="graph-empty"
               :description="t('core.graph.empty')"
-            />
+            >
+              <p v-if="mobile" class="graph-empty-help">{{ t('core.graph.emptyHelp') }}</p>
+            </el-empty>
             <div class="graph-zoom-tools">
               <span>{{ t('core.graph.visibleNodes', { count: formatNumber(graphData.nodes.length) }) }}</span>
               <span>{{ t('core.graph.visibleLinks', { count: formatNumber(graphData.links.length) }) }}</span>
@@ -922,3 +969,32 @@ onUnmounted(() => {
     </el-container>
   </el-container>
 </template>
+
+<style scoped>
+.graph-toolbar-group { display: contents; }
+
+@media (width < 768px) {
+  .graph-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .graph-workspace .graph-sidebar {
+    display: flex;
+    width: 100%;
+    gap: 6px;
+    padding: 6px 10px;
+    border-right: 0;
+    border-bottom: 1px solid var(--el-border-color-light);
+  }
+  .graph-side-title { display: none; }
+  .graph-sidebar .graph-side-item { width: auto; min-height: 44px; margin: 0; padding: 4px 10px; }
+  .graph-sidebar .graph-side-item span { display: inline; }
+  .graph-main .graph-toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    padding: 8px;
+  }
+  .graph-toolbar .graph-search { grid-column: 1; width: 100%; min-width: 0; }
+  .graph-toolbar .el-button { width: 100%; min-height: 44px; margin: 0; white-space: normal; }
+  .graph-toolbar-group { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .graph-toolbar-group .graph-filter { grid-column: auto; width: 100%; min-width: 0; }
+  .graph-empty-help { margin: 0 12px; text-align: center; overflow-wrap: anywhere; }
+}
+</style>

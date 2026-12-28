@@ -148,7 +148,26 @@ def operate(args):
     if args.action == "status":
         return status()
     if args.action == "stop":
-        compose("stop", "-t", "60", timeout=540)
+        # Close ingress before the application. Keep its dependencies available
+        # until it exits, including when a previous stop was interrupted.
+        compose("stop", "-t", "30", "frontend", timeout=90)
+        compose("stop", "-t", "120", "backend", timeout=180)
+        compose("stop", "-t", "120", *INFRA, timeout=840)
+        abnormal = []
+        for service in ("frontend", "backend", *INFRA):
+            for container in compose("ps", "-a", "-q", service).splitlines():
+                result = docker(
+                    "container", "inspect", "--format",
+                    "{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}",
+                    container,
+                ).split()
+                if result not in (["created", "0", "false"],
+                                  ["exited", "0", "false"],
+                                  ["exited", "143", "false"]):
+                    abnormal.append(f"{service}: {' '.join(result)}")
+        if abnormal:
+            print("\n".join(abnormal), file=sys.stderr)
+            sys.exit("停机出现异常退出或容器仍在运行。请查明原因后再制作冷备份。")
         return status()
     if args.admin:
         check(re.fullmatch(r"[A-Za-z0-9_一-龥-]{3,64}", args.admin), "请提供合法用户名。")

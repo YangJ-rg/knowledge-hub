@@ -73,10 +73,17 @@ services:
 
   redis:
     <<: *service
+    init: true
     image: redis@sha256:e7723ff73d963f5cc6d9c4643ea3d989527a402a319239054e9472a7fb9219a2
     environment:
       REDISCLI_AUTH: ${KH_REDIS:?}
-    command: ["sh", "-ec", 'echo "requirepass $$REDISCLI_AUTH" | exec redis-server - --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru']
+    command:
+      - sh
+      - -ec
+      - |
+        exec redis-server - --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru <<EOF
+        requirepass $$REDISCLI_AUTH
+        EOF
     volumes:
       - redis:/data
     healthcheck:
@@ -127,6 +134,7 @@ services:
 
   backend:
     <<: *service
+    init: true
     image: docker.io/yangjia8620/knowledge-hub:backend-1.0.0-rc.1
     platform: linux/amd64
     pull_policy: never
