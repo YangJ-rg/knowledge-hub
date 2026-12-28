@@ -1,3 +1,5 @@
+import { t, formatNumber } from '../i18n';
+import { apiErrorMessage } from './apiError';
 import { onBeforeUnmount } from 'vue';
 
 export function useLatestRequest() {
@@ -11,6 +13,17 @@ export function useLatestRequest() {
   };
 }
 
+// A persistent alert can retain this Error and read its message in a computed
+// property. Only formatting depends on the locale, never the request itself.
+function requestError(getMessage, { status, cause } = {}) {
+  const error = new Error(undefined, cause === undefined ? undefined : { cause });
+  if (status !== undefined) error.status = status;
+  return Object.defineProperty(error, 'message', {
+    configurable: true,
+    get: getMessage,
+  });
+}
+
 export async function requestJson(url, { timeoutMs = 30000, ...options } = {}) {
   const timeout = AbortSignal.timeout(timeoutMs);
   const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
@@ -19,16 +32,22 @@ export async function requestJson(url, { timeoutMs = 30000, ...options } = {}) {
     const data = await response.json().catch(() => null);
     if (response.status === 429) {
       const seconds = Number(response.headers?.get('Retry-After') || data?.retryAfter);
-      throw new Error(seconds > 0 ? `请求过于频繁，请在 ${Math.ceil(seconds)} 秒后重试` : '请求过于频繁，请稍后重试');
+      const delay = Math.ceil(seconds);
+      throw requestError(() => {
+        if (delay === 1) return t('core.retrySecond');
+        return delay > 0 && Number.isFinite(delay)
+          ? t('core.retryAfter', { seconds: formatNumber(delay) })
+          : t('core.rateLimit');
+      }, { status: response.status });
     }
     if (!response.ok || data === null) {
-      const message = data?.message;
-      throw new Error(Array.isArray(message) ? message.join('；') : message || '请求失败，请重试');
+      const message = typeof data === 'string' ? data : data?.message;
+      throw requestError(() => apiErrorMessage(message, t('core.failure')), { status: response.status });
     }
     return data;
   } catch (error) {
-    if (timeout.aborted) throw new Error('请求超时，请稍后重试');
-    if (error instanceof TypeError) throw new Error('网络连接异常，请检查网络后重试');
+    if (timeout.aborted) throw requestError(() => t('core.timeout'), { cause: error });
+    if (error instanceof TypeError) throw requestError(() => t('core.network'), { cause: error });
     throw error;
   }
 }

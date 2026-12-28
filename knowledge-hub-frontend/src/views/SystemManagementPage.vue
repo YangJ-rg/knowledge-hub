@@ -1,4 +1,6 @@
 <script setup>
+import { apiErrorMessage } from '../lib/apiError';
+import { t, formatNumber } from '../i18n';
 import { computed, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
@@ -16,18 +18,18 @@ import SkillManagementPanel from '../components/SkillManagementPanel.vue';
 
 defineOptions({ name: 'SystemManagementPage' });
 
-const systemSections = [
-  { key: 'mcp', label: 'MCP服务列表', icon: Connection, path: '/system/mcp' },
-  { key: 'published-mcp', label: 'MCP 应用发布', icon: Connection, path: '/system/published-mcp' },
-  { key: 'skills', label: 'Skill 管理', icon: Key, path: '/system/skills' },
-  { key: 'agent-audit', label: 'Agent日志监控', icon: DataAnalysis, path: '/system/agent-audit' },
-];
+const systemSections = computed(() => [
+  { key: 'mcp', label: t('admin.rbac.mcp'), icon: Connection, path: '/system/mcp' },
+  { key: 'published-mcp', label: t('admin.app.title'), icon: Connection, path: '/system/published-mcp' },
+  { key: 'skills', label: t('admin.skill.title'), icon: Key, path: '/system/skills' },
+  { key: 'agent-audit', label: t('admin.rbac.agent'), icon: DataAnalysis, path: '/system/agent-audit' },
+]);
 
 const systemRoutePath = window.location.hash.replace(/^#\//, '').split('?')[0];
 const systemRouteTab = systemRoutePath.startsWith('system/')
   ? systemRoutePath.slice('system/'.length)
   : new URLSearchParams(window.location.hash.split('?')[1] || '').get('tab');
-const systemTabs = new Set(systemSections.map((item) => item.key));
+const systemTabs = new Set(systemSections.value.map((item) => item.key));
 const activeTab = ref(systemTabs.has(systemRouteTab) ? systemRouteTab : 'mcp');
 const users = ref([]);
 const roles = ref([]);
@@ -47,7 +49,8 @@ const creatingRole = ref(false);
 const roleEditDialogVisible = ref(false);
 const updatingRole = ref(false);
 const deletingRole = ref(false);
-const errorMessage = ref('');
+const loadError = ref(null);
+const errorMessage = computed(() => loadError.value == null ? '' : loadError.value.message || t('admin.rbac.loadFailed'));
 const roleForm = ref({ code: '', name: '', description: '' });
 const roleEditForm = ref({ code: '', name: '', description: '' });
 const roleFormPermissionCodes = ref([]);
@@ -157,17 +160,17 @@ function resetRoleFilters() {
 
 function resourceLabel(resource) {
   return {
-    dashboard: '首页大盘',
-    document: '文档管理',
-    index: '索引与管线',
-    graph: '知识图谱',
-    chat: '智能问答',
-    search: '智能搜索',
-    memory: '用户记忆',
-    code: '代码库',
-    evaluation: '质量评估',
-    docs: '说明文档',
-    system: '系统管理',
+    dashboard: t('admin.rbac.dashboard'),
+    document: t('admin.rbac.documents'),
+    index: t('admin.rbac.index'),
+    graph: t('admin.graph'),
+    chat: t('admin.rbac.chat'),
+    search: t('admin.rbac.search'),
+    memory: t('admin.rbac.memory'),
+    code: t('admin.rbac.code'),
+    evaluation: t('admin.quality'),
+    docs: t('admin.rbac.docs'),
+    system: t('admin.system'),
   }[resource] || resource;
 }
 
@@ -175,17 +178,19 @@ async function requestJson(url, options = {}) {
   const response = await fetch(url, options);
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const message = Array.isArray(payload.message)
-      ? payload.message[0]
-      : payload.message;
-    throw new Error(message || '请求失败，请稍后重试');
+    const message = payload?.message;
+    const error = new Error();
+    Object.defineProperty(error, 'message', {
+      get: () => apiErrorMessage(message, t('admin.retryLater')),
+    });
+    throw error;
   }
   return payload;
 }
 
 async function loadData() {
   loading.value = true;
-  errorMessage.value = '';
+  loadError.value = null;
   try {
     const [userData, roleData, permissionData] = await Promise.all([
       requestJson('/api/rbac/users'),
@@ -208,7 +213,7 @@ async function loadData() {
     }
     await loadRolePermissions();
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : '权限数据加载失败';
+    loadError.value = error instanceof Error ? error : {};
   } finally {
     loading.value = false;
   }
@@ -222,7 +227,7 @@ function showLinkedApps(id) {
 function switchSection(key) {
   linkedService.value = '';
   activeTab.value = key;
-  const target = systemSections.find((item) => item.key === key)?.path;
+  const target = systemSections.value.find((item) => item.key === key)?.path;
   if (target && window.location.hash !== `#${target}`) window.location.hash = target;
 }
 
@@ -240,7 +245,7 @@ async function loadRolePermissions() {
       ? data.map((item) => item.code)
       : [];
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '角色权限加载失败');
+    ElMessage.error(error instanceof Error ? error.message : t('admin.rbac.permissionsFailed'));
     selectedPermissionCodes.value = [];
   } finally {
     rolePermissionsLoading.value = false;
@@ -269,14 +274,14 @@ async function openRolePermissionDialog(role) {
 async function assignRole() {
   if (!selectedUser.value) return false;
   if (!assignmentRoleCode.value) {
-    ElMessage.warning('请先选择要分配的角色');
+    ElMessage.warning(t('admin.rbac.selectRole'));
     return false;
   }
   const hasRole = (selectedUser.value.roles || []).some(
     (role) => role.code === assignmentRoleCode.value && role.scopeType === 'global',
   );
   if (hasRole) {
-    ElMessage.info('该用户已拥有此角色');
+    ElMessage.info(t('admin.rbac.alreadyAssigned'));
     return false;
   }
   assigningRole.value = true;
@@ -288,10 +293,10 @@ async function assignRole() {
     });
     await reloadUsersKeepingSelection();
     assignmentRoleCode.value = '';
-    ElMessage.success('角色已分配');
+    ElMessage.success(t('admin.rbac.assigned'));
     return true;
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '角色分配失败');
+    ElMessage.error(error instanceof Error ? error.message : t('admin.rbac.assignFailed'));
     return false;
   } finally {
     assigningRole.value = false;
@@ -306,7 +311,7 @@ async function confirmUserRoleAssignment() {
 async function revokeRole(role) {
   if (!selectedUser.value) return;
   if (role.code === 'default_user') {
-    ElMessage.warning('注册用户的默认全权限角色不能移除');
+    ElMessage.warning(t('admin.rbac.defaultRole'));
     return;
   }
   try {
@@ -315,9 +320,9 @@ async function revokeRole(role) {
       { method: 'DELETE' },
     );
     await reloadUsersKeepingSelection();
-    ElMessage.success(`已移除角色：${role.name || role.code}`);
+    ElMessage.success(t('admin.rbac.removed', { name: role.name || role.code }));
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '角色移除失败');
+    ElMessage.error(error instanceof Error ? error.message : t('admin.rbac.removeFailed'));
   }
 }
 
@@ -342,11 +347,11 @@ function selectAllRoleFormPermissions() {
 async function createRole() {
   const form = roleForm.value;
   if (!/^[a-z][a-z0-9_-]*$/.test(form.code.trim())) {
-    ElMessage.warning('角色编码需以小写字母开头，仅支持小写字母、数字、下划线和短横线');
+    ElMessage.warning(t('admin.rbac.codeError'));
     return;
   }
   if (!form.name.trim()) {
-    ElMessage.warning('请输入角色名称');
+    ElMessage.warning(t('admin.rbac.nameRequired'));
     return;
   }
   creatingRole.value = true;
@@ -371,9 +376,9 @@ async function createRole() {
     selectedRoleCode.value = role.code;
     roleDialogVisible.value = false;
     await loadRolePermissions();
-    ElMessage.success('角色及功能权限创建成功');
+    ElMessage.success(t('admin.rbac.created'));
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '角色创建失败');
+    ElMessage.error(error instanceof Error ? error.message : t('admin.rbac.createFailed'));
   } finally {
     creatingRole.value = false;
   }
@@ -392,7 +397,7 @@ function openEditRole(role) {
 async function updateRole() {
   const form = roleEditForm.value;
   if (!form.name.trim()) {
-    ElMessage.warning('请输入角色名称');
+    ElMessage.warning(t('admin.rbac.nameRequired'));
     return;
   }
   updatingRole.value = true;
@@ -415,9 +420,9 @@ async function updateRole() {
     selectedRoleCode.value = form.code;
     roleEditDialogVisible.value = false;
     await loadData();
-    ElMessage.success('角色名称已更新');
+    ElMessage.success(t('admin.rbac.updated'));
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '角色更新失败');
+    ElMessage.error(error instanceof Error ? error.message : t('admin.rbac.updateFailed'));
   } finally {
     updatingRole.value = false;
   }
@@ -427,12 +432,12 @@ async function deleteRole(role) {
   if (!role || role.isSystem) return;
   try {
     await ElMessageBox.confirm(
-      `确认删除角色“${role.name || role.code}”吗？删除后将无法恢复，且该角色的功能权限配置会一并移除。`,
-      '删除角色',
+      t('admin.rbac.deletePrompt', { name: role.name || role.code }),
+      t('admin.rbac.deleteTitle'),
       {
         type: 'warning',
-        confirmButtonText: '确认删除',
-        cancelButtonText: '取消',
+        confirmButtonText: t('admin.confirmDelete'),
+        cancelButtonText: t('admin.cancel'),
         confirmButtonClass: 'el-button--danger',
       },
     );
@@ -451,9 +456,9 @@ async function deleteRole(role) {
       selectedRoleCode.value = nextRole?.code || '';
       await loadRolePermissions();
     }
-    ElMessage.success(`角色“${role.name || role.code}”已删除`);
+    ElMessage.success(t('admin.rbac.deleted', { name: role.name || role.code }));
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '角色删除失败');
+    ElMessage.error(error instanceof Error ? error.message : t('admin.rbac.deleteFailed'));
   } finally {
     deletingRole.value = false;
   }
@@ -471,11 +476,11 @@ async function saveRolePermissions() {
         body: JSON.stringify({ permissionCodes: selectedPermissionCodes.value }),
       },
     );
-    ElMessage.success('角色功能权限已保存');
+    ElMessage.success(t('admin.rbac.saved'));
     await loadData();
     rolePermissionDialogVisible.value = false;
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '角色权限保存失败');
+    ElMessage.error(error instanceof Error ? error.message : t('admin.rbac.saveFailed'));
   } finally {
     savingPermissions.value = false;
   }
@@ -499,12 +504,14 @@ function clearPermissions() {
     <el-main class="system-management-main">
       <div class="system-management-workspace">
         <aside class="system-sidebar">
-          <h1>系统管理</h1>
+          <h1>{{ t('admin.system') }}</h1>
           <button
             v-for="item in systemSections"
             :key="item.key"
             type="button"
             class="system-side-item"
+            :aria-label="item.label"
+            :aria-current="activeTab === item.key ? 'page' : undefined"
             :class="{ active: activeTab === item.key }"
             @click="switchSection(item.key)"
           >
@@ -527,47 +534,47 @@ function clearPermissions() {
             <div v-loading="loading" class="system-content-card">
               <template v-if="activeTab === 'user-roles'">
                 <section class="system-list-page">
-                  <h2 class="system-list-page-title">用户角色</h2>
+                  <h2 class="system-list-page-title">{{ t('admin.rbac.userRoles') }}</h2>
                   <div class="system-list-page-toolbar">
                     <div class="user-directory-toolbar system-filter-actions">
-                      <el-input v-model="userSearchInput" clearable placeholder="搜索用户名、姓名或邮箱" :prefix-icon="Search" @keyup.enter="queryUserFilters" />
-                      <el-select v-model="userStatusInput" aria-label="按账号状态筛选">
-                        <el-option label="全部状态" value="all" />
-                        <el-option label="正常账号" value="active" />
-                        <el-option label="已停用" value="disabled" />
+                      <el-input v-model="userSearchInput" clearable :placeholder="t('admin.rbac.userSearch')" :prefix-icon="Search" @keyup.enter="queryUserFilters" />
+                      <el-select v-model="userStatusInput" :aria-label="t('admin.rbac.statusFilter')">
+                        <el-option :label="t('admin.allStatuses')" value="all" />
+                        <el-option :label="t('admin.rbac.activeAccount')" value="active" />
+                        <el-option :label="t('admin.disabled')" value="disabled" />
                       </el-select>
-                      <el-button type="primary" @click="queryUserFilters">查询</el-button>
-                      <el-button @click="resetUserFilters">重置</el-button>
+                      <el-button type="primary" @click="queryUserFilters">{{ t('admin.search') }}</el-button>
+                      <el-button @click="resetUserFilters">{{ t('admin.reset') }}</el-button>
                     </div>
                   </div>
-                  <el-table :data="pagedUserRoles" class="system-data-table user-roles-table" empty-text="暂无匹配的用户">
-                    <el-table-column label="用户" min-width="220">
+                  <el-table :data="pagedUserRoles" class="system-data-table user-roles-table" :empty-text="t('admin.rbac.noUsers')">
+                    <el-table-column :label="t('admin.user')" min-width="220">
                       <template #default="{ row }">
                         <div class="registered-user-cell">
-                          <span class="system-user-avatar">{{ (row.displayName || row.username || '用').slice(0, 1) }}</span>
+                          <span class="system-user-avatar">{{ (row.displayName || row.username || t('admin.rbac.userFallback')).slice(0, 1) }}</span>
                           <span><strong>{{ row.displayName || row.username }}</strong><small>{{ row.email || `@${row.username}` }}</small></span>
                         </div>
                       </template>
                     </el-table-column>
-                    <el-table-column prop="username" label="登录账号" min-width="140" />
-                    <el-table-column label="账号状态" width="110">
-                      <template #default="{ row }"><el-tag :type="row.status === 'active' ? 'success' : 'info'" effect="light">{{ row.status === 'active' ? '正常' : '已停用' }}</el-tag></template>
+                    <el-table-column prop="username" :label="t('admin.rbac.username')" min-width="140" />
+                    <el-table-column :label="t('admin.rbac.status')" width="110">
+                      <template #default="{ row }"><el-tag :type="row.status === 'active' ? 'success' : 'info'" effect="light">{{ row.status === 'active' ? t('admin.rbac.active') : t('admin.disabled') }}</el-tag></template>
                     </el-table-column>
-                    <el-table-column label="当前角色" min-width="240">
+                    <el-table-column :label="t('admin.rbac.currentRoles')" min-width="240">
                       <template #default="{ row }">
                         <div v-if="row.roles?.length" class="registered-user-roles">
                           <el-tag v-for="role in row.roles.slice(0, 3)" :key="`${row.id}-${role.code}`" size="small" effect="plain">{{ role.name || displayRoleName(role.code) }}</el-tag>
-                          <small v-if="row.roles.length > 3">+{{ row.roles.length - 3 }}</small>
+                          <small v-if="row.roles.length > 3">+{{ formatNumber(row.roles.length - 3) }}</small>
                         </div>
-                        <span v-else class="registered-user-empty">待分配</span>
+                        <span v-else class="registered-user-empty">{{ t('admin.rbac.unassigned') }}</span>
                       </template>
                     </el-table-column>
-                    <el-table-column label="操作" width="130">
-                      <template #default="{ row }"><el-button type="primary" link @click="openUserRoleDialog(row)">配置角色</el-button></template>
+                    <el-table-column :label="t('admin.actions')" width="130">
+                      <template #default="{ row }"><el-button type="primary" link @click="openUserRoleDialog(row)">{{ t('admin.rbac.configure') }}</el-button></template>
                     </el-table-column>
                   </el-table>
                   <div class="system-pagination">
-                    <span>共 {{ filteredUsers.length }} 条</span>
+                    <span>{{ t('admin.total', { count: formatNumber(filteredUsers.length) }) }}</span>
                     <el-pagination v-model:current-page="userRolesPage" v-model:page-size="userRolesPageSize" :page-sizes="[10, 20, 50]" :total="filteredUsers.length" layout="sizes, prev, pager, next, jumper" />
                   </div>
                 </section>
@@ -575,37 +582,37 @@ function clearPermissions() {
 
               <template v-else-if="activeTab === 'roles'">
                 <section class="system-list-page">
-                  <h2 class="system-list-page-title">角色权限</h2>
+                  <h2 class="system-list-page-title">{{ t('admin.rbac.permissions') }}</h2>
                   <div class="system-list-page-toolbar">
                     <div class="system-role-toolbar-actions system-filter-actions">
-                      <el-input v-model="roleSearchInput" clearable placeholder="搜索角色名称、编码" :prefix-icon="Search" @keyup.enter="queryRoleFilters" />
-                      <el-select v-model="roleTypeInput" aria-label="按角色类型筛选">
-                        <el-option label="全部类型" value="all" />
-                        <el-option label="系统内置" value="system" />
-                        <el-option label="自定义角色" value="custom" />
+                      <el-input v-model="roleSearchInput" clearable :placeholder="t('admin.rbac.roleSearch')" :prefix-icon="Search" @keyup.enter="queryRoleFilters" />
+                      <el-select v-model="roleTypeInput" :aria-label="t('admin.rbac.typeFilter')">
+                        <el-option :label="t('admin.rbac.allTypes')" value="all" />
+                        <el-option :label="t('admin.rbac.builtIn')" value="system" />
+                        <el-option :label="t('admin.rbac.custom')" value="custom" />
                       </el-select>
-                      <el-button type="primary" @click="queryRoleFilters">查询</el-button>
-                      <el-button @click="resetRoleFilters">重置</el-button>
-                      <el-button class="system-create-role-button" type="primary" size="small" @click="openRoleDialog"><el-icon><CirclePlus /></el-icon><span>新建角色</span></el-button>
+                      <el-button type="primary" @click="queryRoleFilters">{{ t('admin.search') }}</el-button>
+                      <el-button @click="resetRoleFilters">{{ t('admin.reset') }}</el-button>
+                      <el-button class="system-create-role-button" type="primary" size="small" @click="openRoleDialog"><el-icon><CirclePlus /></el-icon><span>{{ t('admin.rbac.newRole') }}</span></el-button>
                     </div>
                   </div>
                   <el-table :data="pagedRoles" class="system-data-table" stripe highlight-current-row :row-class-name="({ row }) => row.code === selectedRoleCode ? 'is-selected-row' : ''" @row-click="selectRole">
-                    <el-table-column label="角色" min-width="230">
+                    <el-table-column :label="t('admin.rbac.role')" min-width="230">
                       <template #default="{ row }"><div class="registered-user-cell"><span class="system-role-symbol"><el-icon><Key /></el-icon></span><span><strong>{{ row.name }}</strong><small>{{ row.code }}</small></span></div></template>
                     </el-table-column>
-                    <el-table-column label="角色类型" width="130"><template #default="{ row }"><el-tag :type="row.isSystem ? 'warning' : 'success'" effect="light">{{ row.isSystem ? '系统内置' : '自定义角色' }}</el-tag></template></el-table-column>
-                    <el-table-column label="状态" width="100"><template #default="{ row }"><el-tag :type="row.enabled ? 'success' : 'info'" effect="plain">{{ row.enabled ? '启用' : '停用' }}</el-tag></template></el-table-column>
-                    <el-table-column label="说明" min-width="260"><template #default="{ row }"><span class="role-description-cell">{{ row.description || '未填写角色说明' }}</span></template></el-table-column>
-                    <el-table-column label="操作" width="220">
+                    <el-table-column :label="t('admin.rbac.type')" width="130"><template #default="{ row }"><el-tag :type="row.isSystem ? 'warning' : 'success'" effect="light">{{ row.isSystem ? t('admin.rbac.builtIn') : t('admin.rbac.custom') }}</el-tag></template></el-table-column>
+                    <el-table-column :label="t('admin.status')" width="100"><template #default="{ row }"><el-tag :type="row.enabled ? 'success' : 'info'" effect="plain">{{ row.enabled ? t('admin.eval.active') : t('admin.eval.disable') }}</el-tag></template></el-table-column>
+                    <el-table-column :label="t('admin.rbac.description')" min-width="260"><template #default="{ row }"><span class="role-description-cell">{{ row.description || t('admin.rbac.emptyDescription') }}</span></template></el-table-column>
+                    <el-table-column :label="t('admin.actions')" min-width="275">
                       <template #default="{ row }">
-                        <el-button type="primary" link @click.stop="openRolePermissionDialog(row)">配置权限</el-button>
-                        <el-button v-if="!row.isSystem" type="primary" link @click.stop="openEditRole(row)">编辑</el-button>
-                        <el-button v-if="!row.isSystem" type="danger" link :loading="deletingRole" @click.stop="deleteRole(row)">删除</el-button>
+                        <el-button type="primary" link @click.stop="openRolePermissionDialog(row)">{{ t('admin.rbac.configurePermissions') }}</el-button>
+                        <el-button v-if="!row.isSystem" type="primary" link @click.stop="openEditRole(row)">{{ t('admin.edit') }}</el-button>
+                        <el-button v-if="!row.isSystem" type="danger" link :loading="deletingRole" @click.stop="deleteRole(row)">{{ t('admin.delete') }}</el-button>
                       </template>
                     </el-table-column>
                   </el-table>
                   <div class="system-pagination">
-                    <span>共 {{ filteredRoles.length }} 条</span>
+                    <span>{{ t('admin.total', { count: formatNumber(filteredRoles.length) }) }}</span>
                     <el-pagination v-model:current-page="rolesPage" v-model:page-size="rolesPageSize" :page-sizes="[10, 20, 50]" :total="filteredRoles.length" layout="sizes, prev, pager, next, jumper" />
                   </div>
                 </section>
@@ -626,7 +633,7 @@ function clearPermissions() {
               </template>
 
               <template v-else>
-                <el-empty description="暂无可用管理模块" />
+                <el-empty :description="t('admin.rbac.noModules')" />
               </template>
             </div>
           </div>
@@ -637,33 +644,33 @@ function clearPermissions() {
     <el-dialog
       v-model="userRoleDialogVisible"
       class="system-user-role-dialog"
-      title="配置用户角色"
+      :title="t('admin.rbac.configureUser')"
       width="min(92vw, 620px)"
       destroy-on-close
     >
       <template v-if="selectedUser">
         <div class="dialog-user-summary">
-          <span class="system-user-avatar">{{ (selectedUser.displayName || selectedUser.username || '用').slice(0, 1) }}</span>
+          <span class="system-user-avatar">{{ (selectedUser.displayName || selectedUser.username || t('admin.rbac.userFallback')).slice(0, 1) }}</span>
           <div><strong>{{ selectedUser.displayName || selectedUser.username }}</strong><small>{{ selectedUser.email || `@${selectedUser.username}` }}</small></div>
-          <el-tag :type="selectedUser.status === 'active' ? 'success' : 'info'">{{ selectedUser.status === 'active' ? '账号正常' : '已停用' }}</el-tag>
+          <el-tag :type="selectedUser.status === 'active' ? 'success' : 'info'">{{ selectedUser.status === 'active' ? t('admin.rbac.accountOk') : t('admin.disabled') }}</el-tag>
         </div>
-        <div class="dialog-section-title"><strong>已分配角色</strong><span>全局角色将作用于该用户可访问的项目功能</span></div>
+        <div class="dialog-section-title"><strong>{{ t('admin.rbac.assignedRoles') }}</strong><span>{{ t('admin.rbac.globalHint') }}</span></div>
         <div v-if="selectedUser.roles?.length" class="system-role-tags dialog-role-tags">
           <el-tag v-for="role in selectedUser.roles" :key="`${role.code}-${role.scopeType}`" :closable="role.code !== 'default_user'" :disable-transitions="true" effect="light" @close="revokeRole(role)">
             {{ role.name || displayRoleName(role.code) }}<small v-if="role.scopeType !== 'global'"> · {{ role.scopeType }}</small>
           </el-tag>
         </div>
-        <el-empty v-else description="暂未分配角色" :image-size="56" />
+        <el-empty v-else :description="t('admin.rbac.noRoles')" :image-size="56" />
         <div class="system-assign-row dialog-assign-row">
-          <el-select v-model="assignmentRoleCode" placeholder="选择要分配的角色" filterable clearable>
-            <el-option v-for="role in enabledRoles" :key="role.code" :label="`${role.name}（${role.code}）`" :value="role.code" />
+          <el-select v-model="assignmentRoleCode" :placeholder="t('admin.rbac.chooseRole')" filterable clearable>
+            <el-option v-for="role in enabledRoles" :key="role.code" :label="t('admin.namedCode', { name: role.name, code: role.code })" :value="role.code" />
           </el-select>
         </div>
       </template>
       <template #footer>
         <div class="user-role-dialog-footer">
-          <el-button type="primary" :loading="assigningRole" @click="confirmUserRoleAssignment">确定</el-button>
-          <el-button @click="userRoleDialogVisible = false">关闭</el-button>
+          <el-button type="primary" :loading="assigningRole" @click="confirmUserRoleAssignment">{{ t('admin.rbac.confirm') }}</el-button>
+          <el-button @click="userRoleDialogVisible = false">{{ t('admin.close') }}</el-button>
         </div>
       </template>
     </el-dialog>
@@ -671,48 +678,99 @@ function clearPermissions() {
     <el-dialog
       v-model="rolePermissionDialogVisible"
       class="system-role-permission-dialog"
-      :title="selectedRole ? `配置权限 · ${selectedRole.name}` : '配置角色权限'"
+      :title="selectedRole ? t('admin.rbac.permissionTitle', { name: selectedRole.name }) : t('admin.rbac.rolePermissions')"
       width="min(92vw, 720px)"
       destroy-on-close
     >
       <template v-if="selectedRole">
         <div class="dialog-role-summary">
-          <div><strong>{{ selectedRole.name }}</strong><small>{{ selectedRole.description || '配置该角色可以访问的项目功能。' }}</small></div>
-          <el-tag :type="canEditRolePermissions(selectedRole) ? 'success' : 'warning'">{{ canEditRolePermissions(selectedRole) ? '可配置' : '系统角色' }}</el-tag>
+          <div><strong>{{ selectedRole.name }}</strong><small>{{ selectedRole.description || t('admin.rbac.hint') }}</small></div>
+          <el-tag :type="canEditRolePermissions(selectedRole) ? 'success' : 'warning'">{{ canEditRolePermissions(selectedRole) ? t('admin.rbac.editable') : t('admin.rbac.systemRole') }}</el-tag>
         </div>
         <div v-loading="rolePermissionsLoading" class="permission-matrix dialog-permission-matrix">
-          <div class="permission-matrix-toolbar"><span>已选择 <strong>{{ permissionCount }}</strong> / {{ permissions.length }} 项权限</span><div><el-button text size="small" :disabled="!canEditRolePermissions(selectedRole)" @click="selectAllPermissions">全选</el-button><el-button text size="small" :disabled="!canEditRolePermissions(selectedRole)" @click="clearPermissions">清空</el-button></div></div>
-          <el-select v-model="selectedPermissionCodes" class="permission-multi-select" multiple filterable collapse-tags collapse-tags-tooltip :disabled="!canEditRolePermissions(selectedRole)" placeholder="请选择该角色可访问的功能权限">
-            <el-option-group v-for="group in permissionGroups" :key="group.resource" :label="`${resourceLabel(group.resource)}（${group.items.length}）`">
+          <div class="permission-matrix-toolbar"><span>{{ t('admin.rbac.selected') }} <strong>{{ formatNumber(permissionCount) }}</strong> / {{ formatNumber(permissions.length) }} {{ t('admin.rbac.count') }}</span><div><el-button text size="small" :disabled="!canEditRolePermissions(selectedRole)" @click="selectAllPermissions">{{ t('admin.rbac.all') }}</el-button><el-button text size="small" :disabled="!canEditRolePermissions(selectedRole)" @click="clearPermissions">{{ t('admin.rbac.clear') }}</el-button></div></div>
+          <el-select v-model="selectedPermissionCodes" class="permission-multi-select" multiple filterable collapse-tags collapse-tags-tooltip :disabled="!canEditRolePermissions(selectedRole)" :placeholder="t('admin.rbac.selectPermissions')">
+            <el-option-group v-for="group in permissionGroups" :key="group.resource" :label="t('admin.namedCode', { name: resourceLabel(group.resource), code: formatNumber(group.items.length) })">
               <el-option v-for="permission in group.items" :key="permission.code" :label="`${permission.name} · ${permission.code}`" :value="permission.code" :disabled="!permission.enabled" />
             </el-option-group>
           </el-select>
         </div>
-        <div v-if="selectedRole.isSystem && !canEditRolePermissions(selectedRole)" class="system-readonly-tip dialog-readonly-tip"><el-icon><Key /></el-icon><span>系统内置角色由平台维护，不能在此修改。</span></div>
+        <div v-if="selectedRole.isSystem && !canEditRolePermissions(selectedRole)" class="system-readonly-tip dialog-readonly-tip"><el-icon><Key /></el-icon><span>{{ t('admin.rbac.systemHint') }}</span></div>
       </template>
       <template #footer>
-        <el-button @click="rolePermissionDialogVisible = false">取消</el-button>
-        <el-button v-if="canEditRolePermissions(selectedRole)" type="primary" :loading="savingPermissions" @click="saveRolePermissions">保存权限配置</el-button>
+        <el-button @click="rolePermissionDialogVisible = false">{{ t('admin.cancel') }}</el-button>
+        <el-button v-if="canEditRolePermissions(selectedRole)" type="primary" :loading="savingPermissions" @click="saveRolePermissions">{{ t('admin.rbac.savePermissions') }}</el-button>
       </template>
     </el-dialog>
 
-    <el-dialog v-model="roleDialogVisible" title="新建自定义角色" width="min(92vw, 520px)">
+    <el-dialog v-model="roleDialogVisible" :title="t('admin.rbac.customRole')" width="min(92vw, 520px)">
       <el-form label-position="top" class="role-create-form">
-        <el-form-item label="角色编码" required><el-input v-model="roleForm.code" placeholder="例如：content_reviewer" maxlength="80" show-word-limit /></el-form-item>
-        <el-form-item label="角色名称" required><el-input v-model="roleForm.name" placeholder="例如：内容审核员" maxlength="100" /></el-form-item>
-        <el-form-item label="角色说明"><el-input v-model="roleForm.description" type="textarea" :rows="3" maxlength="500" show-word-limit placeholder="描述该角色的职责范围和适用场景" /></el-form-item>
-        <el-form-item label="功能权限"><div class="permission-select-form-row"><el-select v-model="roleFormPermissionCodes" multiple filterable collapse-tags collapse-tags-tooltip placeholder="选择角色权限"><el-option-group v-for="group in permissionGroups" :key="group.resource" :label="`${resourceLabel(group.resource)}（${group.items.length}）`"><el-option v-for="permission in group.items" :key="permission.code" :label="`${permission.name} · ${permission.code}`" :value="permission.code" :disabled="!permission.enabled" /></el-option-group></el-select><el-button text type="primary" @click="selectAllRoleFormPermissions">全选</el-button></div></el-form-item>
+        <el-form-item :label="t('admin.rbac.codeLabel')" required><el-input v-model="roleForm.code" :placeholder="t('admin.rbac.codeExample')" maxlength="80" show-word-limit /></el-form-item>
+        <el-form-item :label="t('admin.rbac.name')" required><el-input v-model="roleForm.name" :placeholder="t('admin.rbac.nameExample')" maxlength="100" /></el-form-item>
+        <el-form-item :label="t('admin.rbac.roleDescription')"><el-input v-model="roleForm.description" type="textarea" :rows="3" maxlength="500" show-word-limit :placeholder="t('admin.rbac.descriptionHint')" /></el-form-item>
+        <el-form-item :label="t('admin.rbac.features')"><div class="permission-select-form-row"><el-select v-model="roleFormPermissionCodes" multiple filterable collapse-tags collapse-tags-tooltip :placeholder="t('admin.rbac.choosePermissions')"><el-option-group v-for="group in permissionGroups" :key="group.resource" :label="t('admin.namedCode', { name: resourceLabel(group.resource), code: formatNumber(group.items.length) })"><el-option v-for="permission in group.items" :key="permission.code" :label="`${permission.name} · ${permission.code}`" :value="permission.code" :disabled="!permission.enabled" /></el-option-group></el-select><el-button text type="primary" @click="selectAllRoleFormPermissions">{{ t('admin.rbac.all') }}</el-button></div></el-form-item>
       </el-form>
-      <template #footer><el-button @click="roleDialogVisible = false">取消</el-button><el-button class="system-create-role-submit" type="primary" :loading="creatingRole" @click="createRole">创建角色</el-button></template>
+      <template #footer><el-button @click="roleDialogVisible = false">{{ t('admin.cancel') }}</el-button><el-button class="system-create-role-submit" type="primary" :loading="creatingRole" @click="createRole">{{ t('admin.rbac.createRole') }}</el-button></template>
     </el-dialog>
 
-    <el-dialog v-model="roleEditDialogVisible" title="编辑角色名称" width="min(92vw, 520px)">
+    <el-dialog v-model="roleEditDialogVisible" :title="t('admin.rbac.editName')" width="min(92vw, 520px)">
       <el-form label-position="top" class="role-create-form">
-        <el-form-item label="角色编码"><el-input v-model="roleEditForm.code" disabled /></el-form-item>
-        <el-form-item label="角色名称" required><el-input v-model="roleEditForm.name" placeholder="例如：内容审核员" maxlength="100" /></el-form-item>
-        <el-form-item label="角色说明"><el-input v-model="roleEditForm.description" type="textarea" :rows="3" maxlength="500" show-word-limit placeholder="描述该角色的职责范围和适用场景" /></el-form-item>
+        <el-form-item :label="t('admin.rbac.codeLabel')"><el-input v-model="roleEditForm.code" disabled /></el-form-item>
+        <el-form-item :label="t('admin.rbac.name')" required><el-input v-model="roleEditForm.name" :placeholder="t('admin.rbac.nameExample')" maxlength="100" /></el-form-item>
+        <el-form-item :label="t('admin.rbac.roleDescription')"><el-input v-model="roleEditForm.description" type="textarea" :rows="3" maxlength="500" show-word-limit :placeholder="t('admin.rbac.descriptionHint')" /></el-form-item>
       </el-form>
-      <template #footer><el-button @click="roleEditDialogVisible = false">取消</el-button><el-button type="primary" :loading="updatingRole" @click="updateRole">保存修改</el-button></template>
+      <template #footer><el-button @click="roleEditDialogVisible = false">{{ t('admin.cancel') }}</el-button><el-button type="primary" :loading="updatingRole" @click="updateRole">{{ t('admin.saveChanges') }}</el-button></template>
     </el-dialog>
   </el-container>
 </template>
+
+<style scoped>
+.system-management-workspace, .system-workspace-main, .system-management-shell,
+.system-content-card, .system-list-page { min-width: 0; max-width: 100%; }
+.system-sidebar h1, .system-sidebar .system-side-item span { white-space: normal; overflow-wrap: anywhere; }
+.system-sidebar .system-side-item { height: auto; min-height: 42px; }
+@media (max-width: 700px) {
+  .system-management-main { padding: 10px; overflow: auto; }
+  .system-management-workspace { display: flex; flex-direction: column; height: auto; }
+  .system-management-workspace .system-sidebar {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    position: static;
+    height: auto;
+    flex: none;
+    box-sizing: border-box;
+  }
+  .system-sidebar h1 { grid-column: 1 / -1; }
+  .system-sidebar::after { display: none; }
+  .system-sidebar .system-side-item {
+    box-sizing: border-box;
+    min-width: 0;
+    width: 100%;
+    min-height: 44px;
+    padding: 8px;
+    gap: 6px;
+    justify-content: center;
+  }
+  .system-sidebar .system-side-item > .el-icon { flex: none; }
+  .system-sidebar .system-side-item > span {
+    display: block;
+    min-width: 0;
+    line-height: 1.4;
+    text-align: start;
+  }
+  .system-workspace-main { width: 100%; overflow-x: auto; }
+  .system-filter-actions, .system-list-page-toolbar, .dialog-section-title,
+  .permission-matrix-toolbar, .dialog-user-summary, .dialog-role-summary {
+    flex-wrap: wrap;
+    min-width: 0;
+    gap: 8px;
+    height: auto;
+    overflow-wrap: anywhere;
+  }
+  .system-filter-actions > :is(.el-input, .el-select) { width: 100%; min-width: 0; flex: 1 1 100%; }
+  .system-pagination { max-width: 100%; overflow-x: auto; }
+  .system-filter-actions .el-button { white-space: normal; height: auto; margin-left: 0; }
+}
+</style>

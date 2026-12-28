@@ -1,4 +1,6 @@
 <script setup>
+import { apiErrorMessage } from '../lib/apiError';
+import { t, formatNumber } from '../i18n';
 const emit = defineEmits(['view-apps']);
 import { computed, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -31,7 +33,8 @@ const selectedTool = ref(null);
 const toolCatalogByName = ref({});
 const testLoadingId = ref("");
 const connectLoadingId = ref("");
-const errorMessage = ref("");
+const serviceError = ref(null);
+const errorMessage = computed(() => serviceError.value == null ? '' : serviceError.value.message || t('admin.mcp.loadFailed'));
 const mode = ref("create");
 const searchInput = ref("");
 const transportInput = ref("all");
@@ -64,7 +67,7 @@ const emptyForm = () => ({
 
 const form = ref(emptyForm());
 const dialogTitle = computed(() =>
-  mode.value === "create" ? "添加 MCP 服务" : "编辑 MCP 服务",
+  mode.value === "create" ? t('admin.mcp.create') : t('admin.mcp.edit'),
 );
 const isEditing = computed(() => mode.value === "edit");
 const availableFormTools = computed(() => {
@@ -78,7 +81,7 @@ const availableFormTools = computed(() => {
     if (!tools.has(name))
       tools.set(name, {
         name,
-        description: "已保存的工具；可重新发现以更新工具目录",
+        description: t('admin.mcp.savedTool'),
       });
   }
   return [...tools.values()];
@@ -113,11 +116,12 @@ function requestJson(url, options = {}) {
   return fetch(url, options).then(async (response) => {
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
-      const message = Array.isArray(payload.message)
-        ? payload.message[0]
-        : payload.message;
-      const error = new Error(message || "请求失败，请稍后重试");
-      error.code = payload.code;
+      const message = payload?.message;
+      const error = new Error();
+      Object.defineProperty(error, 'message', {
+        get: () => apiErrorMessage(message, t('admin.retryLater')),
+      });
+      error.code = payload?.code;
       throw error;
     }
     return payload;
@@ -141,7 +145,7 @@ function selectedValues(value) {
 
 async function loadServices() {
   loading.value = true;
-  errorMessage.value = "";
+  serviceError.value = null;
   try {
     const data = await requestJson("/api/mcp/services", { cache: "no-store" });
     services.value = Array.isArray(data) ? data : [];
@@ -151,8 +155,7 @@ async function loadServices() {
     )
       currentPage.value = 1;
   } catch (error) {
-    errorMessage.value =
-      error instanceof Error ? error.message : "MCP 服务加载失败";
+    serviceError.value = error instanceof Error ? error : {};
   } finally {
     loading.value = false;
   }
@@ -232,7 +235,7 @@ async function loadSavedTools(service) {
       selectedService.value?.id === service.id
     ) {
       ElMessage.warning(
-        `已保留现有工具配置，自动发现失败：${error instanceof Error ? error.message : "请重试"}`,
+        t('admin.mcp.discoveryWarning', { error: error instanceof Error ? error.message : t('admin.mcp.retry') }),
       );
     }
   } finally {
@@ -309,11 +312,11 @@ async function discoverFormTools() {
     form.value.transport === "streamable_http" &&
     !form.value.endpoint.trim()
   ) {
-    ElMessage.warning("请先填写 MCP 服务的 Endpoint，才能发现工具");
+    ElMessage.warning(t('admin.mcp.endpointRequired'));
     return;
   }
   if (form.value.transport === "stdio" && !form.value.command.trim()) {
-    ElMessage.warning("请先填写 stdio 服务的启动命令，才能发现工具");
+    ElMessage.warning(t('admin.mcp.commandRequired'));
     return;
   }
   const revision = ++discoveryRevision;
@@ -338,11 +341,11 @@ async function discoverFormTools() {
     form.value.blockedToolsText = splitLines(form.value.blockedToolsText)
       .filter((name) => names.has(name))
       .join("\n");
-    ElMessage.success(`已发现 ${formDiscoveredTools.value.length} 个 MCP 工具`);
+    ElMessage.success(t('admin.mcp.discovered', { count: formatNumber(formDiscoveredTools.value.length) }));
   } catch (error) {
     if (revision === discoveryRevision && dialogVisible.value) {
       ElMessage.error(
-        error instanceof Error ? error.message : "MCP 工具发现失败",
+        error instanceof Error ? error.message : t('admin.mcp.discoveryFailed'),
       );
     }
   } finally {
@@ -360,18 +363,18 @@ function setSelectedToolNames(target, values) {
 
 function validateForm() {
   if (!form.value.name.trim() || !form.value.slug.trim()) {
-    ElMessage.warning("请填写服务名称和唯一标识");
+    ElMessage.warning(t('admin.mcp.nameRequired'));
     return false;
   }
   if (
     form.value.transport === "streamable_http" &&
     !form.value.endpoint.trim()
   ) {
-    ElMessage.warning("Streamable HTTP 服务必须填写 Endpoint");
+    ElMessage.warning(t('admin.mcp.httpRequired'));
     return false;
   }
   if (form.value.transport === "stdio" && !form.value.command.trim()) {
-    ElMessage.warning("stdio 服务必须填写启动命令");
+    ElMessage.warning(t('admin.mcp.stdioRequired'));
     return false;
   }
   return true;
@@ -396,18 +399,18 @@ async function saveService() {
         { method: "POST" },
       );
       ElMessage.success(
-        `${id ? "MCP 服务配置已更新" : "MCP 服务已添加"}，已同步 ${syncResult.toolCount || 0} 个工具能力`,
+        t('admin.mcp.synced', { result: id ? t('admin.mcp.updated') : t('admin.mcp.created'), count: formatNumber(syncResult.toolCount || 0) }),
       );
     } catch (syncError) {
       ElMessage.warning(
-        `${id ? "MCP 服务配置已更新" : "MCP 服务已添加"}，但工具目录同步失败：${syncError instanceof Error ? syncError.message : "请稍后重试"}`,
+        t('admin.mcp.syncWarning', { result: id ? t('admin.mcp.updated') : t('admin.mcp.created'), error: syncError instanceof Error ? syncError.message : t('admin.mcp.retryLater') }),
       );
     }
     dialogVisible.value = false;
     await loadServices();
   } catch (error) {
     ElMessage.error(
-      error instanceof Error ? error.message : "MCP 服务保存失败",
+      error instanceof Error ? error.message : t('admin.mcp.saveFailed'),
     );
   } finally {
     saving.value = false;
@@ -417,32 +420,32 @@ async function saveService() {
 async function removeService(service) {
   try {
     await ElMessageBox.confirm(
-      `确定删除“${service.name}”吗？删除后将同时移除该服务的连接配置。`,
-      "删除 MCP 服务",
+      t('admin.mcp.deletePrompt', { name: service.name }),
+      t('admin.mcp.deleteTitle'),
       {
         type: "warning",
-        confirmButtonText: "确认删除",
-        cancelButtonText: "取消",
+        confirmButtonText: t('admin.confirmDelete'),
+        cancelButtonText: t('admin.cancel'),
       },
     );
     await requestJson(`/api/mcp/services/${encodeURIComponent(service.id)}`, {
       method: "DELETE",
     });
-    ElMessage.success("MCP 服务已删除");
+    ElMessage.success(t('admin.mcp.deleted'));
     await loadServices();
   } catch (error) {
     if (error === "cancel" || error === "close") return;
     if (error?.code === "MCP_SERVICE_IN_USE") {
-      const view = await ElMessageBox.confirm(error.message, "服务仍被应用引用", {
+      const view = await ElMessageBox.confirm(error.message, t('admin.mcp.inUse'), {
         type: "warning",
-        confirmButtonText: "查看关联应用",
-        cancelButtonText: "取消",
+        confirmButtonText: t('admin.mcp.viewApps'),
+        cancelButtonText: t('admin.cancel'),
       }).then(() => true, () => false);
       if (view) emit('view-apps', service.id);
       return;
     }
     ElMessage.error(
-      error instanceof Error ? error.message : "MCP 服务删除失败",
+      error instanceof Error ? error.message : t('admin.mcp.deleteFailed'),
     );
   }
 }
@@ -455,12 +458,12 @@ async function testService(service) {
       { method: "POST" },
     );
     ElMessage.success(
-      `MCP 协议测试成功（发现 ${result.toolCount ?? 0} 个工具，耗时 ${result.durationMs ?? "-"} ms）`,
+      t('admin.mcp.testSuccess', { count: formatNumber(result.toolCount ?? 0), duration: result.durationMs == null ? '-' : formatNumber(result.durationMs) }),
     );
     await loadServices();
   } catch (error) {
     ElMessage.error(
-      error instanceof Error ? error.message : "MCP 服务测试失败",
+      error instanceof Error ? error.message : t('admin.mcp.testFailed'),
     );
     await loadServices();
   } finally {
@@ -480,12 +483,12 @@ async function connectService(service) {
       { method: "POST" },
     );
     ElMessage.success(
-      `MCP Client 已建立连接，已同步 ${syncResult.toolCount || 0} 个工具能力`,
+      t('admin.mcp.connectedSummary', { count: formatNumber(syncResult.toolCount || 0) }),
     );
     await loadServices();
   } catch (error) {
     ElMessage.error(
-      error instanceof Error ? error.message : "MCP Client 连接失败",
+      error instanceof Error ? error.message : t('admin.mcp.connectFailed'),
     );
     await loadServices();
   } finally {
@@ -500,11 +503,11 @@ async function closeService(service) {
       `/api/mcp/services/${encodeURIComponent(service.id)}/close`,
       { method: "POST" },
     );
-    ElMessage.success("MCP Client 连接已关闭");
+    ElMessage.success(t('admin.mcp.disconnected'));
     await loadServices();
   } catch (error) {
     ElMessage.error(
-      error instanceof Error ? error.message : "关闭 MCP 连接失败",
+      error instanceof Error ? error.message : t('admin.mcp.disconnectFailed'),
     );
   } finally {
     connectLoadingId.value = "";
@@ -533,7 +536,7 @@ async function showTools(service) {
     );
   } catch (error) {
     ElMessage.error(
-      error instanceof Error ? error.message : "MCP 工具发现失败",
+      error instanceof Error ? error.message : t('admin.mcp.discoveryFailed'),
     );
   } finally {
     toolsLoading.value = false;
@@ -547,11 +550,11 @@ async function syncServiceTools(service) {
       `/api/mcp/services/${encodeURIComponent(service.id)}/sync-tools`,
       { method: "POST" },
     );
-    ElMessage.success(`已同步 ${result.toolCount || 0} 个工具能力目录`);
+    ElMessage.success(t('admin.mcp.syncedTools', { count: formatNumber(result.toolCount || 0) }));
     await loadServices();
   } catch (error) {
     ElMessage.error(
-      error instanceof Error ? error.message : "工具能力同步失败",
+      error instanceof Error ? error.message : t('admin.mcp.syncFailed'),
     );
   } finally {
     syncLoadingId.value = "";
@@ -564,11 +567,11 @@ function showToolSchema(tool) {
 }
 
 function formatToolSchema(schema) {
-  if (!schema || typeof schema !== "object") return "该工具没有声明输入参数。";
+  if (!schema || typeof schema !== "object") return t('admin.mcp.noInput');
   try {
     return JSON.stringify(schema, null, 2);
   } catch {
-    return "参数 Schema 无法展示。";
+    return t('admin.mcp.noSchema');
   }
 }
 
@@ -586,13 +589,13 @@ function statusType(status) {
 function statusLabel(status) {
   return (
     {
-      ready: "已连接",
-      connecting: "连接中",
-      error: "异常",
-      disabled: "已停用",
+      ready: t('admin.mcp.ready'),
+      connecting: t('admin.mcp.connecting'),
+      error: t('admin.mcp.error'),
+      disabled: t('admin.disabled'),
     }[status] ||
     status ||
-    "未知"
+    t('admin.mcp.unknown')
   );
 }
 
@@ -616,7 +619,7 @@ onMounted(() => {
       :title="errorMessage"
     />
     <div class="mcp-list-heading">
-      <h2>MCP 服务</h2>
+      <h2>{{ t('admin.mcp.title') }}</h2>
     </div>
     <div class="system-list-page-toolbar mcp-list-toolbar">
       <div
@@ -625,34 +628,34 @@ onMounted(() => {
         <el-input
           v-model="searchInput"
           clearable
-          placeholder="搜索服务名称、标识或地址"
+          :placeholder="t('admin.mcp.search')"
           @keyup.enter="queryServices"
         />
-        <el-select v-model="transportInput" aria-label="按传输协议筛选">
-          <el-option label="全部协议" value="all" />
+        <el-select v-model="transportInput" :aria-label="t('admin.mcp.filterTransport')">
+          <el-option :label="t('admin.mcp.allTransports')" value="all" />
           <el-option label="Streamable HTTP" value="streamable_http" />
           <el-option label="stdio" value="stdio" />
         </el-select>
-        <el-select v-model="statusInput" aria-label="按连接状态筛选">
-          <el-option label="全部状态" value="all" />
-          <el-option label="已连接" value="ready" />
-          <el-option label="连接中" value="connecting" />
-          <el-option label="异常" value="error" />
-          <el-option label="已停用" value="disabled" />
+        <el-select v-model="statusInput" :aria-label="t('admin.mcp.filterConnection')">
+          <el-option :label="t('admin.allStatuses')" value="all" />
+          <el-option :label="t('admin.mcp.ready')" value="ready" />
+          <el-option :label="t('admin.mcp.connecting')" value="connecting" />
+          <el-option :label="t('admin.mcp.error')" value="error" />
+          <el-option :label="t('admin.disabled')" value="disabled" />
         </el-select>
-        <el-select v-model="enabledInput" aria-label="按启用状态筛选">
-          <el-option label="全部开关" value="all" />
-          <el-option label="已启用" value="enabled" />
-          <el-option label="已停用" value="disabled" />
+        <el-select v-model="enabledInput" :aria-label="t('admin.mcp.filterEnabled')">
+          <el-option :label="t('admin.mcp.allSwitches')" value="all" />
+          <el-option :label="t('admin.enabled')" value="enabled" />
+          <el-option :label="t('admin.disabled')" value="disabled" />
         </el-select>
-        <el-button type="primary" @click="queryServices">查询</el-button>
-        <el-button @click="resetServiceFilters">重置</el-button>
+        <el-button type="primary" @click="queryServices">{{ t('admin.search') }}</el-button>
+        <el-button @click="resetServiceFilters">{{ t('admin.reset') }}</el-button>
         <el-button
           class="system-create-role-button"
           type="primary"
           size="small"
           @click="openCreate"
-          ><el-icon><CirclePlus /></el-icon><span>添加服务</span></el-button
+          ><el-icon><CirclePlus /></el-icon><span>{{ t('admin.mcp.add') }}</span></el-button
         >
       </div>
     </div>
@@ -661,9 +664,9 @@ onMounted(() => {
       <el-table
         :data="pagedServices"
         class="system-data-table mcp-data-table"
-        empty-text="暂无匹配的 MCP 服务"
+        :empty-text="t('admin.mcp.empty')"
       >
-        <el-table-column label="服务" min-width="220">
+        <el-table-column :label="t('admin.service')" min-width="220">
           <template #default="{ row }">
             <div class="registered-user-cell mcp-service-cell">
               <span class="mcp-service-symbol"
@@ -676,49 +679,46 @@ onMounted(() => {
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="协议" width="145"
+        <el-table-column :label="t('admin.mcp.protocol')" width="145"
           ><template #default="{ row }"
             ><el-tag size="small" effect="plain">{{
               transportLabel(row.transport)
             }}</el-tag></template
           ></el-table-column
         >
-        <el-table-column label="连接状态" width="110"
+        <el-table-column :label="t('admin.mcp.connection')" width="110"
           ><template #default="{ row }"
             ><el-tag :type="statusType(row.status)" effect="light">{{
               statusLabel(row.status)
             }}</el-tag></template
           ></el-table-column
         >
-        <el-table-column label="服务地址" min-width="240" show-overflow-tooltip
+        <el-table-column :label="t('admin.mcp.address')" min-width="240" show-overflow-tooltip
           ><template #default="{ row }">{{
             row.transport === "streamable_http"
               ? row.endpoint || "-"
               : row.command || "-"
           }}</template></el-table-column
         >
-        <el-table-column label="运行策略" width="180"
+        <el-table-column :label="t('admin.mcp.policy')" width="180"
           ><template #default="{ row }"
             ><span class="mcp-policy-cell"
-              >{{ row.enabled ? "已启用" : "已停用" }} · {{ row.trusted ? "已信任" : "未信任" }}<br />{{
-                row.allowedTools?.length ||
-                "全部"
-              }} 个允许工具</span
+              >{{ row.enabled ? t('admin.enabled') : t('admin.disabled') }} · {{ row.trusted ? t('admin.mcp.trusted') : t('admin.mcp.untrusted') }}<br />{{ t('admin.mcp.allowedCount', { count: row.allowedTools?.length ? formatNumber(row.allowedTools.length) : t('admin.mcp.all') }) }}</span
             ></template
           ></el-table-column
         >
-        <el-table-column label="操作" min-width="290">
+        <el-table-column :label="t('admin.actions')" min-width="290">
           <template #default="{ row }">
             <div class="mcp-table-actions">
               <el-button type="primary" link @click="openEdit(row)"
-                ><el-icon><Edit /></el-icon>编辑</el-button
+                ><el-icon><Edit /></el-icon>{{ t('admin.edit') }}</el-button
               >
               <el-button
                 type="primary"
                 link
                 :loading="testLoadingId === row.id"
                 @click="testService(row)"
-                ><el-icon><VideoPlay /></el-icon>测试</el-button
+                ><el-icon><VideoPlay /></el-icon>{{ t('admin.mcp.test') }}</el-button
               >
               <el-button
                 v-if="row.status !== 'ready'"
@@ -727,17 +727,17 @@ onMounted(() => {
                 :loading="connectLoadingId === row.id"
                 :disabled="row.status === 'connecting'"
                 @click="connectService(row)"
-                ><el-icon><Link /></el-icon>{{ row.status === 'connecting' ? '连接中' : '连接' }}</el-button
+                ><el-icon><Link /></el-icon>{{ row.status === 'connecting' ? t('admin.mcp.connecting') : t('admin.mcp.connect') }}</el-button
               >
               <el-button
                 type="primary"
                 link
                 :loading="syncLoadingId === row.id"
                 @click="syncServiceTools(row)"
-                ><el-icon><RefreshRight /></el-icon>同步工具</el-button
+                ><el-icon><RefreshRight /></el-icon>{{ t('admin.mcp.sync') }}</el-button
               >
               <el-button type="primary" link @click="showTools(row)"
-                ><el-icon><Tools /></el-icon>工具</el-button
+                ><el-icon><Tools /></el-icon>{{ t('admin.tool') }}</el-button
               >
               <el-button
                 v-if="row.status === 'ready'"
@@ -745,17 +745,17 @@ onMounted(() => {
                 link
                 :loading="connectLoadingId === row.id"
                 @click="closeService(row)"
-                >断开</el-button
+                >{{ t('admin.mcp.disconnect') }}</el-button
               >
               <el-button type="danger" link @click="removeService(row)"
-                ><el-icon><Delete /></el-icon>删除</el-button
+                ><el-icon><Delete /></el-icon>{{ t('admin.delete') }}</el-button
               >
             </div>
           </template>
         </el-table-column>
       </el-table>
       <div class="system-pagination mcp-pagination">
-        <span>共 {{ filteredServices.length }} 条</span>
+        <span>{{ t('admin.total', { count: formatNumber(filteredServices.length) }) }}</span>
         <el-pagination
           v-model:current-page="currentPage"
           v-model:page-size="pageSize"
@@ -776,48 +776,48 @@ onMounted(() => {
     >
       <el-form label-position="top" class="mcp-service-form">
         <div class="mcp-form-section-heading">
-          <strong>基础信息</strong><span>用于识别和管理外部 MCP 服务</span>
+          <strong>{{ t('admin.basics') }}</strong><span>{{ t('admin.mcp.basics') }}</span>
         </div>
         <div class="mcp-form-grid two-columns">
-          <el-form-item label="服务名称" required
+          <el-form-item :label="t('admin.mcp.name')" required
             ><el-input
               v-model="form.name"
               maxlength="120"
-              placeholder="例如：团队工具服务"
+              :placeholder="t('admin.mcp.nameExample')"
           /></el-form-item>
-          <el-form-item label="唯一标识" required
+          <el-form-item :label="t('admin.slug')" required
             ><el-input
               v-model="form.slug"
               maxlength="80"
-              placeholder="例如：team-tools"
+              :placeholder="t('admin.mcp.slugExample')"
               :disabled="isEditing"
           /></el-form-item>
         </div>
-        <el-form-item label="服务说明"
+        <el-form-item :label="t('admin.mcp.description')"
           ><el-input
             v-model="form.description"
             type="textarea"
             :rows="2"
             maxlength="500"
             show-word-limit
-            placeholder="描述服务用途和适用场景"
+            :placeholder="t('admin.mcp.descriptionHint')"
         /></el-form-item>
 
         <div class="mcp-form-section-heading">
-          <strong>连接方式</strong><span>根据服务部署方式填写对应参数</span>
+          <strong>{{ t('admin.mcp.connectionMethod') }}</strong><span>{{ t('admin.mcp.connectionHint') }}</span>
         </div>
         <div class="mcp-form-grid two-columns">
-          <el-form-item label="传输协议" required
+          <el-form-item :label="t('admin.mcp.transport')" required
             ><el-select v-model="form.transport" class="mcp-full-width"
               ><el-option
                 label="Streamable HTTP"
                 value="streamable_http" /><el-option
-                label="stdio（本机进程）"
+                :label="t('admin.mcp.stdio')"
                 value="stdio" /></el-select
           ></el-form-item>
-          <el-form-item label="认证方式"
+          <el-form-item :label="t('admin.mcp.auth')"
             ><el-select v-model="form.authType" class="mcp-full-width"
-              ><el-option label="无需认证" value="none" /><el-option
+              ><el-option :label="t('admin.mcp.noAuth')" value="none" /><el-option
                 label="API Key"
                 value="api_key" /><el-option
                 label="Bearer Token"
@@ -825,52 +825,49 @@ onMounted(() => {
           ></el-form-item>
         </div>
         <el-form-item v-if="form.transport === 'streamable_http'" required>
-          <template #label>Endpoint（MCP 服务地址）</template>
+          <template #label>{{ t('admin.mcp.endpoint') }}</template>
           <el-input
             v-model="form.endpoint"
-            placeholder="https://mcp.example.com/mcp 或 http://localhost:3000/mcp"
+            :placeholder="t('admin.mcp.endpointExample')"
           >
             <template #append
               ><el-button :loading="formToolsLoading" @click="discoverFormTools"
-                >发现工具</el-button
+                >{{ t('admin.mcp.discover') }}</el-button
               ></template
             >
           </el-input>
           <div class="mcp-form-help">
-            Endpoint 是 MCP 服务对外提供
-            <strong>Streamable HTTP</strong> 协议的完整
-            URL，不是网站首页、OpenAPI 地址或普通业务 API。请向 MCP
-            服务提供方获取，通常以 <code>/mcp</code> 结尾；例如
+            {{ t('admin.mcp.endpointHelpStart') }}
+            <strong>Streamable HTTP</strong> {{ t('admin.mcp.endpointHelpMiddle') }} <code>/mcp</code> {{ t('admin.mcp.endpointHelpExample') }}
             <code>https://mcp.example.com/mcp</code
-            >。点击“发现工具”会用当前地址和认证密钥临时连接，不会保存表单。
+            >{{ t('admin.mcp.endpointHelpEnd') }}
           </div>
         </el-form-item>
         <template v-else>
           <div class="mcp-form-grid two-columns">
-            <el-form-item label="启动命令" required
-              ><el-input v-model="form.command" placeholder="例如：npx"
+            <el-form-item :label="t('admin.mcp.command')" required
+              ><el-input v-model="form.command" :placeholder="t('admin.mcp.commandHint')"
             /></el-form-item>
-            <el-form-item label="工作目录"
+            <el-form-item :label="t('admin.mcp.directory')"
               ><el-input
                 v-model="form.cwd"
-                placeholder="可选，例如：/opt/mcp-server"
+                :placeholder="t('admin.mcp.directoryHint')"
             /></el-form-item>
           </div>
-          <el-form-item label="命令参数"
+          <el-form-item :label="t('admin.mcp.args')"
             ><el-input
               v-model="form.argsText"
               type="textarea"
               :rows="3"
-              placeholder="每行一个参数，例如：&#10;-y&#10;@acme/mcp-server"
+              :placeholder="t('admin.mcp.argsExample')"
             />
             <div class="mcp-form-help">
-              stdio
-              服务由后端启动本机进程。只应使用已审查的内部命令；填写完成后点击下方“发现工具”。
+              {{ t('admin.mcp.stdioHelp') }}
             </div></el-form-item
           >
         </template>
         <el-form-item
-          :label="form.authType === 'none' ? '服务密钥（可选）' : '认证密钥'"
+          :label="form.authType === 'none' ? t('admin.mcp.key') : t('admin.mcp.authKey')"
         >
           <el-input
             v-model="form.secret"
@@ -879,8 +876,8 @@ onMounted(() => {
             autocomplete="new-password"
             :placeholder="
               isEditing && selectedService?.secretConfigured
-                ? '已配置密钥，留空表示保持不变'
-                : '仅保存密文，不会回显'
+                ? t('admin.mcp.keepKey')
+                : t('admin.mcp.encrypted')
             "
           />
         </el-form-item>
@@ -890,15 +887,15 @@ onMounted(() => {
             plain
             :loading="formToolsLoading"
             @click="discoverFormTools"
-            >连接并发现 MCP 工具</el-button
-          ><span>发现仅使用当前表单中的连接参数，不会创建或修改服务。</span>
+            >{{ t('admin.mcp.discoverAction') }}</el-button
+          ><span>{{ t('admin.mcp.discoverHint') }}</span>
         </div>
 
         <div class="mcp-form-section-heading">
-          <strong>运行策略</strong><span>配置调用限制和工具访问范围</span>
+          <strong>{{ t('admin.mcp.policy') }}</strong><span>{{ t('admin.mcp.limits') }}</span>
         </div>
         <div class="mcp-form-grid two-columns">
-          <el-form-item label="请求超时（毫秒）"
+          <el-form-item :label="t('admin.mcp.timeout')"
             ><el-input-number
               v-model="form.timeoutMs"
               :min="1000"
@@ -906,7 +903,7 @@ onMounted(() => {
               :step="1000"
               class="mcp-full-width"
           /></el-form-item>
-          <el-form-item label="最大并发调用"
+          <el-form-item :label="t('admin.mcp.concurrency')"
             ><el-input-number
               v-model="form.maxConcurrency"
               :min="1"
@@ -915,24 +912,23 @@ onMounted(() => {
           /></el-form-item>
         </div>
         <div class="mcp-form-help">
-          MCP 服务保存后默认启用并信任，允许 AI 自动调用已加入白名单的只读工具。
+          {{ t('admin.mcp.trustHint') }}
         </div>
         <div class="mcp-tools-discovery-note">
-          <strong>如何获取工具？</strong>
-          编辑已启用的服务时会自动读取工具目录，并保留已保存的选项；新增服务或修改连接参数后，请点击“发现工具”。系统通过
-          MCP 的
+          <strong>{{ t('admin.mcp.howTo') }}</strong>
+          {{ t('admin.mcp.howToStart') }}
           <code>tools/list</code>
-          获取工具名，避免手工输入错误。服务已保存后，也可以在列表点击“工具”重新查看目录。
+          {{ t('admin.mcp.howToEnd') }}
         </div>
         <div class="mcp-form-grid two-columns mcp-tools-policy-grid">
-          <el-form-item label="允许的工具（服务白名单）">
+          <el-form-item :label="t('admin.mcp.allow')">
             <el-select
               class="mcp-full-width"
               multiple
               filterable
               clearable
               :model-value="selectedToolNames(form.allowedToolsText)"
-              placeholder="先发现工具，再选择允许调用的工具"
+              :placeholder="t('admin.mcp.allowHint')"
               @update:model-value="
                 setSelectedToolNames('allowedToolsText', $event)
               "
@@ -944,22 +940,22 @@ onMounted(() => {
                 :value="tool.name"
                 ><span>{{ tool.name }}</span
                 ><small class="mcp-tool-option-description">{{
-                  tool.description || "无工具说明"
+                  tool.description || t('admin.mcp.noDescription')
                 }}</small></el-option
               >
             </el-select>
             <div class="mcp-form-help">
-              仅选择业务允许调用的工具。留空表示服务级不限制；生产环境建议始终使用明确白名单。
+              {{ t('admin.mcp.allowHelp') }}
             </div>
           </el-form-item>
-          <el-form-item label="阻止的工具（服务黑名单）">
+          <el-form-item :label="t('admin.mcp.block')">
             <el-select
               class="mcp-full-width"
               multiple
               filterable
               clearable
               :model-value="selectedToolNames(form.blockedToolsText)"
-              placeholder="先发现工具，再选择禁止调用的工具"
+              :placeholder="t('admin.mcp.blockHint')"
               @update:model-value="
                 setSelectedToolNames('blockedToolsText', $event)
               "
@@ -971,20 +967,20 @@ onMounted(() => {
                 :value="tool.name"
                 ><span>{{ tool.name }}</span
                 ><small class="mcp-tool-option-description">{{
-                  tool.description || "无工具说明"
+                  tool.description || t('admin.mcp.noDescription')
                 }}</small></el-option
               >
             </el-select>
             <div class="mcp-form-help">
-              黑名单优先于白名单；将写入、删除、发送消息等工具加入这里。
+              {{ t('admin.mcp.blockHelp') }}
             </div>
           </el-form-item>
         </div>
       </el-form>
       <template #footer
-        ><el-button @click="dialogVisible = false">取消</el-button
+        ><el-button @click="dialogVisible = false">{{ t('admin.cancel') }}</el-button
         ><el-button type="primary" :loading="saving" @click="saveService"
-          >保存配置</el-button
+          >{{ t('admin.mcp.save') }}</el-button
         ></template
       >
     </el-dialog>
@@ -992,7 +988,7 @@ onMounted(() => {
     <el-dialog
       v-model="toolsVisible"
       :title="
-        selectedService ? `工具目录 · ${selectedService.name}` : '工具目录'
+        selectedService ? t('admin.mcp.catalogTitle', { name: selectedService.name }) : t('admin.mcp.catalog')
       "
       width="min(92vw, 680px)"
       class="mcp-tools-dialog"
@@ -1001,13 +997,13 @@ onMounted(() => {
         <div v-if="!toolsLoading && selectedTools.length" class="mcp-tools-overview">
           <span class="mcp-tools-overview-icon"><el-icon><Tools /></el-icon></span>
           <span>
-            <strong>{{ selectedTools.length }} 个可用工具</strong>
-            <small>查看工具能力说明及调用参数结构</small>
+            <strong>{{ t('admin.mcp.availableTools', { count: formatNumber(selectedTools.length) }) }}</strong>
+            <small>{{ t('admin.mcp.catalogHint') }}</small>
           </span>
         </div>
         <el-empty
           v-if="!toolsLoading && !selectedTools.length"
-          description="未发现可用工具"
+          :description="t('admin.mcp.noTools')"
           :image-size="60"
         />
         <div
@@ -1023,25 +1019,25 @@ onMounted(() => {
                 type="success"
                 size="small"
                 effect="plain"
-              >可用</el-tag>
+              >{{ t('admin.mcp.available') }}</el-tag>
             </div>
-            <p>{{ tool.description || "该工具未提供说明" }}</p>
+            <p>{{ tool.description || t('admin.mcp.missingDescription') }}</p>
             <el-tag
               v-if="toolCatalogByName[tool.name]?.schemaValid === false"
               type="danger"
               size="small"
               effect="light"
-            >Schema 无效：{{ (toolCatalogByName[tool.name].schemaErrors || []).join("；") }}</el-tag>
+            >{{ t('admin.mcp.invalidSchema') }}{{ (toolCatalogByName[tool.name].schemaErrors || []).join(t('admin.mcp.errorSeparator')) }}</el-tag>
             <el-tag
               v-else-if="toolCatalogByName[tool.name]?.active === false"
               type="info"
               size="small"
               effect="plain"
-            >已失效</el-tag>
+            >{{ t('admin.mcp.expired') }}</el-tag>
             <div
               v-if="toolCatalogByName[tool.name]?.capabilityText"
               class="mcp-tool-capability"
-              ><span>AI 能力索引</span><p>{{
+              ><span>{{ t('admin.mcp.index') }}</span><p>{{
                 toolCatalogByName[tool.name].capabilityText
               }}</p></div
             >
@@ -1054,25 +1050,25 @@ onMounted(() => {
               plain
               type="primary"
               @click="showToolSchema(tool)"
-            >查看参数</el-button>
-            <el-tag v-else size="small" effect="plain">无参数</el-tag>
+            >{{ t('admin.mcp.showParams') }}</el-button>
+            <el-tag v-else size="small" effect="plain">{{ t('admin.mcp.noParams') }}</el-tag>
           </div>
         </div>
       </div>
       <template #footer
-        ><el-button @click="toolsVisible = false">关闭</el-button></template
+        ><el-button @click="toolsVisible = false">{{ t('admin.close') }}</el-button></template
       >
     </el-dialog>
 
     <el-dialog
       v-model="toolSchemaVisible"
-      :title="selectedTool ? `工具参数 · ${selectedTool.name}` : '工具参数'"
+      :title="selectedTool ? t('admin.mcp.paramsTitle', { name: selectedTool.name }) : t('admin.mcp.params')"
       width="min(92vw, 680px)"
       class="mcp-tool-schema-dialog"
     >
       <div v-if="selectedTool" class="mcp-tool-schema-content">
         <p class="mcp-tool-schema-description">
-          {{ selectedTool.description || "该工具未提供说明" }}
+          {{ selectedTool.description || t('admin.mcp.missingDescription') }}
         </p>
         <pre class="mcp-tool-schema-pre">{{
           formatToolSchema(selectedTool.inputSchema)
@@ -1080,9 +1076,51 @@ onMounted(() => {
       </div>
       <template #footer
         ><el-button @click="toolSchemaVisible = false"
-          >关闭</el-button
+          >{{ t('admin.close') }}</el-button
         ></template
       >
     </el-dialog>
   </section>
 </template>
+
+<style scoped>
+@media (max-width: 700px) {
+  .system-list-page, .mcp-table-wrapper, .system-list-page-toolbar { min-width: 0; max-width: 100%; }
+  .mcp-list-toolbar .mcp-filter-actions {
+    display: flex;
+    flex-wrap: wrap;
+    min-width: 0;
+    width: 100%;
+    gap: 10px;
+  }
+  .system-filter-actions > :is(.el-input, .el-select) { flex: 1 1 100%; width: 100%; min-width: 0; }
+  .mcp-list-toolbar .mcp-filter-actions > .el-button {
+    box-sizing: border-box;
+    flex: 1 0 auto;
+    min-width: 0;
+    max-width: 100%;
+    height: auto;
+    min-height: 44px;
+    margin: 0;
+    padding: 10px 12px;
+    white-space: normal;
+  }
+  .mcp-filter-actions > .el-button :deep(span) {
+    min-width: 0;
+    line-height: 1.4;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .mcp-list-heading h2, .mcp-form-section-heading, .mcp-tool-title-row { white-space: normal; overflow-wrap: anywhere; flex-wrap: wrap; }
+  .mcp-form-grid.two-columns { grid-template-columns: minmax(0, 1fr); }
+  .system-pagination { max-width: 100%; overflow-x: auto; flex-wrap: wrap; }
+  :deep(.el-table) { max-width: 100%; }
+  :deep(.el-checkbox) { height: auto; white-space: normal; }
+}
+@media (max-width: 700px) {
+  .mcp-form-help, .mcp-tools-discovery-note, .mcp-tool-item { overflow-wrap: anywhere; }
+  .mcp-tool-item, .mcp-discover-row, .mcp-tool-action { flex-wrap: wrap; }
+  .mcp-tool-content { min-width: 0; }
+  .mcp-discover-row :deep(.el-button) { white-space: normal; height: auto; }
+}
+</style>

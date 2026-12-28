@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import projectOverview from './content/project-overview.md?raw';
 import knowledgeBaseIngestion from './content/knowledge-base-ingestion.md?raw';
 import knowledgeBaseRetrieval from './content/knowledge-base-retrieval.md?raw';
@@ -20,97 +21,97 @@ import ragEvaluationTutorial from './content/rag-evaluation-tutorial.md?raw';
 import scoringSystem from './content/scoring-system.md?raw';
 import codeBusinessQa from './content/code-business-qa.md?raw';
 import agentSecurity from './content/agent-security.md?raw';
-import { glossaryMarkdown } from './glossary';
-import { enumerationMarkdown } from './enumerations';
+import { buildGlossaryMarkdown, glossaryMarkdown } from './glossary';
+import { buildEnumerationMarkdown, enumerationMarkdown } from './enumerations';
 
 const reviewedAt = '2026-08-17';
 
 export const documentationCategories = [
-  { key: 'overview', label: '项目导览' },
-  { key: 'ai-qa', label: '智能问答' },
-  { key: 'memory', label: '上下文与记忆' },
-  { key: 'documents', label: '文档处理' },
-  { key: 'graph', label: '知识图谱' },
-  { key: 'observability', label: '可观测性' },
+  { key: 'overview', get label() { return t('content.guide.overview'); } },
+  { key: 'ai-qa', get label() { return t('content.guide.qa'); } },
+  { key: 'memory', get label() { return t('content.guide.contextMemory'); } },
+  { key: 'documents', get label() { return t('content.guide.processing'); } },
+  { key: 'graph', get label() { return t('content.guide.graph'); } },
+  { key: 'observability', get label() { return t('content.guide.observability'); } },
 ];
 
 export const documentationItems = [
   {
     slug: 'project-overview',
-    title: '项目流程图总览',
+    get title() { return t('content.guide.overviewTitle'); },
     category: 'overview',
-    summary: '用一张总流程图了解知识库、代码库和问答链路，并通过叶子节点跳转到相关专题菜单。',
-    tags: ['流程图', '架构', '入门'],
+    get summary() { return t('content.guide.overviewSummary'); },
+    get tags() { return [t('content.guide.diagram'), t('content.guide.architecture'), t('content.guide.intro')]; },
     relatedCode: ['knowledge-hub-frontend/src', 'knowledge-hub-backend/src'],
     lastReviewed: reviewedAt,
     content: projectOverview,
   },
   {
     slug: 'knowledge-base-ingestion',
-    title: '知识库入库构建流程',
+    get title() { return t('content.guide.ingestionTitle'); },
     category: 'overview',
-    summary: '从文档上传、解析、切片到向量、关键词和图谱索引构建。',
-    tags: ['知识库', '入库', '解析', '索引', '流程图'],
+    get summary() { return t('content.guide.ingestionSummary'); },
+    get tags() { return [t('content.guide.knowledge'), t('content.guide.ingestion'), t('content.guide.parsing'), t('content.guide.index'), t('content.guide.diagram')]; },
     relatedCode: ['knowledge-hub-backend/src/document', 'knowledge-hub-backend/src/pipeline'],
     lastReviewed: reviewedAt,
     content: knowledgeBaseIngestion,
   },
   {
     slug: 'knowledge-base-retrieval',
-    title: '知识库检索流程',
+    get title() { return t('content.guide.retrievalTitle'); },
     category: 'overview',
-    summary: '从问题改写、混合检索和权限过滤到引用证据与流式回答。',
-    tags: ['知识库', '检索', 'RAG', '混合检索', '流程图'],
+    get summary() { return t('content.guide.retrievalSummary'); },
+    get tags() { return [t('content.guide.knowledge'), t('content.guide.retrieval'), 'RAG', t('content.guide.hybrid'), t('content.guide.diagram')]; },
     relatedCode: ['knowledge-hub-backend/src/retrieval', 'knowledge-hub-backend/src/pipeline'],
     lastReviewed: reviewedAt,
     content: knowledgeBaseRetrieval,
   },
   {
     slug: 'code-repository-ingestion',
-    title: '代码库入库构建流程',
+    get title() { return t('content.guide.codeIngestionTitle'); },
     category: 'overview',
-    summary: '从 Git 同步、静态解析到符号、关系和多来源业务词索引。',
-    tags: ['代码库', '同步', '静态解析', '业务词', '流程图'],
+    get summary() { return t('content.guide.codeIngestionSummary'); },
+    get tags() { return [t('content.guide.repository'), t('content.guide.sync'), t('content.guide.static'), t('content.guide.terms'), t('content.guide.diagram')]; },
     relatedCode: ['knowledge-hub-backend/src/code', 'knowledge-hub-backend/src/code/code-sync.service.ts'],
     lastReviewed: reviewedAt,
     content: codeRepositoryIngestion,
   },
   {
     slug: 'code-repository-retrieval',
-    title: '代码库检索流程',
+    get title() { return t('content.guide.codeRetrievalTitle'); },
     category: 'overview',
-    summary: '从仓库选择、符号评分到静态调用链和源码证据回答。',
-    tags: ['代码库', '符号检索', '评分', '调用链', '流程图'],
+    get summary() { return t('content.guide.codeRetrievalSummary'); },
+    get tags() { return [t('content.guide.repository'), t('content.guide.symbol'), t('content.guide.scores'), t('content.guide.chain'), t('content.guide.diagram')]; },
     relatedCode: ['knowledge-hub-backend/src/code', 'knowledge-hub-backend/src/retrieval/document-ask.service.ts'],
     lastReviewed: reviewedAt,
     content: codeRepositoryRetrieval,
   },
   {
     slug: 'glossary',
-    title: '英文术语字典',
+    get title() { return t('content.guide.glossary'); },
     category: 'overview',
-    summary: '集中解释文档中的英文缩写、技术术语及其在当前项目中的用途。',
-    tags: ['术语', '字典', '英文缩写', '入门'],
+    get summary() { return t('content.guide.glossarySummary'); },
+    get tags() { return [t('content.guide.term'), t('content.guide.dictionary'), t('content.guide.abbreviation'), t('content.guide.intro')]; },
     relatedCode: ['knowledge-hub-frontend/src/docs/glossary.js'],
     lastReviewed: reviewedAt,
-    content: glossaryMarkdown,
+    get content() { return buildGlossaryMarkdown(t); },
   },
   {
     slug: 'enumerations',
-    title: '枚举值字典',
+    get title() { return t('content.guide.enums'); },
     category: 'overview',
-    summary: '按字段解释接口参数、检索计划、状态和错误原因等固定取值。',
-    tags: ['枚举', '参数', '状态', 'mode', 'auto', 'hybrid', 'graph', 'agentic'],
+    get summary() { return t('content.guide.enumSummary'); },
+    get tags() { return [t('content.guide.enum'), t('content.guide.parameters'), t('content.guide.status'), 'mode', 'auto', 'hybrid', 'graph', 'agentic']; },
     relatedCode: ['knowledge-hub-frontend/src/docs/enumerations.js'],
     lastReviewed: reviewedAt,
-    content: enumerationMarkdown,
+    get content() { return buildEnumerationMarkdown(t); },
   },
   {
     slug: 'ask-sse-flow',
-    title: '智能问答 SSE 完整链路',
+    get title() { return t('content.guide.sseTitle'); },
     category: 'ai-qa',
-    summary: '从 GET /chat/ask/sse 到检索、生成、持久化和记忆更新的完整流程。',
-    tags: ['SSE', 'RAG', '检索', '流式回答'],
+    get summary() { return t('content.guide.sseSummary'); },
+    get tags() { return ['SSE', 'RAG', t('content.guide.retrieval'), t('content.guide.stream')]; },
     relatedCode: [
       'knowledge-hub-backend/src/chat/chat.controller.ts',
       'knowledge-hub-backend/src/retrieval/document-ask.service.ts',
@@ -120,10 +121,10 @@ export const documentationItems = [
   },
   {
     slug: 'agent-security',
-    title: 'Agent 安全与可靠性',
+    get title() { return t('content.guide.securityTitle'); },
     category: 'ai-qa',
-    summary: '身份权限、Prompt Injection、防越权检索、工具预算、输出脱敏、代码库隔离和审计链路。',
-    tags: ['Agent', '安全', 'Prompt Injection', 'RBAC', '审计'],
+    get summary() { return t('content.guide.securitySummary'); },
+    get tags() { return ['Agent', t('content.guide.security'), 'Prompt Injection', 'RBAC', t('content.guide.audit')]; },
     relatedCode: [
       'knowledge-hub-backend/src/security',
       'knowledge-hub-backend/src/retrieval/agentic',
@@ -134,10 +135,10 @@ export const documentationItems = [
   },
   {
     slug: 'ask-sse-nodes',
-    title: '智能问答流程节点详解',
+    get title() { return t('content.guide.nodeTitle'); },
     category: 'ai-qa',
-    summary: '逐节点说明 SSE 问答链路的职责、输入输出、异常边界和代码位置。',
-    tags: ['SSE', '流程节点', 'RAG', '检索', '源码定位'],
+    get summary() { return t('content.guide.nodeSummary'); },
+    get tags() { return ['SSE', t('content.guide.node'), 'RAG', t('content.guide.retrieval'), t('content.guide.source')]; },
     relatedCode: [
       'knowledge-hub-backend/src/retrieval/document-ask.service.ts',
       'knowledge-hub-backend/src/chat/chat.service.ts',
@@ -147,10 +148,10 @@ export const documentationItems = [
   },
   {
     slug: 'code-business-qa',
-    title: '代码业务问答',
+    get title() { return t('content.guide.businessTitle'); },
     category: 'ai-qa',
-    summary: '用代码证据回答业务问题，并展示可点击的静态调用链和源码片段。',
-    tags: ['代码问答', '调用链', 'Java', 'Vue', 'React', 'TypeScript', 'Node'],
+    get summary() { return t('content.guide.businessSummary'); },
+    get tags() { return [t('content.guide.codeQa'), t('content.guide.chain'), 'Java', 'Vue', 'React', 'TypeScript', 'Node']; },
     relatedCode: [
       'knowledge-hub-backend/src/code',
       'knowledge-hub-backend/src/retrieval/document-ask.service.ts',
@@ -161,10 +162,10 @@ export const documentationItems = [
   },
   {
     slug: 'ask-context-memory',
-    title: '智能问答中的上下文与记忆',
+    get title() { return t('content.guide.memoryTitle'); },
     category: 'memory',
-    summary: '集中查看问答前加载、提示词注入、回答后更新和全部记忆模型实现。',
-    tags: ['智能问答', '上下文', '短时记忆', '长期记忆', '提示词'],
+    get summary() { return t('content.guide.memorySummary'); },
+    get tags() { return [t('content.guide.qa'), t('content.guide.context'), t('content.guide.short'), t('content.guide.long'), t('content.guide.prompt')]; },
     relatedCode: [
       'knowledge-hub-backend/src/conversation-context',
       'knowledge-hub-backend/src/memory',
@@ -174,50 +175,50 @@ export const documentationItems = [
   },
   {
     slug: 'conversation-context-compression',
-    title: '多轮会话上下文压缩',
+    get title() { return t('content.guide.compressionTitle'); },
     category: 'memory',
-    summary: '滚动摘要、Token 预算、问题改写和前端压缩状态的工作方式。',
-    tags: ['上下文压缩', 'Token', '滚动摘要'],
+    get summary() { return t('content.guide.compressionSummary'); },
+    get tags() { return [t('content.guide.compression'), 'Token', t('content.guide.rolling')]; },
     relatedCode: ['knowledge-hub-backend/src/conversation-context'],
     lastReviewed: reviewedAt,
     content: conversationContextCompression,
   },
   {
     slug: 'short-term-memory',
-    title: '会话短时记忆',
+    get title() { return t('content.guide.shortTitle'); },
     category: 'memory',
-    summary: 'Redis 短时记忆的数据结构、召回、写入、过期和降级策略。',
-    tags: ['Redis', '短时记忆', '会话'],
+    get summary() { return t('content.guide.shortSummary'); },
+    get tags() { return ['Redis', t('content.guide.short'), t('content.guide.session')]; },
     relatedCode: ['knowledge-hub-backend/src/short-term-memory'],
     lastReviewed: reviewedAt,
     content: shortTermMemory,
   },
   {
     slug: 'document-upload-tasks',
-    title: '文档上传任务',
+    get title() { return t('content.guide.tasksTitle'); },
     category: 'documents',
-    summary: '上传任务的生命周期、刷新恢复、失败重试和记录清理。',
-    tags: ['上传任务', '重试', '状态'],
+    get summary() { return t('content.guide.tasksSummary'); },
+    get tags() { return [t('content.guide.uploads'), t('content.guide.retry'), t('content.guide.status')]; },
     relatedCode: ['knowledge-hub-backend/src/document'],
     lastReviewed: reviewedAt,
     content: documentUploadTasks,
   },
   {
     slug: 'upload-parse-flow',
-    title: '上传与解析全链路',
+    get title() { return t('content.guide.uploadTitle'); },
     category: 'documents',
-    summary: '文件校验、对象存储、正文解析和文档数据落库流程。',
-    tags: ['文件上传', '解析', 'RustFS'],
+    get summary() { return t('content.guide.uploadSummary'); },
+    get tags() { return [t('content.guide.upload'), t('content.guide.parsing'), 'RustFS']; },
     relatedCode: ['knowledge-hub-backend/src/document/document.service.ts'],
     lastReviewed: reviewedAt,
     content: uploadParseFlow,
   },
   {
     slug: 'document-publish-flow',
-    title: '文档发布与索引构建',
+    get title() { return t('content.guide.publishTitle'); },
     category: 'documents',
-    summary: '从发布状态更新、消息投递到 RAG、全文检索和知识图谱索引构建。',
-    tags: ['文档发布', '索引构建', 'RabbitMQ', 'RAG', '知识图谱', '流程图'],
+    get summary() { return t('content.guide.publishSummary'); },
+    get tags() { return [t('content.guide.publish'), t('content.guide.indexing'), 'RabbitMQ', 'RAG', t('content.guide.graph'), t('content.guide.diagram')]; },
     relatedCode: [
       'knowledge-hub-backend/src/document/document.service.ts',
       'knowledge-hub-backend/src/mq',
@@ -228,40 +229,40 @@ export const documentationItems = [
   },
   {
     slug: 'parser-markdown-conversion',
-    title: '解析器 Markdown 转换',
+    get title() { return t('content.guide.markdownTitle'); },
     category: 'documents',
-    summary: '不同文件类型如何转换成统一 Markdown，并处理图片与表格。',
-    tags: ['Markdown', '解析器', '图片'],
+    get summary() { return t('content.guide.markdownSummary'); },
+    get tags() { return ['Markdown', t('content.guide.parser'), t('content.guide.image')]; },
     relatedCode: ['knowledge-hub-backend/src/parser'],
     lastReviewed: reviewedAt,
     content: parserMarkdownConversion,
   },
   {
     slug: 'mineru-integration-plan',
-    title: 'MinerU 解析集成',
+    get title() { return t('content.guide.minerTitle'); },
     category: 'documents',
-    summary: 'MinerU 文档解析服务的调用边界、部署方式和降级方案。',
-    tags: ['MinerU', 'PDF', '文档解析'],
+    get summary() { return t('content.guide.minerSummary'); },
+    get tags() { return ['MinerU', 'PDF', t('content.guide.documentParsing')]; },
     relatedCode: ['knowledge-hub-backend/src/parser'],
     lastReviewed: reviewedAt,
     content: mineruIntegrationPlan,
   },
   {
     slug: 'neo4j-kg-integration',
-    title: 'Neo4j 知识图谱集成',
+    get title() { return t('content.guide.neoTitle'); },
     category: 'graph',
-    summary: '知识图谱的实体关系、写入流程、查询和检索融合方式。',
-    tags: ['Neo4j', '知识图谱', 'Graph RAG'],
+    get summary() { return t('content.guide.neoSummary'); },
+    get tags() { return ['Neo4j', t('content.guide.graph'), 'Graph RAG']; },
     relatedCode: ['knowledge-hub-backend/src/graph'],
     lastReviewed: reviewedAt,
     content: neo4jKgIntegration,
   },
   {
     slug: 'semantic-vector-retrieval',
-    title: '语义检索与关键词检索',
+    get title() { return t('content.guide.semanticTitle'); },
     category: 'ai-qa',
-    summary: '解释语义检索与 BM25 关键词检索的区别、ES 查询实现、权限过滤、融合排序和降级策略。',
-    tags: ['语义检索', '关键词检索', 'BM25', 'Embedding', 'Elasticsearch', 'RAG'],
+    get summary() { return t('content.guide.semanticSummary'); },
+    get tags() { return [t('content.guide.semantic'), t('content.guide.keywords'), 'BM25', 'Embedding', 'Elasticsearch', 'RAG']; },
     relatedCode: [
       'knowledge-hub-backend/src/pipeline/embedding.service.ts',
       'knowledge-hub-backend/src/pipeline/vector-index.service.ts',
@@ -272,10 +273,10 @@ export const documentationItems = [
   },
   {
     slug: 'scoring-system',
-    title: '项目评分体系详解',
+    get title() { return t('content.guide.scoresTitle'); },
     category: 'observability',
-    summary: '集中解释检索、回答、记忆、文档识别和 RAG 评估中的全部分数与计算边界。',
-    tags: ['评分', '相关度', '置信度', 'RRF', '记忆', 'LangFuse', '评估'],
+    get summary() { return t('content.guide.scoresSummary'); },
+    get tags() { return [t('content.guide.scores'), t('content.guide.relevance'), t('content.guide.confidence'), 'RRF', t('content.guide.memory'), 'LangFuse', t('content.guide.evaluation')]; },
     relatedCode: [
       'knowledge-hub-backend/src/retrieval',
       'knowledge-hub-backend/src/memory',
@@ -286,20 +287,20 @@ export const documentationItems = [
   },
   {
     slug: 'langfuse-evaluation',
-    title: 'LangFuse 观测与评估',
+    get title() { return t('content.guide.langfuseTitle'); },
     category: 'observability',
-    summary: '问答 Trace、Span、自动评分与人工反馈闭环。',
-    tags: ['LangFuse', '评估', '可观测性'],
+    get summary() { return t('content.guide.langfuseSummary'); },
+    get tags() { return ['LangFuse', t('content.guide.evaluation'), t('content.guide.observability')]; },
     relatedCode: ['knowledge-hub-backend/src/observability'],
     lastReviewed: reviewedAt,
     content: langfuseEvaluation,
   },
   {
     slug: 'rag-evaluation-tutorial',
-    title: 'RAG 评估手把手教程',
+    get title() { return t('content.guide.ragTitle'); },
     category: 'observability',
-    summary: '从黄金用例、Langfuse 实验到发布门禁、线上反馈回流的可执行评估指南。',
-    tags: ['RAG', '评估', '黄金集', 'Langfuse', 'LLM Judge', '发布门禁'],
+    get summary() { return t('content.guide.ragSummary'); },
+    get tags() { return ['RAG', t('content.guide.evaluation'), t('content.guide.golden'), 'Langfuse', 'LLM Judge', t('content.guide.gate')]; },
     relatedCode: [
       'knowledge-hub-backend/evals/rag-golden.jsonl',
       'knowledge-hub-backend/scripts/run-rag-evaluation.js',
@@ -343,7 +344,12 @@ export function searchDocumentation(query) {
     .map((item) => {
       const title = item.title.toLocaleLowerCase('zh-CN');
       const tags = item.tags.join(' ').toLocaleLowerCase('zh-CN');
-      const body = item.content.toLocaleLowerCase('zh-CN');
+      // Keep the original reference text searchable when the UI switches languages.
+      const original = item.slug === 'glossary' ? glossaryMarkdown
+        : item.slug === 'enumerations' ? enumerationMarkdown : '';
+      const content = item.content;
+      const body = (original && original !== content ? `${content}\n${original}` : content)
+        .toLocaleLowerCase('zh-CN');
       const matches = keywords.filter(
         (keyword) => title.includes(keyword) || tags.includes(keyword) || body.includes(keyword),
       );

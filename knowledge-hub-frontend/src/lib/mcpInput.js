@@ -1,3 +1,4 @@
+import { t, formatNumber } from '../i18n';
 export function toMcpFormValue(field, value) {
   if (value == null) return '';
   if (
@@ -22,40 +23,40 @@ export function createMcpFormValues(request, previousValues = {}) {
 
 export function getMcpFieldError(field, value) {
   const empty = value == null || value === '';
-  if (field.required && empty) return `请填写${field.label}`;
+  if (field.required && empty) return t('content.input.missing', { name: field.label });
   if (empty) return '';
 
   if (field.type === 'array' || field.type === 'object') {
     try {
       const parsed = typeof value === 'string' ? JSON.parse(value) : value;
       if (field.type === 'array' && !Array.isArray(parsed)) {
-        return `${field.label}需要填写 JSON 数组`;
+        return t('content.input.expectArray', { name: field.label });
       }
       if (
         field.type === 'object' &&
         (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
       ) {
-        return `${field.label}需要填写 JSON 对象`;
+        return t('content.input.expectObject', { name: field.label });
       }
     } catch {
-      return `${field.label}必须是合法 JSON`;
+      return t('content.input.json', { name: field.label });
     }
   }
 
   if (typeof value === 'string') {
     if (field.minLength != null && value.length < field.minLength) {
-      return `${field.label}长度不能少于 ${field.minLength}`;
+      return t('content.input.minLength', { name: field.label, limit: formatNumber(field.minLength) });
     }
     if (field.maxLength != null && value.length > field.maxLength) {
-      return `${field.label}长度不能超过 ${field.maxLength}`;
+      return t('content.input.maxLength', { name: field.label, limit: formatNumber(field.maxLength) });
     }
     if (field.pattern) {
       try {
         if (!new RegExp(field.pattern).test(value)) {
-          return `${field.label}格式不正确`;
+          return t('content.input.format', { name: field.label });
         }
       } catch {
-        return `${field.label}的校验规则无效，请联系管理员`;
+        return t('content.input.rule', { name: field.label });
       }
     }
   }

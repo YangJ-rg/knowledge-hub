@@ -1,4 +1,5 @@
 <script setup>
+import { t, locale, formatDate, formatNumber } from '../i18n';
 import { useLatestRequest, requestJson as fetchJson } from '../lib/requests';
 import { GraphChart } from 'echarts/charts';
 import { LegendComponent, TooltipComponent } from 'echarts/components';
@@ -22,41 +23,42 @@ import {
 } from '@element-plus/icons-vue';
 import GraphInsights from '../components/GraphInsights.vue';
 import AppHeader from '../components/AppHeader.vue';
+import { categoryDisplayName } from '../lib/documentCategory';
 import { fetchCurrentAccess } from '../lib/moduleAccess.js';
 
 use([CanvasRenderer, GraphChart, LegendComponent, TooltipComponent]);
 
-const sidebarItems = [
-  { key: 'global', label: '全局图谱', icon: Share },
-  { key: 'nodes', label: '节点管理', icon: Connection },
-];
-const sidebarKeys = new Set(sidebarItems.map((item) => item.key));
+const sidebarItems = computed(() => [
+  { key: 'global', label: t('core.graph.global'), icon: Share },
+  { key: 'nodes', label: t('core.graph.nodes'), icon: Connection },
+]);
+const sidebarKeys = new Set(sidebarItems.value.map((item) => item.key));
 const insights = ref(null);
 const currentAccess = ref({ permissionCodes: [], isSystemAdmin: false });
 const visibleSidebarItems = computed(() => {
-  if (currentAccess.value.isSystemAdmin) return sidebarItems;
+  if (currentAccess.value.isSystemAdmin) return sidebarItems.value;
   const permissions = currentAccess.value.permissionCodes || [];
-  return sidebarItems.filter((item) => item.key === 'global'
+  return sidebarItems.value.filter((item) => item.key === 'global'
     ? permissions.includes('graph:global_view') || permissions.includes('graph:read')
     : permissions.includes('graph:node_view') || permissions.includes('graph:read'));
 });
 
-const nodeTypeOptions = [
-  { value: '', label: '全部' },
-  { value: 'document', label: '文档' },
-  { value: 'knowledge', label: '知识点' },
-  { value: 'tag', label: '标签' },
-  { value: 'category', label: '业务分类' },
-  { value: 'code_repository', label: '代码库' },
-  { value: 'code_file', label: '代码文件' },
-  { value: 'code_symbol', label: '代码符号' },
-];
+const nodeTypeOptions = computed(() => [
+  { value: '', label: t('core.graph.all') },
+  { value: 'document', label: t('core.graph.document') },
+  { value: 'knowledge', label: t('core.graph.knowledge') },
+  { value: 'tag', label: t('core.graph.tag') },
+  { value: 'category', label: t('core.graph.category') },
+  { value: 'code_repository', label: t('core.graph.repository') },
+  { value: 'code_file', label: t('core.graph.file') },
+  { value: 'code_symbol', label: t('core.graph.symbol') },
+]);
 
-const graphSourceOptions = [
-  { value: 'all', label: '全部图谱' },
-  { value: 'document', label: '文档图谱' },
-  { value: 'code', label: '代码图谱' },
-];
+const graphSourceOptions = computed(() => [
+  { value: 'all', label: t('core.graph.allGraphs') },
+  { value: 'document', label: t('core.graph.documentGraph') },
+  { value: 'code', label: t('core.graph.codeGraph') },
+]);
 
 const graphRef = ref(null);
 let graphChart = null;
@@ -99,56 +101,56 @@ const graphData = ref({
 const statCards = computed(() => [
   {
     key: 'nodeTotal',
-    label: '节点总数',
+    label: t('core.graph.nodeTotal'),
     value: graphData.value.stats.nodeTotal,
     icon: Grid,
     tone: 'blue',
   },
   {
     key: 'relationshipTotal',
-    label: '关系总数',
+    label: t('core.graph.relationTotal'),
     value: graphData.value.stats.relationshipTotal,
     icon: Share,
     tone: 'green',
   },
   {
     key: 'documentNodes',
-    label: '文档节点',
+    label: t('core.graph.documentNodes'),
     value: graphData.value.stats.documentNodes,
     icon: Files,
     tone: 'blue',
   },
   {
     key: 'knowledgeNodes',
-    label: '知识点',
+    label: t('core.graph.knowledge'),
     value: graphData.value.stats.knowledgeNodes,
     icon: Collection,
     tone: 'mint',
   },
   {
     key: 'tagNodes',
-    label: '标签',
+    label: t('core.graph.tag'),
     value: graphData.value.stats.tagNodes,
     icon: PriceTag,
     tone: 'purple',
   },
   {
     key: 'categoryTotal',
-    label: '业务分类',
+    label: t('core.graph.category'),
     value: graphData.value.stats.categoryTotal,
     icon: Folder,
     tone: 'orange',
   },
   {
     key: 'codeRepositoryNodes',
-    label: '代码库',
+    label: t('core.graph.repository'),
     value: graphData.value.stats.codeRepositoryNodes,
     icon: Connection,
     tone: 'purple',
   },
   {
     key: 'codeSymbolNodes',
-    label: '代码符号',
+    label: t('core.graph.symbol'),
     value: graphData.value.stats.codeSymbolNodes,
     icon: Files,
     tone: 'mint',
@@ -223,7 +225,7 @@ async function loadGraph(signal) {
     if (!signal.aborted) renderGraph();
   } catch (err) {
     if (!signal.aborted) {
-      ElMessage.error(err instanceof Error ? err.message : '知识图谱加载失败');
+      ElMessage.error(err instanceof Error ? err.message : t('core.graph.loadError'));
     }
   } finally {
     if (!signal.aborted) loading.value = false;
@@ -248,7 +250,7 @@ async function loadNodes(signal) {
     nodeTotal.value = Number(payload.total ?? 0);
   } catch (err) {
     if (signal.aborted) return;
-    ElMessage.error(err instanceof Error ? err.message : '节点列表加载失败');
+    ElMessage.error(err instanceof Error ? err.message : t('core.graph.nodeError'));
   } finally {
     if (!signal.aborted) nodeLoading.value = false;
   }
@@ -258,10 +260,10 @@ async function syncCodeGraph() {
   try {
     codeGraphSyncing.value = true;
     await fetchJson('/api/graph/code/sync', { method: 'POST' });
-    ElMessage.success('代码图谱已同步');
+    ElMessage.success(t('core.graph.synced'));
     scheduleSearch();
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '代码图谱同步失败');
+    ElMessage.error(err instanceof Error ? err.message : t('core.graph.syncError'));
   } finally {
     codeGraphSyncing.value = false;
   }
@@ -320,12 +322,12 @@ function locateNode(row) {
 async function deleteNode(row) {
   try {
     await ElMessageBox.confirm(
-      `确定删除图谱节点「${row.name}」吗？该节点关联关系会一并删除。`,
-      '删除节点',
+      t('core.graph.confirmDelete', { name: row.name }),
+      t('core.graph.delete'),
       {
         type: 'warning',
-        confirmButtonText: '删除',
-        cancelButtonText: '取消',
+        confirmButtonText: t('core.delete'),
+        cancelButtonText: t('core.cancel'),
         confirmButtonClass: 'el-button--danger',
       },
     );
@@ -342,13 +344,13 @@ async function deleteNode(row) {
         type: row.type,
       }),
     });
-    ElMessage.success('节点已删除');
+    ElMessage.success(t('core.graph.deleted'));
     if (nodeRows.value.length === 1 && nodePage.value > 1) {
       nodePage.value -= 1;
     }
     scheduleSearch();
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '删除节点失败');
+    ElMessage.error(err instanceof Error ? err.message : t('core.graph.deleteError'));
   }
 }
 
@@ -387,13 +389,13 @@ function renderGraph() {
       extraCssText: 'max-width:min(360px,80vw);white-space:normal;overflow-wrap:anywhere;line-height:1.65;',
       formatter: ({ dataType, data }) => {
         const lines = dataType === 'edge'
-          ? [`${data.sourceName ?? data.source} → ${data.label} → ${data.targetName ?? data.target}`]
+          ? [`${data.sourceName ?? data.source} → ${data.label || t('core.graph.related')} → ${data.targetName ?? data.target}`]
           : [data.name, getNodeTypeLabel(data.type)];
         const evidence = data.evidence;
         if (evidence?.text) {
-          lines.push(`「${evidence.text}」`, [
-            evidence.title, evidence.page ? `第 ${evidence.page} 页` : '',
-            evidence.count > 1 ? `共 ${evidence.count} 条记录` : '',
+          lines.push(t('core.graph.quote', { text: evidence.text }), [
+            evidence.title, evidence.page ? t('core.graph.page', { page: formatNumber(evidence.page) }) : '',
+            evidence.count > 1 ? t('core.graph.records', { count: formatNumber(evidence.count) }) : '',
           ].filter(Boolean).join(' · '));
         }
         return lines.map(line => String(line).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')).join('<br/>');
@@ -405,7 +407,8 @@ function renderGraph() {
       itemWidth: 10,
       itemHeight: 10,
       textStyle: { color: '#667085', fontSize: 12 },
-      data: ['文档', '知识点', '标签', '业务分类', '代码库', '代码文件', '代码符号'],
+      data: nodeTypeOptions.value.slice(1).map(({ value }) => value),
+      formatter: getNodeTypeLabel,
     },
     series: [
       {
@@ -414,15 +417,7 @@ function renderGraph() {
         roam: true,
         draggable: true,
         focusNodeAdjacency: true,
-        categories: [
-          { name: '文档' },
-          { name: '知识点' },
-          { name: '标签' },
-          { name: '业务分类' },
-          { name: '代码库' },
-          { name: '代码文件' },
-          { name: '代码符号' },
-        ],
+        categories: nodeTypeOptions.value.slice(1).map(({ value }) => ({ name: value })),
         force: {
           repulsion: 360,
           edgeLength: [80, 170],
@@ -440,7 +435,7 @@ function renderGraph() {
           show: true,
           color: '#667085',
           fontSize: 11,
-          formatter: ({ data }) => data.label,
+          formatter: ({ data }) => data.label || t('core.graph.related'),
         },
         lineStyle: {
           color: '#aebbd0',
@@ -484,7 +479,7 @@ function toChartLink(link, nodes) {
     ...link,
     source: String(link.source),
     target: String(link.target),
-    label: String(link.label || '关联'),
+    label: String(link.label || ''),
     sourceName: source?.name,
     targetName: target?.name,
   };
@@ -530,7 +525,7 @@ function getNodeCategoryIndex(type) {
 }
 
 function getNodeTypeLabel(type) {
-  return nodeTypeOptions.find((item) => item.value === type)?.label ?? '知识点';
+  return nodeTypeOptions.value.find((item) => item.value === type)?.label ?? t('core.graph.knowledge');
 }
 
 function getNodeTagType(type) {
@@ -652,24 +647,11 @@ function exportGraph() {
   URL.revokeObjectURL(url);
 }
 
-function formatNumber(value) {
-  return Number(value ?? 0).toLocaleString('zh-CN');
-}
-
-function formatDate(value) {
-  if (!value) return '-';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '-';
-  return date.toLocaleString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
-
-
+watch(locale, () => {
+  // Keep the current graph layout and legend selections while changing labels.
+  graphChart?.setOption({ legend: { formatter: getNodeTypeLabel } });
+  resizeGraph();
+}, { flush: 'post' });
 
 function resizeGraph() {
   graphChart?.resize();
@@ -717,12 +699,14 @@ onUnmounted(() => {
 
     <el-container class="graph-workspace">
       <el-aside class="graph-sidebar" width="176px">
-        <div class="graph-side-title">知识图谱</div>
+        <div class="graph-side-title">{{ t('core.nav.graph') }}</div>
         <button
           v-for="item in visibleSidebarItems"
           :key="item.key"
           type="button"
           class="graph-side-item"
+          :aria-label="item.label"
+          :aria-pressed="activeSidebar === item.key"
           :class="{ active: activeSidebar === item.key }"
           @click="selectSidebar(item.key)"
         >
@@ -737,12 +721,12 @@ onUnmounted(() => {
             v-model="filters.keyword"
             class="graph-search"
             clearable
-            placeholder="请输入关键词搜索图谱..."
+            :placeholder="t('core.graph.search')"
             :prefix-icon="Search"
             @keyup.enter="runSearch"
             @clear="runSearch"
           />
-          <el-select v-model="filters.nodeType" class="graph-filter" clearable placeholder="节点类型">
+          <el-select v-model="filters.nodeType" class="graph-filter" clearable :placeholder="t('core.graph.type')">
             <el-option
               v-for="item in nodeTypeOptions"
               :key="item.value"
@@ -750,7 +734,7 @@ onUnmounted(() => {
               :value="item.value"
             />
           </el-select>
-          <el-select v-model="filters.source" class="graph-filter" placeholder="图谱来源">
+          <el-select v-model="filters.source" class="graph-filter" :placeholder="t('core.graph.source')">
             <el-option
               v-for="item in graphSourceOptions"
               :key="item.value"
@@ -758,34 +742,34 @@ onUnmounted(() => {
               :value="item.value"
             />
           </el-select>
-          <el-select v-model="filters.categoryId" class="graph-filter" clearable placeholder="业务分类">
-            <el-option label="全部" value="" />
+          <el-select v-model="filters.categoryId" class="graph-filter" clearable :placeholder="t('core.graph.category')">
+            <el-option :label="t('core.graph.all')" value="" />
             <el-option
               v-for="item in categories"
               :key="item.id"
-              :label="item.label"
+              :label="categoryDisplayName(item)"
               :value="String(item.id)"
             />
           </el-select>
-          <el-button v-if="activeSidebar !== 'nodes' && filters.source !== 'code'" @click="insights.open()">图谱分析</el-button>
+          <el-button v-if="activeSidebar !== 'nodes' && filters.source !== 'code'" @click="insights.open()">{{ t('core.graph.insights') }}</el-button>
           <GraphInsights ref="insights" :manage="currentAccess.isSystemAdmin || currentAccess.permissionCodes?.some(p=>['graph:manage','graph:node_manage'].includes(p))" @changed="scheduleSearch" />
-          <el-button @click="resetFilters">重置</el-button>
-          <el-button type="primary" @click="runSearch">搜索</el-button>
+          <el-button @click="resetFilters">{{ t('core.reset') }}</el-button>
+          <el-button type="primary" @click="runSearch">{{ t('core.search') }}</el-button>
           <el-button
             v-if="filters.source !== 'document'"
             :loading="codeGraphSyncing"
             @click="syncCodeGraph"
           >
             <el-icon><Refresh /></el-icon>
-            同步代码图谱
+            {{ t('core.graph.sync') }}
           </el-button>
           <el-button v-if="activeSidebar !== 'nodes'" class="graph-export" @click="exportGraph">
             <el-icon><Download /></el-icon>
-            导出图谱
+            {{ t('core.graph.export') }}
           </el-button>
           <el-button v-else class="graph-export" @click="scheduleSearch">
             <el-icon><Refresh /></el-icon>
-            刷新列表
+            {{ t('core.graph.refresh') }}
           </el-button>
         </section>
 
@@ -793,14 +777,14 @@ onUnmounted(() => {
           <div class="graph-node-panel">
             <div class="graph-node-heading">
               <div>
-                <strong>节点管理</strong>
-                <span>查看 Neo4j 图谱中的文档知识与代码结构节点</span>
+                <strong>{{ t('core.graph.nodes') }}</strong>
+                <span>{{ t('core.graph.description') }}</span>
               </div>
-              <b>共 {{ nodeTotal }} 个节点</b>
+              <b>{{ t('core.graph.nodeCount', { count: formatNumber(nodeTotal) }) }}</b>
             </div>
 
             <el-table v-loading="nodeLoading" :data="nodeRows" class="graph-node-table">
-              <el-table-column label="节点名称" min-width="260">
+              <el-table-column :label="t('core.graph.name')" min-width="260">
                 <template #default="{ row }">
                   <div class="graph-node-name">
                     <strong>{{ row.name }}</strong>
@@ -808,50 +792,51 @@ onUnmounted(() => {
                   </div>
                 </template>
               </el-table-column>
-              <el-table-column label="节点类型" width="130">
+              <el-table-column :label="t('core.graph.type')" width="130">
                 <template #default="{ row }">
                   <el-tag :type="getNodeTagType(row.type)" effect="light">
                     {{ getNodeTypeLabel(row.type) }}
                   </el-tag>
                 </template>
               </el-table-column>
-              <el-table-column label="原始类型" width="160">
+              <el-table-column :label="t('core.graph.rawType')" width="160">
                 <template #default="{ row }">
                   <span class="muted-text">{{ row.rawType || '-' }}</span>
                 </template>
               </el-table-column>
-              <el-table-column label="关联数" width="110">
+              <el-table-column :label="t('core.graph.links')" width="110">
                 <template #default="{ row }">
-                  <strong class="graph-relation-count">{{ row.relationCount }}</strong>
+                  <strong class="graph-relation-count">{{ formatNumber(row.relationCount) }}</strong>
                 </template>
               </el-table-column>
-              <el-table-column label="更新时间" width="190">
+              <el-table-column :label="t('core.updated')" width="206">
                 <template #default="{ row }">
                   <span class="muted-text">{{ formatDate(row.updatedAt) }}</span>
                 </template>
               </el-table-column>
-              <el-table-column label="操作" width="168" fixed="right" align="center">
+              <el-table-column :label="t('core.actions')" width="192" fixed="right" align="center">
                 <template #default="{ row }">
                   <el-button text type="primary" @click="locateNode(row)">
-                    查看图谱
+                    {{ t('core.graph.open') }}
                   </el-button>
                   <el-button
                     v-if="!row.type?.startsWith('code_')"
                     text
                     type="danger"
                     :icon="Delete"
-                    title="删除节点"
+                    :title="t('core.graph.delete')"
+                    :aria-label="t('core.graph.delete')"
                     @click="deleteNode(row)"
                   />
                 </template>
               </el-table-column>
               <template #empty>
-                <el-empty description="暂无节点数据" />
+                <el-empty :description="t('core.graph.noNodes')" />
               </template>
             </el-table>
 
             <div class="graph-node-footer">
-              <span>共 {{ nodeTotal }} 条</span>
+              <span>{{ t('core.total', { count: formatNumber(nodeTotal) }) }}</span>
               <el-pagination
                 v-model:current-page="nodePage"
                 v-model:page-size="nodePageSize"
@@ -866,22 +851,22 @@ onUnmounted(() => {
 
         <section v-else class="graph-content">
           <div v-loading="loading" class="graph-canvas-panel">
-            <div ref="graphRef" class="graph-canvas" />
+            <div ref="graphRef" class="graph-canvas" role="img" :aria-label="t('core.nav.graph')" />
             <el-empty
               v-if="!loading && !graphData.nodes.length"
               class="graph-empty"
-              description="暂无图谱数据"
+              :description="t('core.graph.empty')"
             />
             <div class="graph-zoom-tools">
-              <span>{{ graphData.nodes.length }} 节点</span>
-              <span>{{ graphData.links.length }} 关系</span>
+              <span>{{ t('core.graph.visibleNodes', { count: formatNumber(graphData.nodes.length) }) }}</span>
+              <span>{{ t('core.graph.visibleLinks', { count: formatNumber(graphData.links.length) }) }}</span>
             </div>
           </div>
 
           <aside class="graph-insight-panel">
             <section class="graph-stats-card">
               <div class="graph-panel-heading">
-                <strong>图谱数据统计</strong>
+                <strong>{{ t('core.graph.statistics') }}</strong>
               </div>
               <div class="graph-stat-grid">
                 <article v-for="card in statCards" :key="card.key">
@@ -898,17 +883,17 @@ onUnmounted(() => {
 
             <section class="graph-list-card">
               <div class="graph-panel-heading">
-                <strong>热门知识点 Top 5</strong>
+                <strong>{{ t('core.graph.top') }}</strong>
               </div>
               <div class="graph-ranked-list">
                 <div v-for="(item, index) in graphData.hotNodes" :key="item.id">
                   <b>{{ index + 1 }}</b>
                   <span>{{ item.name }}</span>
-                  <em>关联数：{{ item.count }}</em>
+                  <em>{{ t('core.graph.linkCount', { count: formatNumber(item.count) }) }}</em>
                 </div>
                 <el-empty
                   v-if="!graphData.hotNodes.length"
-                  description="暂无热门节点"
+                  :description="t('core.graph.noTop')"
                   :image-size="48"
                 />
               </div>
@@ -916,7 +901,7 @@ onUnmounted(() => {
 
             <section class="graph-list-card">
               <div class="graph-panel-heading">
-                <strong>最近更新的节点</strong>
+                <strong>{{ t('core.graph.recent') }}</strong>
               </div>
               <div class="graph-recent-list">
                 <div v-for="item in graphData.recentNodes" :key="item.id">
@@ -926,7 +911,7 @@ onUnmounted(() => {
                 </div>
                 <el-empty
                   v-if="!graphData.recentNodes.length"
-                  description="暂无更新节点"
+                  :description="t('core.graph.noUpdates')"
                   :image-size="48"
                 />
               </div>

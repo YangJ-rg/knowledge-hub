@@ -1,4 +1,6 @@
 <script setup>
+import { t, locale, formatDate, formatNumber } from '../i18n';
+import { requestJson } from '../lib/requests';
 import { LineChart, PieChart } from 'echarts/charts';
 import {
   GridComponent,
@@ -7,10 +9,10 @@ import {
 } from 'echarts/components';
 import { graphic, init, use } from 'echarts/core';
 import { CanvasRenderer } from 'echarts/renderers';
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { Collection, Document, Promotion } from '@element-plus/icons-vue';
 import { Files, FilePlus2, MessagesSquare, Search, UsersRound } from '@lucide/vue';
-import { getDocumentCategoryChartColor } from '../lib/documentCategory';
+import { getDocumentCategoryChartColor, categoryDisplayName } from '../lib/documentCategory';
 import AppHeader from '../components/AppHeader.vue';
 
 use([
@@ -30,12 +32,37 @@ const cardIcons = {
   activeUsers: UsersRound,
 };
 
-const trendRanges = [
-  { key: 'today', label: '今日', subtitle: '今日每小时知识库活动' },
-  { key: '7d', label: '近7日', subtitle: '近 7 日知识库活动' },
-  { key: '30d', label: '近30日', subtitle: '近 30 日知识库活动' },
-];
+const metricLabels = computed(() => ({
+  documentTotal: t('core.home.documentTotal'),
+  todayDocuments: t('core.home.todayDocuments'),
+  qaTotal: t('core.home.qaTotal'),
+  searchTotal: t('core.home.searchTotal'),
+  activeUsers: t('core.home.activeUsers'),
+}));
 
+// API operation names are stable identifiers. Preserve free-form titles and questions.
+const operations = computed(() => new Map([
+  ['上传文档', { label: t('core.home.upload'), detail: 'core.home.uploadDetail', pattern: /^上传了文档《([\s\S]*)》$/ }],
+  ['发布文档', { label: t('core.home.publish'), detail: 'core.home.publishDetail', icon: Promotion, pattern: /^发布了文档《([\s\S]*)》$/ }],
+  ['更新文档', { label: t('core.home.update'), detail: 'core.home.updateDetail', pattern: /^更新了文档《([\s\S]*)》$/ }],
+  ['设为公共', { label: t('core.home.public'), detail: 'core.home.publicDetail', tone: 'success', icon: Promotion, pattern: /^将文档《([\s\S]*)》设置为公共文档$/ }],
+  ['AI问答', { label: t('core.home.ask'), tone: 'primary', icon: Collection }],
+]));
+
+function operationDetail({ operationType, operationContent }) {
+  if (operationType === 'AI问答') return operationContent?.replace(/^通过AI问答获得了答案[：:]\s*/, '');
+  const action = operations.value.get(operationType);
+  const match = action?.pattern?.exec(operationContent);
+  return match ? t(action.detail, { title: match[1] }) : operationContent;
+}
+
+const trendRanges = computed(() => [
+  { key: 'today', label: t('core.home.today'), subtitle: t('core.home.todayHelp') },
+  { key: '7d', label: t('core.home.week'), subtitle: t('core.home.weekHelp') },
+  { key: '30d', label: t('core.home.month'), subtitle: t('core.home.monthHelp') },
+]);
+
+const loadFailed = ref(false);
 const loading = ref(false);
 const activeTrendRange = ref('today');
 const trendChartRef = ref(null);
@@ -55,16 +82,19 @@ const documentTotal = computed(() => {
 });
 
 const activeTrendSubtitle = computed(() => {
-  return trendRanges.find((item) => item.key === activeTrendRange.value)?.subtitle ?? '知识库活动';
+  return trendRanges.value.find((item) => item.key === activeTrendRange.value)?.subtitle ?? t('core.home.activity');
 });
 
 async function loadOverview() {
   loading.value = true;
+  loadFailed.value = false;
   try {
     const params = new URLSearchParams({ trendRange: activeTrendRange.value });
-    overview.value = await fetchJson(`/api/dashboard/overview?${params.toString()}`);
+    overview.value = await requestJson(`/api/dashboard/overview?${params.toString()}`);
     await nextTick();
     renderCharts();
+  } catch {
+    loadFailed.value = true;
   } finally {
     loading.value = false;
   }
@@ -74,18 +104,6 @@ async function switchTrendRange(range) {
   if (activeTrendRange.value === range || loading.value) return;
   activeTrendRange.value = range;
   await loadOverview();
-}
-
-async function fetchJson(url, options) {
-  const response = await fetch(url, options);
-  if (!response.ok) {
-    throw new Error((await response.text()) || '请求失败');
-  }
-  return response.json();
-}
-
-function formatNumber(value) {
-  return Number(value ?? 0).toLocaleString('zh-CN');
 }
 
 function formatDelta(value) {
@@ -99,32 +117,6 @@ function getDeltaTone(value) {
   if (numberValue > 0) return 'up';
   if (numberValue < 0) return 'down';
   return 'flat';
-}
-
-function formatDate(value) {
-  if (!value) return '-';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '-';
-  return date.toLocaleString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
-
-function operationIcon(type) {
-  if (type.includes('问答')) return Collection;
-  if (type.includes('发布') || type.includes('公共')) return Promotion;
-  return Document;
-}
-
-function operationTone(type) {
-  if (type.includes('删除')) return 'danger';
-  if (type.includes('问答')) return 'primary';
-  if (type.includes('公共')) return 'success';
-  return 'info';
 }
 
 function getTrendAxisInterval() {
@@ -160,7 +152,7 @@ function renderTrendChart() {
       backgroundColor: 'rgba(17, 25, 40, 0.92)',
       borderWidth: 0,
       textStyle: { color: '#fff' },
-      valueFormatter: (value) => `${formatNumber(value)} 次`,
+      valueFormatter: (value) => t('core.home.visits', { value: formatNumber(value) }),
     },
     grid: {
       top: 14,
@@ -192,7 +184,7 @@ function renderTrendChart() {
     },
     series: [
       {
-        name: '访问趋势',
+        name: t('core.home.trend'),
         type: 'line',
         smooth: 0.25,
         showSymbol: false,
@@ -220,7 +212,7 @@ function renderCategoryChart() {
   if (!categoryChart) return;
 
   const categories = overview.value.categories.map((item) => ({
-    name: item.label,
+    name: categoryDisplayName(item),
     value: Number(item.value ?? 0),
     itemStyle: { color: getDocumentCategoryChartColor(item) },
   }));
@@ -234,11 +226,14 @@ function renderCategoryChart() {
       renderMode: 'richText',
       confine: true,
       formatter: ({ name, value, percent }) =>
-        `${name}\n${formatNumber(value)} 篇 (${percent}%)`,
+        t('core.home.share', {
+          name, count: formatNumber(value),
+          percent: formatNumber(percent / 100, { style: 'percent', maximumFractionDigits: 2 }),
+        }),
     },
     title: {
       text: formatNumber(documentTotal.value),
-      subtext: '文档总数',
+      subtext: t('core.home.documentTotal'),
       left: 'center',
       top: 'center',
       textStyle: {
@@ -253,7 +248,7 @@ function renderCategoryChart() {
     },
     series: [
       {
-        name: '文档分类占比',
+        name: t('core.home.categories'),
         type: 'pie',
         radius: ['66%', '88%'],
         center: ['50%', '50%'],
@@ -276,6 +271,11 @@ function resizeCharts() {
   categoryChart?.resize();
 }
 
+watch(locale, () => {
+  renderCharts();
+  resizeCharts();
+}, { flush: 'post' });
+
 onMounted(() => {
   window.addEventListener('resize', resizeCharts);
   void loadOverview();
@@ -296,16 +296,20 @@ onUnmounted(() => {
 
     <el-container class="dashboard-workspace">
       <el-main v-loading="loading" class="dashboard-main">
+        <div v-if="loadFailed" role="alert" class="panel-heading">
+          {{ t('core.home.error') }}
+          <el-button @click="loadOverview">{{ t('core.reload') }}</el-button>
+        </div>
         <section class="metric-grid">
           <article v-for="card in overview.cards" :key="card.key" class="metric-card" :data-metric="card.key">
             <div class="metric-icon">
               <component :is="cardIcons[card.key] || Files" :size="22" aria-hidden="true" />
             </div>
             <div>
-              <span>{{ card.label }}</span>
+              <span>{{ metricLabels[card.key] ?? card.label }}</span>
               <strong>{{ formatNumber(card.value) }}</strong>
               <p :class="getDeltaTone(card.delta)">
-                较昨日 <b>{{ formatDelta(card.delta) }}</b>
+                {{ t('core.home.yesterday') }} <b>{{ formatDelta(card.delta) }}</b>
               </p>
             </div>
           </article>
@@ -315,10 +319,10 @@ onUnmounted(() => {
           <article class="dashboard-panel trend-panel">
             <div class="panel-heading">
               <div class="panel-title">
-                <strong>访问趋势</strong>
+                <strong>{{ t('core.home.trend') }}</strong>
                 <span>{{ activeTrendSubtitle }}</span>
               </div>
-              <div class="trend-switch" role="group" aria-label="访问趋势时间范围">
+              <div class="trend-switch" role="group" :aria-label="t('core.home.range')">
                 <button
                   v-for="range in trendRanges"
                   :key="range.key"
@@ -330,27 +334,27 @@ onUnmounted(() => {
                 </button>
               </div>
             </div>
-            <div ref="trendChartRef" class="echarts-trend" role="img" aria-label="访问趋势" />
+            <div ref="trendChartRef" class="echarts-trend" role="img" :aria-label="t('core.home.trend')" />
           </article>
 
           <article class="dashboard-panel category-panel">
             <div class="panel-heading">
               <div class="panel-title">
-                <strong>文档分类占比</strong>
-                <span>共 {{ overview.categories.length }} 个分类</span>
+                <strong>{{ t('core.home.categories') }}</strong>
+                <span>{{ t('core.home.categoryCount', { count: formatNumber(overview.categories.length) }) }}</span>
               </div>
             </div>
             <div class="category-content">
-              <div ref="categoryChartRef" class="echarts-category" role="img" aria-label="文档分类占比" />
+              <div ref="categoryChartRef" class="echarts-category" role="img" :aria-label="t('core.home.categories')" />
               <div class="category-list">
-                <span v-if="!overview.categories.length && !loading">暂无分类数据</span>
+                <span v-if="!overview.categories.length && !loading">{{ t('core.home.noCategories') }}</span>
                 <div v-for="item in overview.categories" :key="item.label" class="category-item">
-                  <span :title="item.label">
+                  <span :title="categoryDisplayName(item)">
                     <i :style="{ backgroundColor: getDocumentCategoryChartColor(item) }" />
-                    {{ item.label }}
+                    {{ categoryDisplayName(item) }}
                   </span>
                   <b>{{ formatNumber(item.value) }}</b>
-                  <em>{{ item.percentage.toFixed(2) }}%</em>
+                  <em>{{ formatNumber(item.percentage / 100, { style: 'percent', minimumFractionDigits: 2 }) }}</em>
                 </div>
               </div>
             </div>
@@ -360,30 +364,30 @@ onUnmounted(() => {
         <section class="dashboard-panel operations-panel">
           <div class="panel-heading">
             <div class="panel-title">
-              <strong>近期操作记录</strong>
-              <span>仅当前账户</span>
+              <strong>{{ t('core.home.recent') }}</strong>
+              <span>{{ t('core.home.mine') }}</span>
             </div>
           </div>
 
-          <el-table :data="overview.recentOperations" empty-text="暂无操作记录">
-            <el-table-column label="操作时间" width="166">
+          <el-table :data="overview.recentOperations" :empty-text="t('core.home.empty')">
+            <el-table-column :label="t('core.home.time')" :width="locale === 'en-US' ? 220 : 166">
               <template #default="{ row }">{{ formatDate(row.operationTime) }}</template>
             </el-table-column>
-            <el-table-column label="操作用户" width="112" prop="operatorName" show-overflow-tooltip />
-            <el-table-column label="操作类型" width="130">
+            <el-table-column :label="t('core.home.operator')" width="112" prop="operatorName" show-overflow-tooltip />
+            <el-table-column :label="t('core.home.type')" width="155">
               <template #default="{ row }">
-                <el-tag :type="operationTone(row.operationType)" effect="light">
-                  <el-icon><component :is="operationIcon(row.operationType)" /></el-icon>
-                  {{ row.operationType }}
+                <el-tag :type="operations.get(row.operationType)?.tone ?? 'info'" effect="light">
+                  <el-icon><component :is="operations.get(row.operationType)?.icon ?? Document" /></el-icon>
+                  {{ operations.get(row.operationType)?.label ?? row.operationType }}
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="操作内容" min-width="270" show-overflow-tooltip>
+            <el-table-column :label="t('core.home.detail')" min-width="270" show-overflow-tooltip>
               <template #default="{ row }">
-                {{ row.operationContent?.replace(/^通过AI问答获得了答案[：:]\s*/, '') }}
+                {{ operationDetail(row) }}
               </template>
             </el-table-column>
-            <el-table-column label="相关文档" min-width="200" show-overflow-tooltip>
+            <el-table-column :label="t('core.home.related')" min-width="200" show-overflow-tooltip>
               <template #default="{ row }">
                 <span class="related-title">{{ row.relatedTitle || '—' }}</span>
               </template>

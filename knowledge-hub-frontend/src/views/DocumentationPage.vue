@@ -1,4 +1,5 @@
 <script setup>
+import { t, formatDate, formatNumber, locale } from '../i18n';
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import {
@@ -63,7 +64,7 @@ const currentCategoryLabel = computed(
   () =>
     documentationCategories.find(
       (category) => category.key === currentDocument.value.category,
-    )?.label ?? '说明文档',
+    )?.label ?? t('content.docs.name'),
 );
 const diagramReturnOrigin = computed(() => readDiagramReturnOrigin(routeHash.value));
 const readingMinutes = computed(() => {
@@ -161,9 +162,9 @@ function selectHeading(id) {
 async function copyDocumentLink() {
   try {
     await navigator.clipboard.writeText(window.location.href);
-    ElMessage.success('文档链接已复制');
+    ElMessage.success(t('content.docs.copied'));
   } catch {
-    ElMessage.warning('浏览器未允许复制，请从地址栏复制');
+    ElMessage.warning(t('content.docs.copyFailed'));
   }
 }
 
@@ -180,7 +181,7 @@ function handleArticleClick(event) {
   const sourceLink = event.target.closest?.('a.docs-source-link');
   if (!sourceLink) return;
   event.preventDefault();
-  ElMessage.info(`源码相对路径：${sourceLink.getAttribute('href')}`);
+  ElMessage.info(t('content.docs.relativePath', { path: sourceLink.getAttribute('href') }));
 }
 
 async function renderDiagrams() {
@@ -210,7 +211,7 @@ async function renderDiagrams() {
     await mermaidApi.run({ nodes });
     bindInteractiveDiagramNodes();
   } catch (error) {
-    diagramError.value = error instanceof Error ? error.message : '流程图渲染失败';
+    diagramError.value = error instanceof Error ? error.message : t('content.docs.diagramFailed');
   }
 }
 
@@ -235,7 +236,7 @@ function bindInteractiveDiagramNodes() {
       node.classList.add('docs-diagram-link-node');
       node.setAttribute('role', 'link');
       node.setAttribute('tabindex', '0');
-      node.setAttribute('aria-label', nodeLink.label || '查看流程节点详情');
+      node.setAttribute('aria-label', nodeLink.label || t('content.docs.nodeDetails'));
       node.setAttribute('data-docs-node-id', nodeLink.nodeId);
       node.addEventListener('click', () =>
         navigateDiagramNode(nodeLink.href, diagramIndex, nodeLink.nodeId),
@@ -312,6 +313,15 @@ watch(
   () => void refreshDocumentView(),
 );
 
+// The localized Markdown replaces the rendered article, including its SVGs.
+watch(locale, async () => {
+  const position = contentScrollRef.value?.scrollTop ?? 0;
+  await nextTick();
+  await renderDiagrams();
+  observeHeadings();
+  if (contentScrollRef.value) contentScrollRef.value.scrollTop = position;
+});
+
 onMounted(() => {
   window.addEventListener('hashchange', handleHashChange);
   void refreshDocumentView();
@@ -332,7 +342,7 @@ onUnmounted(() => {
         v-if="mobileContentsOpen"
         type="button"
         class="docs-mobile-backdrop"
-        aria-label="关闭文档目录"
+        :aria-label="t('content.docs.closeContents')"
         @click="mobileContentsOpen = false"
       />
 
@@ -340,12 +350,12 @@ onUnmounted(() => {
         <div class="docs-sidebar-heading">
           <div>
             <span>KNOWLEDGE HUB</span>
-            <strong>项目说明文档</strong>
+            <strong>{{ t('content.docs.title') }}</strong>
           </div>
           <button
             type="button"
             class="docs-sidebar-close"
-            aria-label="关闭目录"
+            :aria-label="t('content.docs.close')"
             @click="mobileContentsOpen = false"
           >
             <X :size="18" />
@@ -354,11 +364,11 @@ onUnmounted(() => {
 
         <label class="docs-search">
           <Search :size="17" />
-          <input v-model="searchQuery" type="search" placeholder="搜索标题、标签或正文" />
+          <input v-model="searchQuery" type="search" :placeholder="t('content.docs.placeholder')" />
         </label>
 
-        <nav v-if="searchQuery.trim()" class="docs-search-results" aria-label="搜索结果">
-          <p>找到 {{ filteredDocuments.length }} 篇文档</p>
+        <nav v-if="searchQuery.trim()" class="docs-search-results" :aria-label="t('content.docs.results')">
+          <p>{{ t('content.docs.matches', { count: formatNumber(filteredDocuments.length) }) }}</p>
           <button
             v-for="item in filteredDocuments"
             :key="item.slug"
@@ -374,12 +384,12 @@ onUnmounted(() => {
           </button>
           <el-empty
             v-if="!filteredDocuments.length"
-            description="没有匹配的说明文档"
+            :description="t('content.docs.empty')"
             :image-size="76"
           />
         </nav>
 
-        <nav v-else class="docs-tree" aria-label="文档目录">
+        <nav v-else class="docs-tree" :aria-label="t('content.docs.contents')">
           <section v-for="category in groupedDocuments" :key="category.key">
             <h2>{{ category.label }}</h2>
             <button
@@ -399,7 +409,7 @@ onUnmounted(() => {
         <div class="docs-mobile-toolbar">
           <button type="button" @click="mobileContentsOpen = true">
             <Menu :size="18" />
-            文档目录
+            {{ t('content.docs.contents') }}
           </button>
           <span>{{ currentDocument.title }}</span>
         </div>
@@ -408,17 +418,17 @@ onUnmounted(() => {
           <header class="docs-article-meta">
             <div class="docs-breadcrumb">
               <BookOpen :size="16" />
-              <span>说明文档</span>
+              <span>{{ t('content.docs.name') }}</span>
               <span>/</span>
               <span>{{ currentCategoryLabel }}</span>
             </div>
             <p>{{ currentDocument.summary }}</p>
             <div class="docs-meta-row">
-              <span>约 {{ readingMinutes }} 分钟</span>
-              <span>复核于 {{ currentDocument.lastReviewed }}</span>
-              <button type="button" title="复制当前文档链接" @click="copyDocumentLink">
+              <span>{{ t('content.docs.readingTime', { count: formatNumber(readingMinutes) }) }}</span>
+              <span>{{ t('content.docs.reviewed', { date: formatDate(currentDocument.lastReviewed, { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' }) }) }}</span>
+              <button type="button" :title="t('content.docs.copyCurrent')" @click="copyDocumentLink">
                 <Copy :size="15" />
-                复制链接
+                {{ t('content.docs.copy') }}
               </button>
             </div>
           </header>
@@ -427,15 +437,15 @@ onUnmounted(() => {
             v-if="diagramReturnOrigin"
             type="button"
             class="docs-diagram-return"
-            :aria-label="`返回流程图中的节点 ${diagramReturnOrigin.nodeId}`"
+            :aria-label="t('content.docs.nodeLabel', { id: diagramReturnOrigin.nodeId })"
             @click="returnToDiagram"
           >
             <ChevronLeft :size="16" />
-            返回流程图（节点 {{ diagramReturnOrigin.nodeId }}）
+            {{ t('content.docs.returnNode', { id: diagramReturnOrigin.nodeId }) }}
           </button>
 
           <p v-if="diagramError" class="docs-diagram-error">
-            部分流程图未能渲染：{{ diagramError }}
+            {{ t('content.docs.diagramError', { error: diagramError }) }}
           </p>
 
           <article
@@ -452,19 +462,19 @@ onUnmounted(() => {
             v-html="renderedDocument.html"
           />
 
-          <section class="docs-related-code" aria-label="相关代码">
-            <h2>相关代码位置</h2>
+          <section class="docs-related-code" :aria-label="t('content.docs.related')">
+            <h2>{{ t('content.docs.locations') }}</h2>
             <code v-for="path in currentDocument.relatedCode" :key="path">{{ path }}</code>
           </section>
 
-          <nav class="docs-page-navigation" aria-label="上一篇和下一篇">
+          <nav class="docs-page-navigation" :aria-label="t('content.docs.navigation')">
             <button
               v-if="previousDocument"
               type="button"
               @click="navigateToDocument(previousDocument.slug)"
             >
               <ChevronLeft :size="18" />
-              <span><small>上一篇</small>{{ previousDocument.title }}</span>
+              <span><small>{{ t('content.docs.previous') }}</small>{{ previousDocument.title }}</span>
             </button>
             <span v-else />
             <button
@@ -473,7 +483,7 @@ onUnmounted(() => {
               class="next"
               @click="navigateToDocument(nextDocument.slug)"
             >
-              <span><small>下一篇</small>{{ nextDocument.title }}</span>
+              <span><small>{{ t('content.docs.next') }}</small>{{ nextDocument.title }}</span>
               <ChevronRight :size="18" />
             </button>
           </nav>
@@ -481,7 +491,7 @@ onUnmounted(() => {
       </main>
 
       <aside class="docs-toc">
-        <strong>本页内容</strong>
+        <strong>{{ t('content.docs.onPage') }}</strong>
         <nav>
           <button
             v-for="heading in renderedDocument.headings"
@@ -497,3 +507,23 @@ onUnmounted(() => {
     </div>
   </el-container>
 </template>
+
+<style scoped>
+.docs-article-meta, .docs-tree a, .docs-search-results a, .docs-page-navigation a {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.docs-meta-row, .docs-breadcrumb { flex-wrap: wrap; }
+@media (max-width: 600px) {
+  .docs-mobile-toolbar { height: auto; flex-wrap: wrap; gap: 8px; }
+  .docs-mobile-toolbar > span, .docs-tree a, .docs-page-navigation span {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    min-width: 0;
+  }
+  .docs-page-navigation { grid-template-columns: minmax(0, 1fr); }
+  .docs-content, .docs-article { min-width: 0; max-width: 100%; }
+  .docs-article :deep(table) { display: block; overflow-x: auto; max-width: 100%; }
+  .docs-article :deep(pre) { max-width: 100%; overflow-x: auto; }
+}
+</style>

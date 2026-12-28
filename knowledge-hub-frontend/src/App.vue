@@ -5,7 +5,10 @@ import {
   onMounted,
   onUnmounted,
   ref,
+  watchEffect,
 } from "vue";
+import { t } from "./i18n";
+import LanguageSwitch from "./components/LanguageSwitch.vue";
 import LoginPage from "./views/LoginPage.vue";
 import AccessDeniedPage from "./views/AccessDeniedPage.vue";
 import { getAuthSession } from "./lib/auth.js";
@@ -45,7 +48,7 @@ const currentPage = ref(getPageFromHash());
 const currentAccess = ref(null);
 const accessUserId = ref("");
 const accessLoaded = ref(false);
-const accessError = ref("");
+const accessError = ref(false);
 const accessChecking = ref(
   hasValidSession() && moduleRequiresPermission(currentPage.value),
 );
@@ -67,6 +70,15 @@ const currentComponent = computed(() => {
   if (!canAccessModule(currentPage.value, currentAccess.value))
     return AccessDeniedPage;
   return HomeDashboardPage;
+});
+
+watchEffect(() => {
+  const page = currentPage.value;
+  const title = accessError.value ? t('core.accessError')
+    : page === 'access-denied' || currentComponent.value === AccessDeniedPage
+      ? t('core.denied')
+      : t('core.nav.' + page);
+  document.title = title + ' · ' + t('core.brand');
 });
 
 function getPageFromHash() {
@@ -94,7 +106,7 @@ function handleHashChange() {
     return;
   }
   currentPage.value = nextPage;
-  accessError.value = "";
+  accessError.value = false;
   if (nextPage === "login" || nextPage === "register") {
     resetAccess();
     return;
@@ -126,7 +138,7 @@ function resetAccess() {
   currentAccess.value = null;
   accessUserId.value = "";
   accessLoaded.value = false;
-  accessError.value = "";
+  accessError.value = false;
   accessChecking.value = false;
 }
 
@@ -157,7 +169,7 @@ async function loadCurrentAccess() {
     return;
   }
   accessUserId.value = userId;
-  accessError.value = "";
+  accessError.value = false;
   let loaded = false;
   for (let attempt = 0; attempt < 3 && !loaded; attempt += 1) {
     try {
@@ -178,7 +190,7 @@ async function loadCurrentAccess() {
     }
     accessLoaded.value = false;
     accessChecking.value = false;
-    accessError.value = "权限信息暂时无法加载，请稍后重试";
+    accessError.value = true;
     return;
   }
   // 请求期间如果已经切换账号，丢弃旧账号的权限结果。
@@ -207,14 +219,15 @@ onUnmounted(() => {
       v-if="accessChecking"
       v-loading="true"
       class="app-access-checking"
-      element-loading-text="正在验证访问权限..."
+      :element-loading-text="t('core.checking')"
     />
     <div v-else-if="accessError" class="app-access-error">
+      <LanguageSwitch class="access-language" />
       <div class="app-access-error-card">
-        <strong>权限信息加载失败</strong>
-        <p>{{ accessError }}</p>
+        <strong>{{ t('core.accessError') }}</strong>
+        <p>{{ t('core.retryAccess') }}</p>
         <el-button type="primary" @click="loadCurrentAccess"
-          >重新加载</el-button
+          >{{ t('core.reload') }}</el-button
         >
       </div>
     </div>

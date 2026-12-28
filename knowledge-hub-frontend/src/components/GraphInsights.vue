@@ -1,4 +1,6 @@
 <script setup>
+import { t, locale, formatNumber } from '../i18n';
+import { apiErrorMessage } from '../lib/apiError';
 import { ref, computed } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { withUserContextUrl } from '../lib/userContext';
@@ -13,10 +15,12 @@ const visible = ref(false),
   target = ref({});
 let revision = 0;
 async function request(url, options) {
-  const res = await fetch(url, options);
+  const res = await fetch(url, options).catch(() => {
+    throw new Error(t('core.network'));
+  });
   if (!res.ok)
     throw Error(
-      (await res.json().catch(() => null))?.message || '读取图谱失败',
+      apiErrorMessage((await res.json().catch(() => null))?.message, t('core.graph.readError')),
     );
   return res.json();
 }
@@ -57,15 +61,16 @@ async function edit(action, item, value) {
   try {
     if (action === 'rename' || action === 'correct') {
       value = (
-        await ElMessageBox.prompt('填写修正后的内容', '修正图谱', {
+        await ElMessageBox.prompt(t('core.graph.prompt'), t('core.graph.edit'), {
           inputValue: item.name || item.kind,
           inputPattern: /\S/,
+          inputErrorMessage: t('core.graph.invalid'),
         })
       ).value;
     } else
       await ElMessageBox.confirm(
-        '确认更改这条记录？原始文档将保留。',
-        '图谱审核',
+        t('core.graph.confirm'),
+        t('core.graph.review'),
       );
     await request('/api/graph/review', {
       method: 'POST',
@@ -75,7 +80,7 @@ async function edit(action, item, value) {
     emit('changed');
     target.value = {};
     await open();
-    ElMessage.success('图谱已更新');
+    ElMessage.success(t('core.graph.updated'));
   } catch (e) {
     if (e instanceof Error) ElMessage.error(e.message);
   }
@@ -99,7 +104,7 @@ defineExpose({ open });
     v-model="visible"
     append-to-body
     size="min(680px, 97vw)"
-    :title="source ? '原文定位' : '文档图谱分析'"
+    :title="source ? t('core.graph.locate') : t('core.graph.analysis')"
     @closed="
       revision++;
       data = null;
@@ -109,10 +114,10 @@ defineExpose({ open });
   >
     <div v-loading="busy" class="insights">
       <template v-if="source">
-        <el-button text type="primary" @click="open()">返回图谱分析</el-button>
+        <el-button text type="primary" @click="open()">{{ t('core.graph.back') }}</el-button>
         <h3>
           {{ source.title }} ·
-          {{ source.page ? '第 ' + source.page + ' 页' : '原文片段' }}
+          {{ source.page ? t('core.graph.page', { page: formatNumber(source.page) }) : t('core.graph.excerpt') }}
         </h3>
         <blockquote>{{ source.quote }}</blockquote>
         <a
@@ -120,7 +125,7 @@ defineExpose({ open });
           :href="source.url"
           target="_blank"
           rel="noopener noreferrer"
-          >打开原文件</a
+          >{{ t('core.graph.original') }}</a
         >
         <pre
           v-for="(p, i) in source.paragraphs.length
@@ -131,75 +136,75 @@ defineExpose({ open });
           >{{ p }}</pre>
       </template>
       <el-tabs v-else-if="data" v-model="tab" @tab-change="term = ''">
-        <el-tab-pane label="抽取质量" name="quality">
-          <small>最近 100 份可见文档 · 覆盖率按有原文关联的关系数计算</small>
+        <el-tab-pane :label="t('core.graph.quality')" name="quality">
+          <small>{{ t('core.graph.coverageHelp') }}</small>
           <article v-for="d in data.documents" :key="d.id">
             <strong>{{ d.title }}</strong>
             <p>
-              {{ d.chunks }} 个片段 · {{ d.entities }} 个实体 · {{
-                d.relations
-              }}
-              条关系 · 证据覆盖
-              {{
-                d.relations
-                  ? Math.round((100 * d.cited) / d.relations) + '%'
-                  : '—'
-              }}
+              {{ t('core.graph.metrics', {
+                chunks: formatNumber(d.chunks), entities: formatNumber(d.entities),
+                relations: formatNumber(d.relations),
+                coverage: d.relations ? formatNumber(d.cited / d.relations, { style: 'percent' }) : '—',
+              }) }}
             </p>
-            <small v-if="d.report"
-              >模型批次 {{ d.report.completed }} / {{ d.report.batches }} · {{
-                d.report.failed ? '第 ' + d.report.failed + ' 批失败 · ' : ''
-              }}{{ d.report.reason || '抽取完成' }}</small
-            >
-            <small v-else>旧版数据，暂无抽取记录</small>
+            <small v-if="d.report">
+              {{ t('core.graph.batches', {
+                completed: formatNumber(d.report.completed), total: formatNumber(d.report.batches),
+              }) }} ·
+              <template v-if="d.report.failed">
+                {{ t('core.graph.batchFailed', { batch: d.report.failed }) }} ·
+              </template>
+              {{ d.report.reason || t('core.graph.complete') }}
+            </small>
+            <small v-else>{{ t('core.graph.legacy') }}</small>
           </article>
         </el-tab-pane>
-        <el-tab-pane label="关系审核" name="facts">
+        <el-tab-pane :label="t('core.graph.facts')" name="facts">
           <el-input
             v-model="term"
             clearable
-            placeholder="查找实体、关系或文档"
+            :placeholder="t('core.graph.find')"
           />
           <article v-for="f in facts" :key="f.id">
             <strong>{{ f.left }} → {{ f.kind }} → {{ f.right }}</strong
             > · <small>{{
-              { approved: '已确认', rejected: '已驳回', pending: '待审核' }[
+              { approved: t('core.graph.approved'), rejected: t('core.graph.rejected'), pending: t('core.graph.pending') }[
                 f.status
               ]
             }}</small>
             <p>{{ f.text }}</p>
             <small
               >{{ f.title }}
-              {{ f.start ? f.start + ' — ' + (f.end || '至今') : '' }}</small
+              {{ f.start ? f.start + ' — ' + (f.end || t('core.graph.present')) : '' }}</small
             >
             <div>
               <el-button link type="primary" @click="open(f.id)"
-                >查看原文</el-button
+                >{{ t('core.graph.viewSource') }}</el-button
               >
               <template v-if="manage">
-                <el-button link @click="edit('approve', f)">确认</el-button>
-                <el-button link @click="edit('correct', f)">修正关系</el-button>
+                <el-button link @click="edit('approve', f)">{{ t('core.graph.approve') }}</el-button>
+                <el-button link @click="edit('correct', f)">{{ t('core.graph.correct') }}</el-button>
                 <el-button link type="danger" @click="edit('reject', f)"
-                  >驳回</el-button
+                  >{{ t('core.graph.reject') }}</el-button
                 >
               </template>
             </div>
           </article>
         </el-tab-pane>
-        <el-tab-pane label="实体消歧" name="entities">
-          <el-input v-model="term" clearable placeholder="搜索名称、文档" />
+        <el-tab-pane :label="t('core.graph.entities')" name="entities">
+          <el-input v-model="term" clearable :placeholder="t('core.graph.findEntity')" />
           <article v-for="e in entries" :key="e.id">
             <strong>{{ e.name }}</strong
             > · <small
               >{{ e.type }} · {{ e.title }}
-              {{ e.identity ? '· 已人工标记' : '' }}</small
+              {{ e.identity ? t('core.graph.marked') : '' }}</small
             >
             <div v-if="manage">
               <el-select
                 v-model="target[e.id]"
                 filterable
                 style="width: 46%"
-                placeholder="选择同一实体"
+                :placeholder="t('core.graph.choose')"
               >
                 <el-option
                   v-for="n in data.entities.filter(
@@ -215,18 +220,18 @@ defineExpose({ open });
                 type="primary"
                 :disabled="!target[e.id]"
                 @click="edit('merge', e, target[e.id])"
-                >合并</el-button
+                >{{ t('core.graph.merge') }}</el-button
               >
-              <el-button text @click="edit('split', e)">拆分</el-button>
-              <el-button text @click="edit('rename', e)">改名</el-button>
+              <el-button text @click="edit('split', e)">{{ t('core.graph.split') }}</el-button>
+              <el-button text @click="edit('rename', e)">{{ t('core.graph.rename') }}</el-button>
             </div>
           </article>
         </el-tab-pane>
-        <el-tab-pane label="间接关系" name="paths">
-          <small>共同关联和年份重叠只提供线索，不能据此确认同事关系。</small>
+        <el-tab-pane :label="t('core.graph.paths')" name="paths">
+          <small>{{ t('core.graph.pathsHelp') }}</small>
           <el-empty
             v-if="!data.paths.length"
-            description="暂未找到共享实体的两跳路径"
+            :description="t('core.graph.noPaths')"
           />
           <article v-for="(p, i) in data.paths" :key="i">
             <strong>{{ p.from }} — {{ p.via }} — {{ p.to }}</strong
@@ -238,11 +243,11 @@ defineExpose({ open });
             </div>
           </article>
         </el-tab-pane>
-        <el-tab-pane label="关联群组" name="groups">
-          <small>按可见业务关系的连通性分组，最多分析 1000 条关系。</small>
+        <el-tab-pane :label="t('core.graph.groups')" name="groups">
+          <small>{{ t('core.graph.groupsHelp') }}</small>
           <article v-for="(g, i) in data.communities" :key="i">
-            <strong>群组 {{ i + 1 }} · {{ g.length }} 个实体</strong>
-            <p>{{ g.join('、') }}</p>
+            <strong>{{ t('core.graph.group', { index: formatNumber(i + 1), count: formatNumber(g.length) }) }}</strong>
+            <p>{{ g.join(locale === 'zh-CN' ? '、' : ', ') }}</p>
           </article>
         </el-tab-pane>
       </el-tabs>
@@ -268,6 +273,7 @@ p {
 }
 small {
   color: #596982;
+  font-size: 14px;
 }
 blockquote,
 .selected {

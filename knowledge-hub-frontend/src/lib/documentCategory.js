@@ -1,14 +1,26 @@
+import { t } from '../i18n';
+
 export const documentCategories = [
-  { id: '20001', label: '产品文档' },
-  { id: '20002', label: '技术文档' },
-  { id: '20003', label: '培训资料' },
-  { id: '20004', label: '制度流程' },
-  { id: '20005', label: '市场营销' },
-  { id: '20006', label: '简历人员' },
-  { id: '20007', label: '合同法务' },
-  { id: '20008', label: '财务报表' },
-  { id: '20099', label: '其他文档' },
+  { id: '20001', label: '产品文档', key: 'core.category.product' },
+  { id: '20002', label: '技术文档', key: 'core.category.technical' },
+  { id: '20003', label: '培训资料', key: 'core.category.training' },
+  { id: '20004', label: '制度流程', key: 'core.category.policy' },
+  { id: '20005', label: '市场营销', key: 'core.category.marketing' },
+  { id: '20006', label: '简历人员', key: 'core.category.resume' },
+  { id: '20007', label: '合同法务', key: 'core.category.legal' },
+  { id: '20008', label: '财务报表', key: 'core.category.finance' },
+  { id: '20099', label: '其他文档', key: 'core.category.other' },
 ];
+
+// Localize built-in categories only when both the ID and the label match.
+export function categoryDisplayName(category) {
+  const label = category?.label;
+  const id = String(category?.categoryId ?? category?.id ?? '');
+  const builtIn = documentCategories.find((item) => item.id === id && item.label === label);
+  if (builtIn) return t(builtIn.key);
+  if (!id && label === '未分类') return t('core.home.uncategorized');
+  return label;
+}
 
 const categoryTagTypes = ['primary', 'success', 'warning', 'info', 'danger'];
 

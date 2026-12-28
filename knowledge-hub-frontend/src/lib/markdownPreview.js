@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 export function renderMarkdown(markdown, assets = []) {
   const lines = String(markdown ?? '')
     .replace(/\r\n/g, '\n')
@@ -283,9 +284,9 @@ function renderInlineMarkdown(text, assets) {
 
 function renderMarkdownImage(alt, url, assets) {
   const source = normalizeMarkdownAssetUrl(url, assets);
-  if (!source) return escapeHtml(alt || '图片');
+  if (!source) return escapeHtml(alt || t('content.guide.image'));
   const safeAlt = escapeAttribute(decodeHtmlEntities(String(alt ?? '')));
-  return `<figure class="smart-markdown-image"><img src="${source}" alt="${safeAlt}" loading="lazy" referrerpolicy="no-referrer" /><figcaption>${safeAlt || '图片'}</figcaption></figure>`;
+  return `<figure class="smart-markdown-image"><img src="${source}" alt="${safeAlt}" loading="lazy" referrerpolicy="no-referrer" /><figcaption>${safeAlt || t('content.guide.image')}</figcaption></figure>`;
 }
 
 function normalizeMarkdownAssetUrl(url, assets) {

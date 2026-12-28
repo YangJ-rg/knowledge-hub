@@ -1,3 +1,5 @@
+import { t } from '../i18n';
+import { apiErrorMessage } from './apiError';
 import { getAuthSession } from './auth.js';
 
 export const MODULE_PERMISSIONS = Object.freeze({
@@ -46,7 +48,7 @@ export async function fetchCurrentAccess() {
       const message = Array.isArray(payload.message)
         ? payload.message[0]
         : payload.message;
-      const error = new Error(message || '权限信息加载失败');
+      const error = new Error(apiErrorMessage(message, t('core.accessError')));
       error.status = response.status;
       throw error;
     }

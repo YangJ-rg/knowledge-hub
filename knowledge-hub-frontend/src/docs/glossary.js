@@ -1,3 +1,5 @@
+import contentMessages from '../i18n/messages/content.js';
+
 export const glossaryCategories = [
   '问答与模型',
   '检索与排序',
@@ -213,29 +215,41 @@ function entry(id, term, chinese, category, meaning, projectUsage, aliases = [])
   return { id, term, chinese, category, meaning, projectUsage, aliases };
 }
 
-function buildGlossaryMarkdown() {
+export function glossaryName(item, t) {
+  return t(`content.glossary.${item.id}.name`);
+}
+
+export function buildGlossaryMarkdown(t = (key) => contentMessages[key].zh) {
   const lines = [
-    '# 英文术语字典',
+    `# ${t('content.guide.glossary')}`,
     '',
-    '本文集中解释 Knowledge Hub 说明文档中使用的英文术语、缩写和基础设施名称。每个解释同时说明它在当前项目中的具体作用。',
+    t('content.glossary.intro'),
     '',
   ];
 
+  const categoryLabels = {
+    '问答与模型': t('content.docs.models'),
+    '检索与排序': t('content.docs.ranking'),
+    '接口与流式传输': t('content.docs.streaming'),
+    '可观测性': t('content.guide.observability'),
+    '数据与基础设施': t('content.docs.infrastructure'),
+    '文档与图表': t('content.docs.charts'),
+  };
   for (const category of glossaryCategories) {
-    lines.push(`## ${category}`, '');
+    lines.push(`## ${categoryLabels[category] || category}`, '');
     for (const item of glossaryEntries.filter((candidate) => candidate.category === category)) {
       lines.push(
         `### ${item.term}`,
         '',
-        `**中文名称：** ${item.chinese}`,
+        `**${t('content.glossary.termLabel')}** ${glossaryName(item, t)}`,
         '',
-        `**基本含义：** ${item.meaning}`,
+        `**${t('content.docs.definition')}** ${t(`content.glossary.${item.id}.meaning`)}`,
         '',
-        `**在本项目中：** ${item.projectUsage}`,
+        `**${t('content.docs.usage')}** ${t(`content.glossary.${item.id}.usage`)}`,
         '',
       );
       if (item.aliases.length) {
-        lines.push(`**其他写法：** ${item.aliases.map((alias) => `\`${alias}\``).join('、')}`, '');
+        lines.push(`**${t('content.docs.aliases')}** ${item.aliases.map((alias) => `\`${alias}\``).join(t('content.docs.separator'))}`, '');
       }
     }
   }

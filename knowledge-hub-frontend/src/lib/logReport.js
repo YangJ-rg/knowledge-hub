@@ -1,3 +1,4 @@
+import { t, formatNumber } from '../i18n';
 import { stageNames } from './stageNames';
 
 const valid = (n) => Number.isFinite(n) && n >= 0;
@@ -68,7 +69,10 @@ function executionSteps(calls, meta, total) {
     if (Object.hasOwn(rounds, name)) {
       const kind = name === 'agent.planner' ? 'Planner' : 'Judge';
       const sequence = ++rounds[name];
-      label += `（${kind}）· 第 ${stage.round ?? sequence} ${stage.round ? '轮' : '次'}`;
+      const count = formatNumber(stage.round ?? sequence);
+      label += stage.round
+        ? t('admin.stage.round', { kind, count })
+        : t('admin.stage.attempt', { kind, count });
     }
     events.push({ ...stage, label });
   }
@@ -78,7 +82,7 @@ function executionSteps(calls, meta, total) {
   if (output && events.filter((e) => generation(e.name)).length === 1) output.final = true;
   else if (valid(meta.firstTextMs) && valid(meta.lastTextMs) && meta.lastTextMs >= meta.firstTextMs) {
     events.push({
-      label: '最终输出',
+      label: t('admin.log.final'),
       final: true,
       offsetMs: meta.firstTextMs,
       durationMs: meta.lastTextMs - meta.firstTextMs,
@@ -87,21 +91,21 @@ function executionSteps(calls, meta, total) {
   }
   const steps = [];
   let cursor = 0;
-  const gap = (until, label) => {
-    if (until > cursor) steps.push({ label, ms: until - cursor, offsetMs: cursor, gap: true });
+  const gap = (until, label, unrecorded = false) => {
+    if (until > cursor) steps.push({ label, ms: until - cursor, offsetMs: cursor, gap: true, unrecorded });
   };
   // 节点按启动顺序计入已覆盖区间之外的新增时间，等待独立列出。
   const consistent = valid(total) && events.every((e) => finish(e) <= total);
   for (const event of events) {
-    if (consistent) gap(event.offsetMs, '未记录区间');
+    if (consistent) gap(event.offsetMs, t('admin.log.gap'), true);
     const ms = Math.max(0, finish(event) - Math.max(cursor, event.offsetMs));
     steps.push({ ...event, ms: consistent ? ms : null, overlap: event.durationMs - ms });
     cursor = Math.max(cursor, finish(event));
   }
-  if (consistent && events.length) gap(total, '请求收尾');
+  if (consistent && events.length) gap(total, t('admin.stage.finish'));
   for (const call of pending)
     if (!timed(call)) steps.push({ call, label: stageNames[call.tool] || call.tool });
-  if (!steps.some((s) => s.final)) steps.push({ label: '最终输出', final: true });
+  if (!steps.some((s) => s.final)) steps.push({ label: t('admin.log.final'), final: true });
   return steps;
 }
 
@@ -143,14 +147,14 @@ export function outputMetrics(meta, textMs) {
   const single = !meta.multiIntent && firstTokens.length <= 1;
   const { input, output } = meta.usage ?? {};
   const chars = meta.outputChars ?? (typeof meta.finalOutput === 'string' ? Array.from(meta.finalOutput).length : null);
-  const duration = ms => valid(ms) ? (ms / 1000).toFixed(3) + ' 秒' : '—';
+  const duration = ms => valid(ms) ? t('admin.duration', { value: formatNumber(ms / 1000, { minimumFractionDigits: 3, maximumFractionDigits: 3 }) }) : '—';
   return {
-    输出字符数: chars ?? '—',
-    '输入 Token': valid(input) ? input : '—',
-    '输出 Token': valid(output) ? output : '—',
-    '首 Token 耗时': single ? duration(firstTokens[0]?.durationMs) : '—',
-    持续输出耗时: duration(textMs),
-    模型生成速度: single && valid(output) && valid(textMs) && textMs > 0
-      ? (output * 1000 / textMs).toFixed(2) + ' Tokens/s' : '—',
+    [t('admin.stage.characters')]: chars ?? '—',
+    [t('admin.stage.inputTokens')]: valid(input) ? input : '—',
+    [t('admin.stage.outputTokens')]: valid(output) ? output : '—',
+    [t('admin.stage.firstLatency')]: single ? duration(firstTokens[0]?.durationMs) : '—',
+    [t('admin.stage.streamDuration')]: duration(textMs),
+    [t('admin.stage.speed')]: single && valid(output) && valid(textMs) && textMs > 0
+      ? formatNumber(output * 1000 / textMs, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' Tokens/s' : '—',
   };
 }

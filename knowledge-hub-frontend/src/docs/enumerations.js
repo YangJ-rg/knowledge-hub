@@ -1,3 +1,5 @@
+import contentMessages from '../i18n/messages/content.js';
+
 export const enumerationGroups = [
   group(
     'retrieval-mode',
@@ -181,38 +183,43 @@ function value(
   };
 }
 
-function buildEnumerationMarkdown() {
+export function enumerationLabel(item, t) {
+  return t(`content.enum.${item.groupId}.${item.value}.label`);
+}
+
+export function buildEnumerationMarkdown(t = (key) => contentMessages[key].zh) {
   const lines = [
-    '# 枚举值字典',
+    `# ${t('content.guide.enums')}`,
     '',
-    '本文集中说明 Knowledge Hub 接口、事件和内部流程中使用的枚举字段。相同英文值在不同字段下可能代表不同状态，因此每个词条都同时标明所属字段。',
+    t('content.enum.intro'),
     '',
   ];
 
   for (const item of enumerationGroups) {
     lines.push(
-      `## ${item.title}`,
+      `## ${t(`content.enum.${item.id}.title`)}`,
       '',
-      `**字段：** \`${item.field}\``,
+      `**${t('content.docs.field')}** \`${item.field}\``,
       '',
-      item.description,
+      t(`content.enum.${item.id}.description`),
       '',
-      `**代码位置：** \`${item.source}\``,
+      `**${t('content.docs.source')}** \`${item.source}\``,
       '',
     );
     for (const candidate of item.values) {
+      const key = `content.enum.${item.id}.${candidate.value}`;
       lines.push(
         `### ${item.field}: ${candidate.value}`,
         '',
-        `**中文含义：** ${candidate.chinese}`,
+        `**${t('content.enum.label')}** ${t(`${key}.label`)}`,
         '',
-        `**值的含义：** ${candidate.meaning}`,
+        `**${t('content.docs.value')}** ${t(`${key}.meaning`)}`,
         '',
-        `**执行行为：** ${candidate.behavior}`,
+        `**${t('content.docs.behavior')}** ${t(`${key}.behavior`)}`,
         '',
       );
       if (candidate.aliases.length) {
-        lines.push(`**相关写法：** ${candidate.aliases.map((alias) => `\`${alias}\``).join('、')}`, '');
+        lines.push(`**${t('content.docs.variants')}** ${candidate.aliases.map((alias) => `\`${alias}\``).join(t('content.docs.separator'))}`, '');
       }
     }
   }

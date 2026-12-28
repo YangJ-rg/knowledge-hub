@@ -1,7 +1,8 @@
 <script setup>
+import { t } from '../i18n';
 import { computed } from 'vue';
 const props = defineProps({ summary: { type: Object, default: null }, events: { type: Array, default: () => [] } });
-const labels = { clarification: '待用户澄清', paused: '暂未执行', running: '进行中', succeeded: '已完成', failed: '未完成', skipped: '已跳过', waiting_input: '等待补充参数', insufficient_evidence: '证据不足', queued: '等待执行' };
+const labels = computed(() => ({ clarification: t('content.task.clarify'), paused: t('content.task.paused'), running: t('content.task.running'), succeeded: t('content.task.completed'), failed: t('content.task.unfinished'), skipped: t('content.task.skipped'), waiting_input: t('content.task.input'), insufficient_evidence: t('content.source.insufficient'), queued: t('content.task.queued') }));
 const tasks = computed(() => {
   const items = new Map((props.summary?.plan?.tasks ?? []).map(task => [task.id, { id: task.id, title: task.instruction, status: 'queued' }]));
   for (const event of props.events) {
@@ -29,10 +30,10 @@ const tasks = computed(() => {
 
 <template>
   <details v-if="tasks.some(task => task.status !== 'succeeded')" class="intent-task-details" open>
-    <summary>任务进度</summary>
+    <summary>{{ t('content.task.progress') }}</summary>
     <ol aria-live="polite">
       <li v-for="task in tasks" :key="task.id">
-        <span>{{ task.title }}</span><strong>{{ labels[task.status] || '等待执行' }}</strong>
+        <span>{{ task.title }}</span><strong>{{ labels[task.status] || t('content.task.queued') }}</strong>
       </li>
     </ol>
   </details>

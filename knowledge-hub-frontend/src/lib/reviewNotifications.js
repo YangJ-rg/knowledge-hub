@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { shallowRef } from 'vue';
 import { getAuthSession } from './auth';
 
@@ -35,7 +36,7 @@ async function poll() {
       const seconds = Number(response.headers.get('Retry-After'));
       if (seconds > 0) nextCheck = Math.max(nextCheck, Date.now() + seconds * 1000);
     }
-    if (!response.ok) throw new Error('审核通知加载失败');
+    if (!response.ok) throw new Error(t('core.reviewFailed'));
     const data = await response.json();
     if (getAuthSession()?.user?.id === id) reviewNotification.value = data;
   } catch {

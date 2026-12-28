@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
+    "i18n:check": "node scripts/check-i18n.mjs",
     "docs:check": "node scripts/check-docs.mjs",
     "lint": "eslint .",
     "test": "vitest run",

@@ -1,8 +1,10 @@
 <script setup>
+import { t, formatDate, formatNumber, locale } from '../i18n';
 import McpAppCard from '../components/McpAppCard.vue';
 import AnswerSources from '../components/AnswerSources.vue';
 import AnswerText from '../components/AnswerText.vue';
 import { useLatestRequest, requestJson } from '../lib/requests';
+import { apiErrorMessage } from '../lib/apiError';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useChat } from '@ai-sdk/vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -55,7 +57,7 @@ const likeStarParticles = [
 const draft = ref('');
 function insertCardText(text) {
   const next = draft.value ? draft.value + '\n' + text : text;
-  if (next.length > 2000) return ElMessage.warning('输入内容不能超过 2000 字');
+  if (next.length > 2000) return ElMessage.warning(t('content.ask.limit'));
   draft.value = next;
 }
 const questionQueue = ref([]);
@@ -88,27 +90,27 @@ const modelConfigs = ref([]);
 const modelConfigLoading = ref(false);
 const modelConfigLoadError = ref('');
 const modelConfigSavingPurpose = ref('');
-const modelPurposeLabels = { answer: '问答模型', embedding: '向量模型', graph: '图谱抽取模型', ocr: '图片识别模型', rerank: '重排模型', code: '代码分析模型' };
-const modelPurposeMeta = {
-  answer: { description: '生成知识库回答，并为长期记忆提取提供模型能力。', group: '问答生成' },
-  embedding: { description: '为文档分块和用户问题生成向量，用于语义召回。', group: '检索增强' },
-  rerank: { description: '对混合检索候选结果进行语义重排，失败时自动回退 RRF。', group: '检索增强' },
-  graph: { description: '从文档内容中识别实体与关系，辅助构建知识图谱。', group: '内容处理' },
-  ocr: { description: '识别图片文字和版面信息，用于图片类文档解析。', group: '内容处理' },
-  code: { description: '分析已导入代码仓库，生成代码证据与业务问答结果。', group: '代码能力' },
-};
+const modelPurposeLabels = computed(() => ({ answer: t('content.ask.answerModel'), embedding: t('content.ask.embeddingModel'), graph: t('content.ask.graphModel'), ocr: t('content.ask.ocrModel'), rerank: t('content.ask.rerankModel'), code: t('content.ask.codeModel') }));
+const modelPurposeMeta = computed(() => ({
+  answer: { description: t('content.ask.answerDescription'), group: t('content.ask.generation') },
+  embedding: { description: t('content.ask.embeddingDescription'), group: t('content.ask.retrieval') },
+  rerank: { description: t('content.ask.rerankDescription'), group: t('content.ask.retrieval') },
+  graph: { description: t('content.ask.graphDescription'), group: t('content.ask.processing') },
+  ocr: { description: t('content.ask.ocrDescription'), group: t('content.ask.processing') },
+  code: { description: t('content.ask.codeDescription'), group: t('content.ask.codeAnalysis') },
+}));
 const modelPurposeDefaults = {
   rerank: { model: 'qwen3-rerank', provider: 'openai-compatible' },
 };
 const enabledModelCount = computed(() => modelConfigs.value.filter((item) => item.enabled).length);
 
 function formatModelUpdatedAt(value) {
-  if (!value) return '尚未保存';
+  if (!value) return t('content.ask.unsaved');
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '已保存';
-  return new Intl.DateTimeFormat('zh-CN', {
+  if (Number.isNaN(date.getTime())) return t('content.ask.saved');
+  return formatDate(date, {
     month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
-  }).format(date);
+  });
 }
 
 function openModelConfig() {
@@ -132,17 +134,17 @@ async function loadModelConfigs() {
   let data = [];
   try {
     const response = await fetch('/api/rbac/model-config');
-    if (!response.ok) throw new Error('模型配置读取失败');
+    if (!response.ok) throw new Error();
     const payload = await response.json();
     data = Array.isArray(payload) ? payload : [];
   } catch (error) {
     data = [];
-    modelConfigLoadError.value = error instanceof Error ? error.message : '模型配置读取失败';
+    modelConfigLoadError.value = error instanceof Error && error.message ? error.message : true;
   } finally {
     modelConfigLoading.value = false;
   }
   const existing = new Map(data.map((item) => [item.purpose, item]));
-  modelConfigs.value = Object.keys(modelPurposeLabels).map((purpose) => {
+  modelConfigs.value = Object.keys(modelPurposeLabels.value).map((purpose) => {
     const defaults = modelPurposeDefaults[purpose] || {};
     return existing.get(purpose) || ({
       purpose,
@@ -173,25 +175,42 @@ async function saveModelConfig(item) {
     });
     if (!response.ok) {
       const errorPayload = await response.json().catch(() => null);
-      const message = Array.isArray(errorPayload?.message)
-        ? errorPayload.message.join('；')
-        : errorPayload?.message;
-      throw new Error(message || '保存失败');
+      throw new Error(apiErrorMessage(errorPayload?.message, t('content.ask.saveFailed')));
     }
     item.apiKey = '';
     item.apiKeyConfigured = item.apiKeyConfigured || Boolean(submittedApiKey);
     item.updatedAt = new Date().toISOString();
-    ElMessage.success('模型配置已保存');
+    ElMessage.success(t('content.ask.modelSaved'));
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '模型配置保存失败');
+    ElMessage.error(error instanceof Error ? error.message : t('content.ask.modelSaveFailed'));
   } finally {
     modelConfigSavingPurpose.value = '';
   }
 }
-const contextCompressionMessage = ref('');
+const contextCompressionMessage = ref(null);
 const waitingSince = ref(0);
 const waitingSeconds = ref(0);
-const processingStageMessage = ref('请稍后，正在检索中');
+// Keep stream data independent of the display language.
+const processingStage = ref(() => t('content.ask.searching'));
+const processingStageMessage = computed(() => processingStage.value());
+
+function streamStatus(data) {
+  switch (data.stage) {
+    case 'start': return t('content.ask.thinking');
+    case 'code_indexing':
+      return data.message === '正在准备 Codex 项目分析'
+        ? t('content.ask.preparingCode')
+        : t('content.ask.indexingCode');
+    case 'code_direct_analysis': return t('content.ask.analyzingCode');
+    case 'code_index_fallback': return t('content.ask.codeFallback');
+    case 'context_compressing': return t('content.ask.longContext');
+    case 'context_ready':
+      return data.compression?.phase === 'completed'
+        ? t('content.ask.contextReady')
+        : t('content.ask.contextRetained');
+    default: return data.message;
+  }
+}
 const activePendingQuestion = ref(null);
 const stopRequested = ref(false);
 const stoppingAnswer = ref(false);
@@ -258,7 +277,7 @@ const { messages, status, error, sendMessage, stop, clearError } = useChat({
     }
     if (part.type === 'data-intent-task') {
       attachDataPartToCurrentAnswer(part);
-      if (part.data?.message) processingStageMessage.value = part.data.message;
+      if (part.data?.message) processingStage.value = () => streamStatus(part.data);
       return;
     }
     if (part.type === 'data-mcp-input-request') {
@@ -278,23 +297,22 @@ const { messages, status, error, sendMessage, stop, clearError } = useChat({
       registerMcpCallEvent(part.data);
       const tool = part.data?.tool;
       if (typeof tool === 'string' && tool) {
-        processingStageMessage.value = part.data.status === 'started'
-          ? `正在调用 MCP 工具：${tool}`
+        processingStage.value = () => part.data.status === 'started'
+          ? t('content.ask.calling', { tool })
           : part.data.status === 'failed'
-            ? `MCP 工具调用失败：${tool}，正在继续回答`
-            : `已调用 MCP 工具：${tool}，正在生成回答`;
+            ? t('content.ask.toolFailed', { tool })
+            : t('content.ask.called', { tool });
       }
       return;
     }
     if (part.type !== 'data-status') return;
     if (part.data?.message) {
-      processingStageMessage.value = part.data.message;
+      processingStage.value = () => streamStatus(part.data);
     }
     const stage = part.data?.stage;
     if (stage === 'context_compressing') {
-      const message = part.data?.message || '正在压缩上下文';
-      contextCompressionMessage.value = message;
-      processingStageMessage.value = message;
+      contextCompressionMessage.value = part.data;
+      processingStage.value = () => streamStatus(part.data);
       return;
     }
     if (stage === 'context_ready') {
@@ -314,7 +332,7 @@ const activeConversation = computed(() => {
   return conversations.value.find((item) => item.active) ?? null;
 });
 const activeTitle = computed(
-  () => activeConversation.value?.title ?? 'AI智能问答',
+  () => activeConversation.value?.title || t('content.ask.title'),
 );
 const isAnswering = computed(() => {
   return (
@@ -326,10 +344,12 @@ const isAnswering = computed(() => {
   );
 });
 const waitingAnswerMessage = computed(() => {
-  return knowledgeScope.value === 'code' ? '正在检索代码库' : '请稍后，正在检索中';
+  return knowledgeScope.value === 'code' ? t('content.ask.searchingCode') : t('content.ask.searching');
 });
 const errorMessage = computed(() =>
-  activeConversation.value?.id === messagesSessionId.value ? error.value?.message ?? '' : '',
+  activeConversation.value?.id === messagesSessionId.value && error.value
+    ? apiErrorMessage(chatErrorDetail(error.value.message), t('content.ask.requestFailed'))
+    : '',
 );
 const visibleMessages = computed(() => {
   const sessionId = activeConversation.value?.id;
@@ -362,7 +382,7 @@ const displayMessages = computed(() => {
       return {
         id: message.id,
         role: 'assistant',
-        content: '该回答的部分来源已不可用，暂无法查看原回答。',
+        content: t('content.ask.restricted'),
         isCompleted: true,
         hasAnswerText: true,
         mcpInputRequests: [],
@@ -442,7 +462,10 @@ const displayMessages = computed(() => {
       {
         id: `mcp-input-${syntheticRequests.map((request) => request.requestId).join('-')}`,
         role: 'assistant',
-        content: `为继续调用 ${[...new Set(syntheticRequests.map((request) => request.tool || 'MCP 工具'))].join('、')}，请在下方补充并确认参数。`,
+        content: t('content.ask.confirmParameters', {
+          tools: [...new Set(syntheticRequests.map((request) => request.tool || t('content.ask.tool')))]
+            .join(locale.value === 'en-US' ? ', ' : '、'),
+        }),
         mcpInputRequests: syntheticRequests,
         mcpCalls: [],
         time: '',
@@ -494,8 +517,8 @@ function findAssistantAfterUser(messagesToSearch, userIndex) {
   }
   return -1;
 }
-async function createConversation(title = '新的知识问答', options = {}) {
-  const sessionTitle = typeof title === 'string' ? title : '新的知识问答';
+async function createConversation(title = t('content.ask.newTitle'), options = {}) {
+  const sessionTitle = typeof title === 'string' ? title : t('content.ask.newTitle');
   try {
     await stop();
     clearContextCompressionStatus();
@@ -513,11 +536,11 @@ async function createConversation(title = '新的知识问答', options = {}) {
     clearError();
 
     if (!options.silent) {
-      ElMessage.success('新会话已创建');
+      ElMessage.success(t('content.ask.created'));
     }
     return session;
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '新建会话失败');
+    ElMessage.error(chatRequestMessage(err, t('content.ask.createFailed')));
     return null;
   }
 }
@@ -529,14 +552,14 @@ const isNewChat = computed(() =>
 
 const suggestions = computed(() => knowledgeScope.value === 'code'
   ? [
-      { icon: Code2, label: '梳理项目结构', text: '请梳理项目的目录结构，介绍核心模块及其职责。' },
-      { icon: GitBranch, label: '分析调用链路', text: '请梳理登录接口从接收请求到返回结果的调用链路。' },
-      { icon: FileSearch, label: '定位鉴权逻辑', text: '请定位项目中的鉴权逻辑，并列出关键文件和函数。' },
+      { icon: Code2, label: t('content.ask.structure'), text: t('content.ask.structurePrompt') },
+      { icon: GitBranch, label: t('content.ask.trace'), text: t('content.ask.tracePrompt') },
+      { icon: FileSearch, label: t('content.ask.auth'), text: t('content.ask.authPrompt') },
     ]
   : [
-      { icon: FileSearch, label: '查找制度', text: '请查找差旅报销制度，列出申请流程和所需材料，并标明出处。' },
-      { icon: ListChecks, label: '整理会议纪要', text: '请根据最近一次会议纪要，整理关键结论、待办事项和负责人。' },
-      { icon: Sparkles, label: '总结文档', text: '请总结《填写文档名称》的核心观点，并列出需要关注的细节。' },
+      { icon: FileSearch, label: t('content.ask.policy'), text: t('content.ask.policyPrompt') },
+      { icon: ListChecks, label: t('content.ask.meeting'), text: t('content.ask.meetingPrompt') },
+      { icon: Sparkles, label: t('content.ask.summarize'), text: t('content.ask.summarizePrompt') },
     ]
 );
 
@@ -592,7 +615,7 @@ function cancelEditQueuedQuestion() {
 async function confirmEditQueuedQuestion(index) {
   const text = editingQueueText.value.trim();
   if (!text) {
-    ElMessage.warning('请输入调整后的问题');
+    ElMessage.warning(t('content.ask.editRequired'));
     return;
   }
 
@@ -649,8 +672,7 @@ async function dispatchQuestion(
   { waitForInitialization = true } = {},
 ) {
   waitingSince.value = Date.now();
-  processingStageMessage.value =
-    scope === 'code' ? '正在检索代码库' : '请稍后，正在检索中';
+  processingStage.value = () => scope === 'code' ? t('content.ask.searchingCode') : t('content.ask.searching');
   clearError();
   clearContextCompressionStatus();
 
@@ -897,7 +919,7 @@ async function runQuestionQueue(firstQuestion, options = {}) {
       } catch {
         if (currentQuestion.fromQueue) {
           questionQueue.value.unshift(currentQuestion);
-          ElMessage.warning('当前问题回答失败，待回答队列已暂停');
+          ElMessage.warning(t('content.ask.paused'));
         }
         break;
       }
@@ -987,20 +1009,20 @@ async function stopAnswer() {
     status.value = 'ready';
     stopRequested.value = false;
     stoppingAnswer.value = false;
-    ElMessage.info('已停止当前问答');
+    ElMessage.info(t('content.ask.stopped'));
   }
 }
 
 function clearContextCompressionStatus() {
-  contextCompressionMessage.value = '';
+  contextCompressionMessage.value = null;
 }
 
 async function copyAnswer(text) {
   try {
     await navigator.clipboard.writeText(stripCitationMarkers(text));
-    ElMessage.success('回答已复制');
+    ElMessage.success(t('content.ask.copied'));
   } catch {
-    ElMessage.warning('复制失败，请手动选择回答文本');
+    ElMessage.warning(t('content.ask.copyFailed'));
   }
 }
 
@@ -1016,15 +1038,15 @@ async function submitFeedback(message, rating) {
   if (nextRating < 0) {
     try {
       const result = await ElMessageBox.prompt(
-        '请说明回答中不准确或需要改进的内容（可留空）',
-        '反馈回答',
+        t('content.ask.feedbackPrompt'),
+        t('content.ask.feedback'),
         {
-          confirmButtonText: '提交',
-          cancelButtonText: '取消',
+          confirmButtonText: t('content.ask.submit'),
+          cancelButtonText: t('content.input.cancel'),
           inputType: 'textarea',
-          inputPlaceholder: '例如：引用没有支持第二段结论',
+          inputPlaceholder: t('content.ask.feedbackPlaceholder'),
           inputValidator: (value) =>
-            !value || value.length <= 2000 || '反馈不能超过 2000 字',
+            !value || value.length <= 2000 || t('content.ask.feedbackLimit'),
         },
       );
       comment = result.value?.trim() ?? '';
@@ -1063,7 +1085,7 @@ async function submitFeedback(message, rating) {
       reviewStatus: result.reviewStatus,
     });
     if (rating < 0) {
-      ElMessage.success(nextRating === 0 ? '已取消反馈' : '反馈已提交');
+      ElMessage.success(nextRating === 0 ? t('content.ask.feedbackRemoved') : t('content.ask.feedbackSubmitted'));
     }
   } catch (err) {
     setFeedbackState(message.id, {
@@ -1071,7 +1093,7 @@ async function submitFeedback(message, rating) {
       feedbackRating: previousRating,
       feedbackComment: previousComment,
     });
-    ElMessage.error(err instanceof Error ? err.message : '反馈提交失败');
+    ElMessage.error(chatRequestMessage(err, t('content.ask.feedbackFailed')));
   }
 }
 
@@ -1270,7 +1292,7 @@ function bindMcpInputRequest(request) {
   };
   stopMcpInputRecovery();
   stopAnswerDeliveryRecovery();
-  processingStageMessage.value = `请补充 ${request.tool || 'MCP 工具'} 的调用参数`;
+  processingStage.value = () => t('content.ask.provideParameters', { tool: request.tool || t('content.ask.tool') });
   void nextTick().then(scrollToBottom);
 }
 
@@ -1528,7 +1550,7 @@ async function confirmMcpInput(request) {
   try {
     normalizedArguments = normalizeMcpArguments(currentRequest);
   } catch (err) {
-    ElMessage.warning(err instanceof Error ? err.message : '请检查工具参数');
+    ElMessage.warning(err instanceof Error ? err.message : t('content.ask.checkParameters'));
     return;
   }
   mcpInputState.value = {
@@ -1568,14 +1590,14 @@ async function confirmMcpInput(request) {
         result.app,
       );
     }
-    ElMessage.success('参数已确认，MCP 工具调用完成');
+    ElMessage.success(t('content.ask.parametersConfirmed'));
   } catch (err) {
     mcpInputState.value = {
       ...mcpInputState.value,
       [request.requestId]: {
         ...currentRequest,
         status: 'failed',
-        error: getMcpInputFailureMessage(err),
+        error: chatErrorDetail(err instanceof Error ? err.message : '') || t('content.ask.callFailed'),
       },
     };
   }
@@ -1595,7 +1617,7 @@ function replaceMcpInputPromptWithAnswer(
     type: 'data-mcp-call',
     data: {
       id: `mcp-input-${request.requestId}`,
-      tool: request.tool || 'MCP 工具',
+      tool: request.tool || t('content.ask.tool'),
       service: request.service || '',
       status: 'completed',
       arguments: argumentsValue,
@@ -1632,7 +1654,7 @@ function replaceMcpInputPromptWithAnswer(
     const answerMessage = {
       id: `mcp-answer-${request.requestId}`,
       role: 'assistant',
-      content: text || 'MCP 工具调用已完成。',
+      content: text || t('content.ask.callComplete'),
       parts: [answerPart, callPart, ...appParts, ...(intentResponse ? [{ type: 'data-done', id: 'done', data: intentResponse }] : [])],
       createdAt: new Date().toISOString(),
       hideMcpCallDetails: false,
@@ -1645,13 +1667,11 @@ function replaceMcpInputPromptWithAnswer(
   void nextTick().then(scrollToBottom);
 }
 
-function getMcpInputFailureMessage(error) {
-  const fallback = 'MCP 工具调用失败，请检查参数后重试';
-  const rawMessage = error instanceof Error ? error.message : '';
-  if (!rawMessage) return fallback;
+function chatErrorDetail(rawMessage) {
+  if (!rawMessage) return '';
   try {
     const payload = JSON.parse(rawMessage);
-    if (Array.isArray(payload?.message)) return payload.message.join('；');
+    if (Array.isArray(payload?.message)) return payload.message;
     if (typeof payload?.message === 'string') return payload.message;
     if (typeof payload?.error === 'string') return payload.error;
   } catch {
@@ -1672,7 +1692,7 @@ async function cancelMcpInput(request) {
     };
     if (result.intentResponse) replaceMcpInputPromptWithAnswer(request, result.answer, {}, null, result.intentResponse);
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '取消失败');
+    ElMessage.error(chatRequestMessage(err, t('content.ask.cancelFailed')));
   }
 }
 
@@ -1699,7 +1719,7 @@ function hasCompletedAnswer(message) {
   );
 }
 
-async function ensureActiveConversation(title = '新的知识问答') {
+async function ensureActiveConversation(title = t('content.ask.newTitle')) {
   if (activeConversation.value) return;
 
   await createConversation(title, {
@@ -1754,9 +1774,9 @@ async function refreshChatLists() {
 async function refreshSidebarSessions() {
   try {
     await refreshChatLists();
-    ElMessage.success('会话列表已刷新');
+    ElMessage.success(t('content.ask.refreshed'));
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '会话列表刷新失败');
+    ElMessage.error(chatRequestMessage(err, t('content.ask.refreshFailed')));
   }
 }
 
@@ -1974,12 +1994,12 @@ async function resumePendingQuestion(pendingQuestion, sessionId) {
 async function deleteConversation(conversation) {
   try {
     await ElMessageBox.confirm(
-      `确定删除会话「${conversation.title}」吗？删除后将不会在会话列表中展示。`,
-      '删除会话',
+      t('content.ask.deletePrompt', { title: conversation.title || t('content.ask.newTitle') }),
+      t('content.ask.deleteChat'),
       {
         type: 'warning',
-        confirmButtonText: '删除',
-        cancelButtonText: '取消',
+        confirmButtonText: t('content.ask.delete'),
+        cancelButtonText: t('content.input.cancel'),
         confirmButtonClass: 'el-button--danger',
       },
     );
@@ -2008,16 +2028,27 @@ async function deleteConversation(conversation) {
       }
     }
 
-    ElMessage.success('会话已删除');
+    ElMessage.success(t('content.ask.deleted'));
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '删除会话失败');
+    ElMessage.error(chatRequestMessage(err, t('content.ask.deleteFailed')));
   }
+}
+
+// Keep the raw response for isMissingChatSessionError. Some callers can also
+// receive errors already localized by the shared requestJson helper.
+class ChatResponseError extends Error {}
+
+function chatRequestMessage(error, fallback) {
+  if (error instanceof ChatResponseError) {
+    return apiErrorMessage(chatErrorDetail(error.message), fallback);
+  }
+  return error instanceof Error && error.message ? error.message : fallback;
 }
 
 async function fetchJson(url, options) {
   const response = await fetch(url, options);
   if (!response.ok) {
-    throw new Error((await response.text()) || '请求失败');
+    throw new ChatResponseError((await response.text()) || t('content.ask.requestFailed'));
   }
   return response.json();
 }
@@ -2025,7 +2056,7 @@ async function fetchJson(url, options) {
 function toConversation(session, active = false) {
   return {
     id: String(session.id),
-    title: session.title || '新的知识问答',
+    title: session.title || '',
     active,
   };
 }
@@ -2181,19 +2212,10 @@ function parseDisplayDate(value) {
 function formatMessageTime(value) {
   const date = parseDisplayDate(value);
   if (!date) return '';
-  const parts = new Intl.DateTimeFormat('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  }).formatToParts(date);
-  const values = Object.fromEntries(
-    parts.map((part) => [part.type, part.value]),
-  );
-  return `${values.year}-${values.month}-${values.day} ${values.hour}:${values.minute}:${values.second}`;
+  return formatDate(date, {
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+  });
 }
 
 watch(
@@ -2235,7 +2257,7 @@ onMounted(() => {
     });
   }
   chatInitializationPromise = initializeChatPage().catch((err) => {
-    ElMessage.error(err instanceof Error ? err.message : '问答页面初始化失败');
+    ElMessage.error(chatRequestMessage(err, t('content.ask.initFailed')));
   });
 });
 
@@ -2259,7 +2281,7 @@ onBeforeUnmount(() => {
         v-if="mobileSidebarOpen"
         type="button"
         class="mobile-sidebar-backdrop"
-        aria-label="关闭会话列表"
+        :aria-label="t('content.ask.closeChats')"
         @click="mobileSidebarOpen = false"
       />
       <el-aside
@@ -2269,26 +2291,26 @@ onBeforeUnmount(() => {
       >
         <div class="sidebar-top">
           <div class="sidebar-brand">
-            <strong>智能AI问答</strong>
+            <strong>{{ t('content.ask.heading') }}</strong>
           </div>
           <div class="sidebar-actions">
-            <el-tooltip content="刷新会话列表" placement="bottom" :show-after="200">
+            <el-tooltip :content="t('content.ask.refresh')" placement="bottom" :show-after="200">
               <el-button
                 text
                 circle
                 class="icon-button compact"
-                aria-label="刷新会话列表"
+                :aria-label="t('content.ask.refresh')"
                 @click="refreshSidebarSessions"
               >
                 <el-icon :size="18"><Refresh /></el-icon>
               </el-button>
             </el-tooltip>
-            <el-tooltip content="模型配置" placement="bottom" :show-after="200">
+            <el-tooltip :content="t('content.ask.models')" placement="bottom" :show-after="200">
               <el-button
                 text
                 circle
                 class="icon-button compact"
-                aria-label="模型配置"
+                :aria-label="t('content.ask.models')"
                 @click="openModelConfig"
               >
                 <el-icon :size="18"><Setting /></el-icon>
@@ -2299,17 +2321,17 @@ onBeforeUnmount(() => {
 
         <el-button class="new-chat" @click="() => createConversation()">
           <el-icon><Plus /></el-icon>
-          <span>新建会话</span>
+          <span>{{ t('content.ask.newChat') }}</span>
         </el-button>
 
         <div class="sidebar-section-head">
-          <span>会话列表</span>
+          <span>{{ t('content.ask.chats') }}</span>
         </div>
 
         <el-scrollbar class="conversation-list">
           <div v-if="!conversations.length" class="conversation-empty">
             <MessagesSquare :size="28" :stroke-width="1.5" aria-hidden="true" />
-            暂无会话
+            {{ t('content.ask.empty') }}
           </div>
           <div
             v-for="item in conversations"
@@ -2337,8 +2359,8 @@ onBeforeUnmount(() => {
               <button
                 type="button"
                 class="conversation-delete"
-                aria-label="删除会话"
-                title="删除会话"
+                :aria-label="t('content.ask.deleteChat')"
+                :title="t('content.ask.deleteChat')"
                 @click.stop="deleteConversation(item)"
               >
                 <el-icon :size="15"><Delete /></el-icon>
@@ -2355,8 +2377,8 @@ onBeforeUnmount(() => {
               text
               circle
               class="mobile-sidebar-toggle"
-              title="打开会话列表"
-              aria-label="打开会话列表"
+              :title="t('content.ask.openChats')"
+              :aria-label="t('content.ask.openChats')"
               @click="mobileSidebarOpen = true"
             >
               <el-icon><Menu /></el-icon>
@@ -2369,7 +2391,7 @@ onBeforeUnmount(() => {
 
         <div ref="messageList" class="messages" @scroll.passive="onMessageScroll">
           <button v-if="displayMessages.length && hasEarlier" class="chat-jump" :disabled="loadingEarlier" @click="loadEarlier">
-            {{ loadingEarlier ? '加载中…' : '加载更早的消息' }}
+            {{ loadingEarlier ? t('content.ask.loading') : t('content.ask.earlier') }}
           </button>
           <div
             v-for="(message, index) in displayMessages"
@@ -2383,7 +2405,7 @@ onBeforeUnmount(() => {
               class="assistant-avatar"
               :src="assistantAvatarUrl"
               fit="cover"
-              alt="AI 助手"
+              :alt="t('content.ask.assistant')"
             >
               <!-- 远程头像加载失败时保留文字兜底，确保消息仍有明确身份标识。 -->
               AI
@@ -2449,8 +2471,8 @@ onBeforeUnmount(() => {
                   />
                 </span>
                 <span class="context-compression-copy">
-                  <strong>{{ contextCompressionMessage || '正在压缩上下文' }}</strong>
-                  <small>正在整理历史对话，保留关键信息后继续回答</small>
+                  <strong>{{ contextCompressionMessage ? streamStatus(contextCompressionMessage) : t('content.ask.compressing') }}</strong>
+                  <small>{{ t('content.ask.compressHint') }}</small>
                 </span>
                 <span class="context-compression-dots" aria-hidden="true">
                   <i></i>
@@ -2476,7 +2498,7 @@ onBeforeUnmount(() => {
                   aria-hidden="true"
                 />
                 <span>
-                  {{ processingStageMessage }} · 已处理 {{ waitingSeconds }}s
+                  {{ processingStageMessage }} · {{ t('content.ask.elapsed', { seconds: formatNumber(waitingSeconds) }) }}
                 </span>
               </div>
               <div
@@ -2486,14 +2508,14 @@ onBeforeUnmount(() => {
                   message.evaluation?.qaRecordId
                 "
                 class="answer-feedback"
-                aria-label="回答操作"
+                :aria-label="t('content.ask.actions')"
               >
                 <el-button
                   text
                   circle
                   size="small"
-                  aria-label="复制回答"
-                  title="复制回答"
+                  :aria-label="t('content.ask.copy')"
+                  :title="t('content.ask.copy')"
                   @click="copyAnswer(message.content)"
                 >
                   <Copy :size="15" />
@@ -2507,13 +2529,13 @@ onBeforeUnmount(() => {
                   :disabled="message.evaluation.pending"
                   :title="
                     message.evaluation.feedbackRating === 1
-                      ? '取消点赞'
-                      : '回答有帮助'
+                      ? t('content.ask.undoLike')
+                      : t('content.ask.like')
                   "
                   :aria-label="
                     message.evaluation.feedbackRating === 1
-                      ? '取消点赞'
-                      : '回答有帮助'
+                      ? t('content.ask.undoLike')
+                      : t('content.ask.like')
                   "
                   :aria-pressed="message.evaluation.feedbackRating === 1"
                   @click="submitFeedback(message, 1)"
@@ -2561,13 +2583,13 @@ onBeforeUnmount(() => {
                   :disabled="message.evaluation.pending"
                   :title="
                     message.evaluation.feedbackRating === -1
-                      ? '取消点踩'
-                      : '回答需要改进'
+                      ? t('content.ask.undoDislike')
+                      : t('content.ask.dislike')
                   "
                   :aria-label="
                     message.evaluation.feedbackRating === -1
-                      ? '取消点踩'
-                      : '回答需要改进'
+                      ? t('content.ask.undoDislike')
+                      : t('content.ask.dislike')
                   "
                   :aria-pressed="message.evaluation.feedbackRating === -1"
                   @click="submitFeedback(message, -1)"
@@ -2600,9 +2622,9 @@ onBeforeUnmount(() => {
               <path fill="white" d="M36 21Q38 31 48 33Q38 35 36 45Q34 35 24 33Q34 31 36 21Z" />
               <path fill="#4388f8" d="M57 0Q58 8 66 9Q58 10 57 18Q56 10 48 9Q56 8 57 0Z" />
             </svg>
-            <h2>今天想了解什么？</h2>
+            <h2>{{ t('content.ask.welcome') }}</h2>
           </div>
-          <button v-if="displayMessages.length && !followAnswer" class="chat-jump jump-latest" @click="jumpToLatest">↓ 回到最新消息</button>
+          <button v-if="displayMessages.length && !followAnswer" class="chat-jump jump-latest" @click="jumpToLatest">{{ t('content.ask.latest') }}</button>
           <el-alert
             v-if="errorMessage"
             class="stream-error"
@@ -2615,18 +2637,18 @@ onBeforeUnmount(() => {
           <section
             v-if="questionQueue.length"
             class="question-queue"
-            aria-label="待回答问题队列"
+            :aria-label="t('content.ask.queueLabel')"
           >
             <div class="question-queue-head">
               <div class="question-queue-title">
-                <span>待回答问题</span>
-                <el-tag size="small" type="info">{{ questionQueue.length }}</el-tag>
+                <span>{{ t('content.ask.queue') }}</span>
+                <el-tag size="small" type="info">{{ formatNumber(questionQueue.length) }}</el-tag>
               </div>
               <span>
                 {{
                   queueRunnerActive || isAnswering
-                    ? '当前回答完成后，将按顺序自动处理'
-                    : '队列已暂停，发送问题后继续处理'
+                    ? t('content.ask.queueRunning')
+                    : t('content.ask.queuePaused')
                 }}
               </span>
             </div>
@@ -2660,7 +2682,7 @@ onBeforeUnmount(() => {
                   <span class="question-queue-text">{{ item.text }}</span>
                 </el-tooltip>
                 <el-tag size="small" effect="plain">
-                  {{ item.knowledgeScope === 'code' ? '代码库' : '文档' }}
+                  {{ item.knowledgeScope === 'code' ? t('content.guide.repository') : t('content.source.document') }}
                 </el-tag>
                 <div class="question-queue-actions">
                   <template v-if="editingQueueId === item.id">
@@ -2669,8 +2691,8 @@ onBeforeUnmount(() => {
                       circle
                       size="small"
                       class="question-queue-confirm"
-                      title="确认调整并立即回答"
-                      aria-label="确认调整并立即回答"
+                      :title="t('content.ask.prioritize')"
+                      :aria-label="t('content.ask.prioritize')"
                       @click="confirmEditQueuedQuestion(index)"
                     >
                       <el-icon><Check /></el-icon>
@@ -2679,8 +2701,8 @@ onBeforeUnmount(() => {
                       text
                       circle
                       size="small"
-                      title="取消调整"
-                      aria-label="取消调整"
+                      :title="t('content.ask.cancelEdit')"
+                      :aria-label="t('content.ask.cancelEdit')"
                       @click="cancelEditQueuedQuestion"
                     >
                       <el-icon><Close /></el-icon>
@@ -2692,8 +2714,8 @@ onBeforeUnmount(() => {
                     circle
                     size="small"
                     class="question-queue-adjust"
-                    title="调整方向"
-                    aria-label="调整方向"
+                    :title="t('content.ask.edit')"
+                    :aria-label="t('content.ask.edit')"
                     @click="startEditQueuedQuestion(item)"
                   >
                     <el-icon><EditPen /></el-icon>
@@ -2704,8 +2726,8 @@ onBeforeUnmount(() => {
                     circle
                     size="small"
                     :disabled="index === 0"
-                    title="上移"
-                    aria-label="上移问题"
+                    :title="t('content.ask.up')"
+                    :aria-label="t('content.ask.moveUp')"
                     @click="moveQueuedQuestion(index, -1)"
                   >
                     <el-icon><ArrowUp /></el-icon>
@@ -2716,8 +2738,8 @@ onBeforeUnmount(() => {
                     circle
                     size="small"
                     :disabled="index === questionQueue.length - 1"
-                    title="下移"
-                    aria-label="下移问题"
+                    :title="t('content.ask.down')"
+                    :aria-label="t('content.ask.moveDown')"
                     @click="moveQueuedQuestion(index, 1)"
                   >
                     <el-icon><ArrowDown /></el-icon>
@@ -2728,8 +2750,8 @@ onBeforeUnmount(() => {
                     circle
                     size="small"
                     class="question-queue-remove"
-                    title="删除"
-                    aria-label="删除待回答问题"
+                    :title="t('content.ask.delete')"
+                    :aria-label="t('content.ask.remove')"
                     @click="removeQueuedQuestion(index)"
                   >
                     <el-icon><Delete /></el-icon>
@@ -2750,42 +2772,42 @@ onBeforeUnmount(() => {
               resize="none"
               :placeholder="
                 isAnswering
-                  ? '继续输入问题，回车加入待回答队列'
-                  : '请输入问题，Shift + Enter 换行'
+                  ? t('content.ask.queuePlaceholder')
+                  : t('content.ask.placeholder')
               "
               @keydown.enter.exact.prevent="sendQuestion"
             />
             <div class="composer-footer">
               <div class="composer-context-controls">
                 <div class="knowledge-scope-control">
-                  <span class="knowledge-scope-label">知识范围</span>
+                  <span class="knowledge-scope-label">{{ t('content.ask.scope') }}</span>
                   <el-radio-group
                     v-model="knowledgeScope"
                     class="knowledge-scope-switch"
                     size="small"
-                    aria-label="选择问答查询来源"
+                    :aria-label="t('content.ask.chooseScope')"
                   >
-                    <el-radio-button value="knowledge">文档</el-radio-button>
-                    <el-radio-button value="code">代码</el-radio-button>
+                    <el-radio-button value="knowledge">{{ t('content.source.document') }}</el-radio-button>
+                    <el-radio-button value="code">{{ t('content.source.code') }}</el-radio-button>
                   </el-radio-group>
                   <el-tooltip placement="top" :show-after="250">
                     <template #content>
-                      <strong>文档</strong>：查询制度、流程、产品说明等已上传资料。<br />
-                      <strong>代码</strong>：只读分析已导入项目；不可用时回退已同步索引。
+                      <strong>{{ t('content.source.document') }}</strong>{{ t('content.ask.documentsHelp') }}<br />
+                      <strong>{{ t('content.source.code') }}</strong>{{ t('content.ask.codeHelp') }}
                     </template>
                     <el-icon class="knowledge-scope-help"><QuestionFilled /></el-icon>
                   </el-tooltip>
                 </div>
                 <div v-if="knowledgeScope === 'knowledge'" class="skill-context-control">
                   <span class="skill-context-label">Skill</span>
-                  <el-select v-model="selectedSkillId" clearable size="small" placeholder="不使用 Skill" class="skill-selector" aria-label="选择问答 Skill">
+                  <el-select v-model="selectedSkillId" clearable size="small" :placeholder="t('content.ask.noSkill')" class="skill-selector" :aria-label="t('content.ask.chooseSkill')">
                     <el-option v-for="skill in skills" :key="skill.id" :label="skill.name" :value="skill.id" />
                   </el-select>
                 </div>
               </div>
-              <span class="composer-length">{{ draft.length }} / 2000</span>
+              <span class="composer-length">{{ formatNumber(draft.length) }} / {{ formatNumber(2000) }}</span>
               <div class="composer-actions">
-                <el-button class="attach" aria-label="上传附件">
+                <el-button class="attach" :aria-label="t('content.ask.upload')">
                   <el-icon><Paperclip /></el-icon>
                 </el-button>
                 <el-button
@@ -2796,7 +2818,7 @@ onBeforeUnmount(() => {
                   @click.stop="stopAnswer"
                 >
                   <el-icon><Close /></el-icon>
-                  <span>{{ stoppingAnswer ? '停止中' : '停止' }}</span>
+                  <span>{{ stoppingAnswer ? t('content.ask.stopping') : t('content.ask.stop') }}</span>
                 </el-button>
                 <el-button
                   v-else
@@ -2805,7 +2827,7 @@ onBeforeUnmount(() => {
                   @click="sendQuestion"
                 >
                   <el-icon><Promotion /></el-icon>
-                  <span>发送</span>
+                  <span>{{ t('content.ask.send') }}</span>
                 </el-button>
               </div>
             </div>
@@ -2826,66 +2848,66 @@ onBeforeUnmount(() => {
       </el-main>
     </el-container>
 
-    <el-dialog v-model="modelConfigVisible" class="model-config-dialog" width="min(94vw, 920px)" destroy-on-close>
+    <el-dialog v-model="modelConfigVisible" :aria-label="t('content.ask.models')" class="model-config-dialog" width="min(94vw, 920px)" destroy-on-close>
       <template #header>
         <div class="model-config-heading">
           <span class="model-config-heading-icon"><el-icon><Setting /></el-icon></span>
           <div>
-            <strong>模型配置</strong>
-            <span>集中管理问答、检索、内容处理和代码分析所使用的模型</span>
+            <strong>{{ t('content.ask.models') }}</strong>
+            <span>{{ t('content.ask.modelsHint') }}</span>
           </div>
         </div>
       </template>
 
       <section class="model-config-overview">
         <div>
-          <strong>{{ enabledModelCount }} / {{ modelConfigs.length }}</strong>
-          <span>已启用能力</span>
+          <strong>{{ formatNumber(enabledModelCount) }} / {{ formatNumber(modelConfigs.length) }}</strong>
+          <span>{{ t('content.ask.enabledCount') }}</span>
         </div>
-        <p><el-icon><Check /></el-icon> API Key 仅在后端加密保存，页面不会回显密钥明文。</p>
+        <p><el-icon><Check /></el-icon> {{ t('content.ask.keySecurity') }}</p>
       </section>
 
-      <el-alert v-if="modelConfigLoadError" class="model-config-error" type="error" :closable="false" show-icon :title="modelConfigLoadError" />
+      <el-alert v-if="modelConfigLoadError" class="model-config-error" type="error" :closable="false" show-icon :title="modelConfigLoadError === true ? t('content.ask.loadFailed') : modelConfigLoadError" />
       <div v-loading="modelConfigLoading" class="model-config-list">
         <article v-for="item in modelConfigs" :key="item.purpose" class="qa-model-card" :class="{ 'is-enabled': item.enabled }">
           <header class="qa-model-title">
             <div class="qa-model-title-copy">
-              <span class="qa-model-purpose">{{ modelPurposeMeta[item.purpose]?.group || '模型能力' }}</span>
+              <span class="qa-model-purpose">{{ modelPurposeMeta[item.purpose]?.group || t('content.ask.capability') }}</span>
               <strong>{{ modelPurposeLabels[item.purpose] || item.purpose }}</strong>
               <p>{{ modelPurposeMeta[item.purpose]?.description }}</p>
             </div>
             <div class="qa-model-state">
-              <el-tag size="small" :type="item.enabled ? 'success' : 'info'" effect="plain">{{ item.enabled ? '已启用' : '未启用' }}</el-tag>
-              <el-switch v-model="item.enabled" :aria-label="`${modelPurposeLabels[item.purpose]}启用状态`" />
+              <el-tag size="small" :type="item.enabled ? 'success' : 'info'" effect="plain">{{ item.enabled ? t('content.ask.enabled') : t('content.ask.disabled') }}</el-tag>
+              <el-switch v-model="item.enabled" :aria-label="t('content.ask.enableModel', { name: modelPurposeLabels[item.purpose] || item.purpose })" />
             </div>
           </header>
 
-          <el-alert v-if="item.purpose === 'rerank'" class="rerank-config-alert" type="info" :closable="false" show-icon title="推荐使用阿里云百炼 qwen3-rerank；调用失败时系统会自动使用 RRF 排序。" />
+          <el-alert v-if="item.purpose === 'rerank'" class="rerank-config-alert" type="info" :closable="false" show-icon :title="t('content.ask.rerankHint')" />
 
           <el-form label-position="top" class="qa-model-form">
-            <el-form-item label="服务商协议">
-              <el-select v-model="item.provider" placeholder="请选择服务商协议">
-                <el-option label="OpenAI 兼容协议" value="openai-compatible" />
+            <el-form-item :label="t('content.ask.protocol')">
+              <el-select v-model="item.provider" :placeholder="t('content.ask.protocolPlaceholder')">
+                <el-option :label="t('content.ask.openai')" value="openai-compatible" />
                 <el-option label="OpenAI" value="openai" />
               </el-select>
             </el-form-item>
-            <el-form-item label="Base URL">
+            <el-form-item :label="t('content.ask.baseUrl')">
               <el-input v-model="item.baseUrl" :placeholder="modelBaseUrlPlaceholder(item)" />
             </el-form-item>
-            <el-form-item label="模型名称">
+            <el-form-item :label="t('content.ask.modelName')">
               <el-input v-model="item.model" :placeholder="modelNamePlaceholder(item)" />
             </el-form-item>
-            <el-form-item label="API Key">
-              <el-input v-model="item.apiKey" type="password" show-password :placeholder="item.apiKeyConfigured ? '已配置，留空表示继续使用' : '请输入 API Key'" />
+            <el-form-item :label="t('content.ask.apiKey')">
+              <el-input v-model="item.apiKey" type="password" show-password :placeholder="item.apiKeyConfigured ? t('content.ask.keyHint') : t('content.ask.keyPlaceholder')" />
             </el-form-item>
           </el-form>
 
           <footer class="qa-model-footer">
             <div class="qa-model-saved-state">
               <span :class="{ configured: item.apiKeyConfigured }"></span>
-              {{ item.apiKeyConfigured ? '密钥已配置' : '密钥未配置' }} · {{ formatModelUpdatedAt(item.updatedAt) }}
+              {{ item.apiKeyConfigured ? t('content.ask.keySet') : t('content.ask.keyMissing') }} · {{ formatModelUpdatedAt(item.updatedAt) }}
             </div>
-            <el-button type="primary" :loading="modelConfigSavingPurpose === item.purpose" :disabled="Boolean(modelConfigSavingPurpose && modelConfigSavingPurpose !== item.purpose)" @click="saveModelConfig(item)">保存配置</el-button>
+            <el-button type="primary" :loading="modelConfigSavingPurpose === item.purpose" :disabled="Boolean(modelConfigSavingPurpose && modelConfigSavingPurpose !== item.purpose)" @click="saveModelConfig(item)">{{ t('content.ask.save') }}</el-button>
           </footer>
         </article>
       </div>
@@ -2946,5 +2968,41 @@ onBeforeUnmount(() => {
   .qa-model-state .el-tag { display:none; }
   .qa-model-footer { align-items:stretch; flex-direction:column; }
   .qa-model-footer .el-button { width:100%; }
+}
+@media (max-width: 600px) {
+  .model-config-heading, .model-config-overview, .qa-model-title, .qa-model-footer,
+  .qa-model-state, .qa-model-saved-state, .knowledge-scope {
+    flex-wrap: wrap;
+    min-width: 0;
+    gap: 8px;
+    overflow-wrap: anywhere;
+  }
+  .model-config-list .qa-model-form { grid-template-columns: minmax(0, 1fr); }
+  .qa-model-title-copy, .model-config-heading > div, .qa-model-form .el-form-item { min-width: 0; }
+  .qa-model-title-copy strong, .model-config-heading strong { white-space: normal; }
+  .qa-model-title-copy { flex-basis: 100%; }
+}
+@media (max-width: 600px) {
+  .chat-header .chat-header-title, .chat-header .chat-title-copy, .chat-panel, .message-stack,
+  .composer-context-controls, .composer-footer, .skill-context-control { min-width: 0; }
+  .chat-header, .chat-header-title, .question-queue-head, .question-queue-title,
+  .composer .composer-footer, .composer .composer-context-controls, .knowledge-scope-control,
+  .chat-examples, .processing-elapsed-status {
+    flex-wrap: wrap;
+    height: auto;
+    gap: 8px;
+  }
+  .composer .composer-footer { display: flex; }
+  .composer .composer-context-controls { flex: 1 1 100%; }
+  .composer .composer-actions { margin-left: auto; }
+  .chat-title-copy strong, .chat-welcome h2, .chat-examples button,
+  .question-queue-head > span, .processing-elapsed-status, .context-compression-copy {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .chat-examples button { height: auto; min-height: 32px; max-width: 100%; }
+  .composer .knowledge-scope-control { max-width: 100%; }
+  .composer .knowledge-scope-switch :deep(.el-radio-button__inner) { padding-inline: 9px; }
+  .composer .skill-selector { min-width: 110px; }
 }
 </style>

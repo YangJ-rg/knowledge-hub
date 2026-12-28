@@ -1,5 +1,7 @@
 <script setup>
+import { t, formatDate, formatNumber } from '../i18n';
 import { useLatestRequest, createQueue } from '../lib/requests';
+import { apiErrorMessage } from '../lib/apiError';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
@@ -32,13 +34,13 @@ import {
 import AppHeader from '../components/AppHeader.vue';
 import { fetchCurrentAccess } from '../lib/moduleAccess.js';
 
-const scopeItems = [
-  { key: 'mine', label: '我的文档', icon: FolderOpened },
-  { key: 'public', label: '公共文档', icon: House },
-  { key: 'code-mine', label: '我的代码库', icon: Collection },
-  { key: 'code-public', label: '公共代码库', icon: Collection },
-  { key: 'review', label: '审核工作台', icon: Check },
-];
+const scopeItems = computed(() => [
+  { key: 'mine', label: t('content.manage.mine'), icon: FolderOpened },
+  { key: 'public', label: t('content.manage.public'), icon: House },
+  { key: 'code-mine', label: t('content.manage.myRepos'), icon: Collection },
+  { key: 'code-public', label: t('content.manage.publicRepos'), icon: Collection },
+  { key: 'review', label: t('content.manage.reviews'), icon: Check },
+]);
 
 const documents = ref([]);
 const categories = ref([]);
@@ -104,12 +106,20 @@ const codeRepositoriesLoading = ref(false);
 const codeRepositoryVisibilityUpdating = ref('');
 const codeRepositoryDeleting = ref(false);
 const deletingCodeRepositoryName = ref('');
-const codeRepositoryError = ref('');
+const codeRepositoryErrorMessage = ref(null);
+const codeRepositoryError = computed(() => {
+  const message = codeRepositoryErrorMessage.value;
+  return typeof message === 'function' ? message() : message || '';
+});
 const gitImportVisible = ref(false);
 const gitImporting = ref(false);
 const gitBranchesLoading = ref(false);
 const gitBranches = ref([]);
-const gitBranchError = ref('');
+const gitBranchErrorMessage = ref(null);
+const gitBranchError = computed(() => {
+  const message = gitBranchErrorMessage.value;
+  return typeof message === 'function' ? message() : message || '';
+});
 const gitImportForm = ref({
   gitUrl: '',
   branch: '',
@@ -143,7 +153,7 @@ const canReviewDocuments = computed(
   () => currentAccess.value.isSystemAdmin || currentAccess.value.permissionCodes.includes('document:review'),
 );
 const visibleScopeItems = computed(() =>
-  scopeItems.filter(
+  scopeItems.value.filter(
     (item) => item.key !== 'review' || canReviewDocuments.value,
   ),
 );
@@ -208,13 +218,13 @@ const activeImageUncertainFields = computed(() =>
 const activeImageDiagnostics = computed(() => {
   const meta = activeDocument.value?.parseMeta ?? {};
   return [
-    ['图片类型', getImageTypeLabel(activeImageAnalysis.value?.imageType)],
-    ['置信度', formatConfidence(activeImageAnalysis.value?.confidence)],
-    ['OCR 字符', meta.ocrTextLength],
-    ['表格数', meta.tableCount],
-    ['字段数', meta.keyValueCount],
-    ['区域数', meta.regionCount],
-    ['缓存命中', meta.ocrCacheHit ? '是' : '否'],
+    [t('content.manage.imageType'), getImageTypeLabel(activeImageAnalysis.value?.imageType)],
+    [t('content.guide.confidence'), formatConfidence(activeImageAnalysis.value?.confidence)],
+    [t('content.manage.ocrCharacters'), meta.ocrTextLength == null ? '-' : formatNumber(meta.ocrTextLength)],
+    [t('content.manage.tables'), meta.tableCount == null ? '-' : formatNumber(meta.tableCount)],
+    [t('content.manage.fields'), meta.keyValueCount == null ? '-' : formatNumber(meta.keyValueCount)],
+    [t('content.manage.regions'), meta.regionCount == null ? '-' : formatNumber(meta.regionCount)],
+    [t('content.manage.cache'), meta.ocrCacheHit ? t('content.input.yes') : t('content.input.no')],
   ].filter(
     ([, value]) => value !== undefined && value !== null && value !== '',
   );
@@ -360,22 +370,22 @@ async function loadReviewWorkbench() {
       ? repositoriesResult.payload
       : [];
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '审核队列加载失败');
+    ElMessage.error(documentErrorMessage(err, t('content.manage.reviewFailed')));
   } finally {
     reviewLoading.value = false;
   }
 }
 
 async function reviewAsset(kind, item, status) {
-  const label = kind === 'document' ? '文档' : '代码库';
+  const label = kind === 'document' ? t('content.source.document') : t('content.guide.repository');
   let comment = '';
   if (status === 'rejected') {
     try {
-      const result = await ElMessageBox.prompt(`请输入驳回${label}的原因，便于提交人修改。`, `驳回${label}`, {
-        confirmButtonText: '确认驳回',
-        cancelButtonText: '取消',
-        inputPlaceholder: '例如：内容需要补充，或代码库缺少必要说明',
-        inputValidator: (value) => (value?.trim() ? true : '请填写驳回原因'),
+      const result = await ElMessageBox.prompt(t('content.manage.rejectPrompt', { label }), t('content.manage.rejectTitle', { label }), {
+        confirmButtonText: t('content.manage.confirmReject'),
+        cancelButtonText: t('content.input.cancel'),
+        inputPlaceholder: t('content.manage.rejectPlaceholder'),
+        inputValidator: (value) => (value?.trim() ? true : t('content.manage.reasonRequired')),
       });
       comment = result.value.trim();
     } catch {
@@ -383,10 +393,10 @@ async function reviewAsset(kind, item, status) {
     }
   } else {
     try {
-      await ElMessageBox.confirm(`确认通过${label}“${item.title || item.name}”吗？`, `通过${label}`, {
+      await ElMessageBox.confirm(t('content.manage.approvePrompt', { label, name: item.title || item.name }), t('content.manage.approveTitle', { label }), {
         type: 'success',
-        confirmButtonText: '确认通过',
-        cancelButtonText: '取消',
+        confirmButtonText: t('content.manage.confirmApprove'),
+        cancelButtonText: t('content.input.cancel'),
       });
     } catch {
       return;
@@ -401,18 +411,18 @@ async function reviewAsset(kind, item, status) {
     });
     ElMessage.success(
       status === 'approved'
-        ? `${label}审核已通过，请提交人手动发布`
-        : `${label}已驳回`,
+        ? t('content.manage.approvedNotice', { label })
+        : t('content.manage.rejectedNotice', { label }),
     );
     await loadReviewWorkbench();
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : `${label}审核失败`);
+    ElMessage.error(documentErrorMessage(err, t('content.manage.reviewError', { label })));
   }
 }
 
 function resubmitDocument(row) {
   if (!isOwnedByCurrentUser(row)) {
-    ElMessage.warning('只有上传人可以重新提交文档');
+    ElMessage.warning(t('content.manage.resubmitOwner'));
     return;
   }
   rejectedDocument.value = row;
@@ -433,9 +443,9 @@ async function handleRejectedDocumentFileChange(event) {
     // 新文件已成功创建为待审核版本后，移除旧的驳回记录，避免用户误操作旧版本。
     await fetchJson(withUserContextUrl(`/api/documents/${row.id}`), { method: 'DELETE' });
     await refreshDocumentListAfterMutation({ resetPage: true });
-    ElMessage.success('文件已重新上传，新的版本正在等待审核');
+    ElMessage.success(t('content.manage.uploaded'));
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '文件重新上传失败');
+    ElMessage.error(documentErrorMessage(err, t('content.manage.uploadFailed')));
   } finally {
     await loadUploadTasks({ silent: true });
   }
@@ -443,14 +453,14 @@ async function handleRejectedDocumentFileChange(event) {
 
 async function resubmitCodeRepository(row) {
   if (!canManageCodeRepository(row)) {
-    ElMessage.warning('当前用户没有重新提交该代码库的权限');
+    ElMessage.warning(t('content.manage.resubmitDenied'));
     return;
   }
   try {
     await ElMessageBox.confirm(
-      `确认已根据驳回原因修改代码库或同步内容，并重新提交“${row.name}”吗？`,
-      '重新提交审核',
-      { confirmButtonText: '提交审核', cancelButtonText: '取消', type: 'warning' },
+      t('content.manage.resubmitPrompt', { name: row.name }),
+      t('content.manage.resubmit'),
+      { confirmButtonText: t('content.manage.submit'), cancelButtonText: t('content.input.cancel'), type: 'warning' },
     );
   } catch {
     return;
@@ -459,10 +469,10 @@ async function resubmitCodeRepository(row) {
     await fetchJson(`/api/code/repositories/${row.id}/resubmit-review`, {
       method: 'POST',
     });
-    ElMessage.success('代码库已重新提交，正在同步并等待审核');
+    ElMessage.success(t('content.manage.repoResubmitted'));
     await loadCodeRepositories({ scope: codeRepositoryScope.value, silent: true });
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '代码库重新提交失败');
+    ElMessage.error(documentErrorMessage(err, t('content.manage.repoResubmitFailed')));
   }
 }
 
@@ -480,7 +490,7 @@ function getCodeRepositoryProgress(repository) {
 
 function getCodeRepositoryBranchName(repository) {
   const branchName = String(repository?.branchName || '').trim();
-  if (!branchName) return '默认分支';
+  if (!branchName) return t('content.manage.defaultBranch');
   return branchName.replace(/^(?:refs\/heads\/|refs\/remotes\/origin\/|origin\/)/i, '');
 }
 
@@ -495,7 +505,7 @@ function isCodeRepositoryBusy(repository) {
 
 async function loadCodeRepositories(options = {}) {
   if (!options.silent) codeRepositoriesLoading.value = true;
-  codeRepositoryError.value = '';
+  codeRepositoryErrorMessage.value = '';
   const requestVersion = ++codeRepositoryRequestVersion;
   try {
     const params = new URLSearchParams({
@@ -512,15 +522,15 @@ async function loadCodeRepositories(options = {}) {
     if (!options.silent) {
       // 首次加载失败时才清空列表；后台轮询的瞬时失败不应让已有卡片消失。
       codeRepositories.value = [];
-      codeRepositoryError.value =
-        err instanceof Error && err.message.includes('超时')
-          ? '代码库列表请求超时，请检查后端服务或数据库连接。'
+      codeRepositoryErrorMessage.value = () =>
+        err instanceof Error && (err.name === 'TimeoutError' || /超时|timed out|timeout/i.test(err.message))
+          ? t('content.manage.repoTimeout')
           : err instanceof TypeError ||
               /failed to fetch|networkerror|econnrefused/i.test(
                 err instanceof Error ? err.message : '',
               )
-            ? '无法连接后端服务，请确认后端已启动并监听 3000 端口。'
-          : '代码库功能暂不可用，请先在后端执行 pnpm migration:run，然后重启服务。';
+            ? t('content.manage.unreachable')
+          : t('content.manage.repoUnavailable');
     }
   } finally {
     if (!options.silent) codeRepositoriesLoading.value = false;
@@ -550,7 +560,7 @@ function openGitImport() {
     isPublic: activeScope.value === 'code-public',
   };
   gitBranches.value = [];
-  gitBranchError.value = '';
+  gitBranchErrorMessage.value = '';
   gitImportVisible.value = true;
 }
 
@@ -558,7 +568,7 @@ async function loadGitBranches() {
   const gitUrl = gitImportForm.value.gitUrl.trim();
   gitBranches.value = [];
   gitImportForm.value.branch = '';
-  gitBranchError.value = '';
+  gitBranchErrorMessage.value = '';
   if (!gitUrl) return;
 
   try {
@@ -583,10 +593,10 @@ async function loadGitBranches() {
         ? 'main'
         : gitBranches.value[0];
     } else {
-      gitBranchError.value = '远端仓库没有可用分支';
+      gitBranchErrorMessage.value = () => t('content.manage.noBranches');
     }
   } catch (err) {
-    gitBranchError.value = err instanceof Error ? err.message : '远端分支加载失败';
+    gitBranchErrorMessage.value = () => documentErrorMessage(err, t('content.manage.branchesFailed'));
   } finally {
     gitBranchesLoading.value = false;
   }
@@ -602,9 +612,9 @@ async function toggleCodeRepositoryVisibility(repository) {
       body: JSON.stringify({ isPublic: nextIsPublic }),
     });
     await loadCodeRepositories({ scope: codeRepositoryScope.value, silent: true });
-    ElMessage.success(nextIsPublic ? '代码库已设为公共' : '代码库已设为私有');
+    ElMessage.success(nextIsPublic ? t('content.manage.repoPublic') : t('content.manage.repoPrivate'));
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '代码库可见性修改失败');
+    ElMessage.error(documentErrorMessage(err, t('content.manage.visibilityFailed')));
   } finally {
     codeRepositoryVisibilityUpdating.value = '';
   }
@@ -613,11 +623,11 @@ async function toggleCodeRepositoryVisibility(repository) {
 async function importGitRepository() {
   const gitUrl = gitImportForm.value.gitUrl.trim();
   if (!gitUrl) {
-    ElMessage.warning('请输入 Git 仓库地址');
+    ElMessage.warning(t('content.manage.urlRequired'));
     return;
   }
   if (!gitImportForm.value.branch) {
-    ElMessage.warning('请先加载并选择一个分支');
+    ElMessage.warning(t('content.manage.branchRequired'));
     return;
   }
   try {
@@ -648,12 +658,12 @@ async function importGitRepository() {
     });
     // 同步已经在后台启动，列表刷新不应再次遮住整个代码库页面。
     await loadCodeRepositories({ silent: true });
-    ElMessage.success('代码库已提交，正在后台克隆并建立索引');
+    ElMessage.success(t('content.manage.importQueued'));
   } catch (err) {
     // 导入提交失败时弹窗已经在请求前关闭，重新打开并保留表单，避免用户
     // 误以为项目已经提交成功后只能重新填写全部信息。
     gitImportVisible.value = true;
-    ElMessage.error(err instanceof Error ? err.message : 'Git 代码库导入失败');
+    ElMessage.error(documentErrorMessage(err, t('content.manage.importFailed')));
   } finally {
     gitImporting.value = false;
   }
@@ -667,12 +677,12 @@ async function syncCodeRepository(repository) {
       timeoutMs: CODE_REPOSITORY_ACTION_TIMEOUT_MS,
     });
     await loadCodeRepositories({ silent: true });
-    ElMessage.success(`代码库「${repository.name}」已开始后台同步`);
+    ElMessage.success(t('content.manage.syncStarted', { name: repository.name }));
   } catch (err) {
-    const message = err instanceof Error ? err.message : '代码库同步失败';
-    await ElMessageBox.alert(message, '代码库同步失败', {
+    const message = documentErrorMessage(err, t('content.manage.syncFailed'));
+    await ElMessageBox.alert(message, t('content.manage.syncFailed'), {
       type: 'error',
-      confirmButtonText: '知道了',
+      confirmButtonText: t('content.manage.ok'),
       dangerouslyUseHTMLString: false,
     });
   }
@@ -707,7 +717,7 @@ async function loadCodeAnalysisTask(repositoryId, options = {}) {
     }
   } catch (err) {
     if (!options.silent) {
-      ElMessage.error(err instanceof Error ? err.message : '分析任务加载失败');
+      ElMessage.error(documentErrorMessage(err, t('content.manage.analysisLoadFailed')));
     }
   } finally {
     if (!options.silent) codeAnalysisLoading.value = false;
@@ -734,9 +744,9 @@ async function submitCodeAnalysis() {
       body: JSON.stringify({}),
     });
     startCodeAnalysisPolling(repository.id);
-    ElMessage.success('已提交全仓库分析任务，Worker 将在后台执行');
+    ElMessage.success(t('content.manage.analysisQueued'));
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '分析任务提交失败');
+    ElMessage.error(documentErrorMessage(err, t('content.manage.analysisSubmitFailed')));
   } finally {
     codeAnalysisSubmitting.value = false;
   }
@@ -749,12 +759,12 @@ function formatAnalysisList(items) {
 async function deleteCodeRepository(repository) {
   try {
     await ElMessageBox.confirm(
-      `确定删除代码库「${repository.name}」吗？该操作会删除代码库记录和静态索引；Git 导入的克隆目录也会一并清理。`,
-      '删除代码库',
+      t('content.manage.deleteRepoPrompt', { name: repository.name }),
+      t('content.manage.deleteRepo'),
       {
         type: 'warning',
-        confirmButtonText: '删除',
-        cancelButtonText: '取消',
+        confirmButtonText: t('content.ask.delete'),
+        cancelButtonText: t('content.input.cancel'),
         confirmButtonClass: 'el-button--danger',
       },
     );
@@ -764,15 +774,15 @@ async function deleteCodeRepository(repository) {
 
   try {
     codeRepositoryDeleting.value = true;
-    deletingCodeRepositoryName.value = repository.name || '代码库';
+    deletingCodeRepositoryName.value = repository.name || t('content.guide.repository');
     await fetchJson(`/api/code/repositories/${repository.id}`, {
       method: 'DELETE',
     });
     // 删除期间由页面级遮罩统一反馈，刷新列表使用静默模式避免叠加第二层 loading。
     await loadCodeRepositories({ silent: true });
-    ElMessage.success(`代码库「${repository.name}」已删除`);
+    ElMessage.success(t('content.manage.repoDeleted', { name: repository.name }));
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '代码库删除失败');
+    ElMessage.error(documentErrorMessage(err, t('content.manage.deleteRepoFailed')));
   } finally {
     codeRepositoryDeleting.value = false;
     deletingCodeRepositoryName.value = '';
@@ -806,8 +816,8 @@ async function loadDocuments() {
     const message = err instanceof Error ? err.message : '';
     ElMessage.error(
       message.toLowerCase() === 'internal server error'
-        ? '知识管理暂不可用，请在后端执行 pnpm migration:run 后重启服务。'
-        : message || '文档列表加载失败',
+        ? t('content.manage.unavailable')
+        : documentErrorMessage(err, t('content.manage.listFailed')),
     );
   } finally {
     if (!signal.aborted) loading.value = false;
@@ -895,7 +905,7 @@ async function loadUploadTasks(options = {}) {
     if (completedSinceLastLoad) await loadDocuments();
   } catch (err) {
     if (!options.silent) {
-      ElMessage.error(err instanceof Error ? err.message : '上传任务加载失败');
+      ElMessage.error(documentErrorMessage(err, t('content.manage.tasksFailed')));
     }
   } finally {
     uploadTasksLoading.value = false;
@@ -941,11 +951,14 @@ async function handleFileChange(event) {
     await refreshDocumentListAfterMutation({ resetPage: true });
     if (succeeded.length) {
       ElMessage.success(
-        `${succeeded.length} 个文件上传解析成功${failed.length ? `，${failed.length} 个失败` : ''}，默认仅本人可见`,
+        t('content.manage.uploadSummary', {
+          count: formatNumber(succeeded.length),
+          failures: failed.length ? t('content.manage.failureCount', { count: formatNumber(failed.length) }) : '',
+        }),
       );
     }
     if (failed.length) {
-      ElMessage.warning(`${failed.length} 个文件上传失败，请在上传任务中重试`);
+      ElMessage.warning(t('content.manage.uploadFailures', { count: formatNumber(failed.length) }));
     }
   } finally {
     await loadUploadTasks({ silent: true });
@@ -983,9 +996,9 @@ async function handleRetryFileChange(event) {
       item.id === restarted.id ? restarted : item,
     );
     await submitUploadFile(file, restarted);
-    ElMessage.success('文件重新上传成功');
+    ElMessage.success(t('content.manage.reuploaded'));
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '重新上传失败');
+    ElMessage.error(documentErrorMessage(err, t('content.manage.retryFailed')));
   } finally {
     retryingUploadTaskId.value = '';
     await loadUploadTasks({ silent: true });
@@ -995,12 +1008,12 @@ async function handleRetryFileChange(event) {
 async function deleteUploadTask(task) {
   try {
     await ElMessageBox.confirm(
-      `确定删除上传失败记录「${task.fileName}」吗？`,
-      '删除失败记录',
+      t('content.manage.deleteRecordPrompt', { name: task.fileName }),
+      t('content.manage.deleteFailedRecord'),
       {
         type: 'warning',
-        confirmButtonText: '删除',
-        cancelButtonText: '取消',
+        confirmButtonText: t('content.ask.delete'),
+        cancelButtonText: t('content.input.cancel'),
         confirmButtonClass: 'el-button--danger',
       },
     );
@@ -1017,22 +1030,22 @@ async function deleteUploadTask(task) {
       { method: 'DELETE' },
     );
     uploadTasks.value = uploadTasks.value.filter((item) => item.id !== task.id);
-    ElMessage.success('上传失败记录已删除');
+    ElMessage.success(t('content.manage.recordDeleted'));
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '删除失败记录失败');
+    ElMessage.error(documentErrorMessage(err, t('content.manage.deleteRecordFailed')));
   } finally {
     deletingUploadTaskId.value = '';
   }
 }
 
 function getUploadTaskStatusLabel(status) {
-  if (status === 'uploading') return '正在上传';
-  if (status === 'parsing') return '正在解析';
-  if (status === 'saving') return '正在保存';
-  if (status === 'success') return '已完成';
-  if (status === 'superseded') return '已由后续上传替代';
-  if (status === 'failed') return '处理失败';
-  return '等待处理';
+  if (status === 'uploading') return t('content.manage.uploading');
+  if (status === 'parsing') return t('content.manage.parsing');
+  if (status === 'saving') return t('content.manage.saving');
+  if (status === 'success') return t('content.task.completed');
+  if (status === 'superseded') return t('content.manage.superseded');
+  if (status === 'failed') return t('content.manage.failed');
+  return t('content.manage.waiting');
 }
 
 function getUploadTaskStatusType(status) {
@@ -1077,8 +1090,8 @@ function formatFileSize(value) {
   const bytes = Number(value);
   if (!Number.isFinite(bytes) || bytes < 0) return '-';
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  if (bytes < 1024 * 1024) return `${formatNumber(bytes / 1024, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} KB`;
+  return `${formatNumber(bytes / 1024 / 1024, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} MB`;
 }
 
 async function openPreview(row) {
@@ -1092,7 +1105,7 @@ async function openPreview(row) {
     imageOcrDraft.value =
       activeDocument.value?.parseMeta?.imageAnalysis?.ocrText || '';
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '文档详情加载失败');
+    ElMessage.error(documentErrorMessage(err, t('content.manage.detailsFailed')));
   } finally {
     previewLoading.value = false;
   }
@@ -1101,7 +1114,7 @@ async function openPreview(row) {
 async function saveImageOcrCorrection() {
   if (!activeDocument.value) return;
   if (!isOwnedByCurrentUser(activeDocument.value)) {
-    ElMessage.warning('只有上传人可以校正文档');
+    ElMessage.warning(t('content.manage.correctOwner'));
     return;
   }
 
@@ -1152,10 +1165,10 @@ async function saveImageOcrCorrection() {
     );
     imageOcrDraft.value =
       activeDocument.value?.parseMeta?.imageAnalysis?.ocrText || '';
-    ElMessage.success('图片 OCR 已校正');
+    ElMessage.success(t('content.manage.ocrSaved'));
     await refreshDocumentListAfterMutation();
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '图片 OCR 校正失败');
+    ElMessage.error(documentErrorMessage(err, t('content.manage.ocrFailed')));
   } finally {
     savingImageCorrection.value = false;
   }
@@ -1169,37 +1182,37 @@ async function downloadDocument(row) {
         await fetchJson(withUserContextUrl(`/api/documents/${row.id}`)),
       );
     if (!original?.url) {
-      ElMessage.warning('该文档暂无可下载的原始文件');
+      ElMessage.warning(t('content.manage.noFile'));
       return;
     }
     window.open(original.url, '_blank', 'noopener,noreferrer');
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '下载地址获取失败');
+    ElMessage.error(documentErrorMessage(err, t('content.manage.downloadFailed')));
   }
 }
 
 async function publishDocument(row) {
   if (!isOwnedByCurrentUser(row)) {
-    ElMessage.warning('只有上传人可以发布该文档');
+    ElMessage.warning(t('content.manage.publishOwner'));
     return;
   }
   if (row.reviewStatus !== 'approved') {
     ElMessage.warning(
       row.reviewStatus === 'rejected'
-        ? '文档审核未通过，请根据审核意见修改后重新提交'
-        : '文档尚未通过审核，审核通过后才能发布',
+        ? t('content.manage.rejectedHint')
+        : t('content.manage.pendingHint'),
     );
     return;
   }
 
   try {
     await ElMessageBox.confirm(
-      `确定发布文档「${getOriginalFileName(row)}」吗？`,
-      '发布文档',
+      t('content.manage.publishPrompt', { name: getOriginalFileName(row) }),
+      t('content.manage.publishDocument'),
       {
         type: 'warning',
-        confirmButtonText: '发布',
-        cancelButtonText: '取消',
+        confirmButtonText: t('content.manage.publish'),
+        cancelButtonText: t('content.input.cancel'),
         confirmButtonClass: 'el-button--primary',
       },
     );
@@ -1211,35 +1224,35 @@ async function publishDocument(row) {
     await fetchJson(withUserContextUrl(`/api/documents/${row.id}/publish`), {
       method: 'PUT',
     });
-    ElMessage.success('文档已发布');
+    ElMessage.success(t('content.manage.publishedNotice'));
     await refreshDocumentListAfterMutation();
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '发布文档失败');
+    ElMessage.error(documentErrorMessage(err, t('content.manage.publishFailed')));
   }
 }
 
 async function setPublicDocument(row) {
   if (!isOwnedByCurrentUser(row)) {
-    ElMessage.warning('只有上传人可以设置公共文档');
+    ElMessage.warning(t('content.manage.publicOwner'));
     return;
   }
   if (row.status !== 1) {
-    ElMessage.warning('请先发布文档后再设置为公共文档');
+    ElMessage.warning(t('content.manage.publishFirst'));
     return;
   }
   if (row.isPublic) {
-    ElMessage.info('该文档已经是公共文档');
+    ElMessage.info(t('content.manage.alreadyPublic'));
     return;
   }
 
   try {
     await ElMessageBox.confirm(
-      `确定将文档「${getOriginalFileName(row)}」设置为公共文档吗？设置后所有人都可以检索和查看。`,
-      '设为公共文档',
+      t('content.manage.publicPrompt', { name: getOriginalFileName(row) }),
+      t('content.manage.makePublic'),
       {
         type: 'warning',
-        confirmButtonText: '设为公共',
-        cancelButtonText: '取消',
+        confirmButtonText: t('content.manage.publicAction'),
+        cancelButtonText: t('content.input.cancel'),
         confirmButtonClass: 'el-button--primary',
       },
     );
@@ -1253,27 +1266,27 @@ async function setPublicDocument(row) {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ isPublic: true }),
     });
-    ElMessage.success('文档已设置为公共文档');
+    ElMessage.success(t('content.manage.madePublic'));
     await refreshDocumentListAfterMutation();
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '设置公共文档失败');
+    ElMessage.error(documentErrorMessage(err, t('content.manage.publicFailed')));
   }
 }
 
 async function deleteDocument(row) {
   if (!isOwnedByCurrentUser(row)) {
-    ElMessage.warning('只有上传人可以删除该文档');
+    ElMessage.warning(t('content.manage.deleteOwner'));
     return;
   }
 
   try {
     await ElMessageBox.confirm(
-      `确定删除文档「${getOriginalFileName(row)}」吗？`,
-      '删除文档',
+      t('content.manage.deletePrompt', { name: getOriginalFileName(row) }),
+      t('content.manage.deleteDocument'),
       {
         type: 'warning',
-        confirmButtonText: '删除',
-        cancelButtonText: '取消',
+        confirmButtonText: t('content.ask.delete'),
+        cancelButtonText: t('content.input.cancel'),
         confirmButtonClass: 'el-button--danger',
       },
     );
@@ -1285,16 +1298,21 @@ async function deleteDocument(row) {
     await fetchJson(withUserContextUrl(`/api/documents/${row.id}`), {
       method: 'DELETE',
     });
-    ElMessage.success('文档已删除');
+    ElMessage.success(t('content.manage.deleted'));
     await refreshDocumentListAfterMutation();
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '删除文档失败');
+    ElMessage.error(documentErrorMessage(err, t('content.manage.deleteFailed')));
   }
 }
 
 async function refreshDocumentListAfterMutation(options = {}) {
   if (options.resetPage) page.value = 1;
   await loadDocuments();
+}
+
+function documentErrorMessage(error, fallback) {
+  const detail = error instanceof Error ? error.apiMessages ?? error.message : '';
+  return apiErrorMessage(detail, fallback);
 }
 
 async function fetchJson(url, options = {}) {
@@ -1319,12 +1337,15 @@ async function fetchJson(url, options = {}) {
       const message = Array.isArray(payload?.message)
         ? payload.message.join('；')
         : payload?.message;
-      throw new Error(message || raw || '请求失败');
+      // Preserve the diagnostic string used by the migration and timeout handlers.
+      const failure = new Error(message || raw || t('content.ask.requestFailed'));
+      if (Array.isArray(payload?.message)) failure.apiMessages = payload.message;
+      throw failure;
     }
     return response.json();
   } catch (error) {
     if (error?.name === 'AbortError' && timeoutMs) {
-      throw new Error(`请求超时（${Math.round(timeoutMs / 1000)} 秒）`);
+      throw new DOMException(t('content.manage.timeout', { seconds: formatNumber(Math.round(timeoutMs / 1000)) }), 'TimeoutError');
     }
     throw error;
   } finally {
@@ -1337,7 +1358,7 @@ function getOriginalFile(row) {
 }
 
 function getOriginalFileName(row) {
-  return getOriginalFile(row)?.name || row?.title || '未命名文件';
+  return getOriginalFile(row)?.name || row?.title || t('content.manage.unnamed');
 }
 
 function getFileExtension(row) {
@@ -1382,16 +1403,16 @@ function getFileTypeLabel(row) {
   const ext = getFileExtension(row);
   if (ext === 'md') return 'Markdown';
   if (ext === 'doc') return 'DOCX';
-  if (ext === 'image') return '图片';
+  if (ext === 'image') return t('content.guide.image');
   return ext.toUpperCase();
 }
 
-const buildTargets = { search: '全文索引', rag: '向量索引', kg: '知识图谱' };
-const buildLabels = { pending: '排队中', running: '构建中', success: '完成', failed: '失败', skipped: '已跳过' };
+const buildTargets = computed(() => ({ search: t('content.manage.textIndex'), rag: t('content.manage.vectorIndex'), kg: t('content.guide.graph') }));
+const buildLabels = computed(() => ({ pending: t('content.manage.queued'), running: t('content.manage.building'), success: t('content.manage.complete'), failed: t('content.manage.failure'), skipped: t('content.task.skipped') }));
 function getStatusLabel(status) {
-  if (status === 2) return '已归档';
-  if (status === 1) return '已发布';
-  return '草稿';
+  if (status === 2) return t('content.manage.archived');
+  if (status === 1) return t('content.manage.published');
+  return t('content.manage.draft');
 }
 
 function getStatusType(status) {
@@ -1401,8 +1422,8 @@ function getStatusType(status) {
 }
 
 function getPermissionLabel(row) {
-  if (row.isPublic) return '公开可见';
-  return '仅本人可见';
+  if (row.isPublic) return t('content.manage.everyone');
+  return t('content.manage.onlyMe');
 }
 
 function getPermissionType(row) {
@@ -1415,7 +1436,7 @@ function getCategoryLabel(row) {
   const categoryId = String(row.categoryId ?? '');
   return (
     categories.value.find((item) => String(item.id) === categoryId)?.label ??
-    '未分类'
+    t('content.manage.uncategorized')
   );
 }
 
@@ -1427,26 +1448,13 @@ function getCategoryStyle(row) {
   return getDocumentCategoryTagStyle(row);
 }
 
-function formatDate(value) {
-  if (!value) return '-';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '-';
-  return date.toLocaleString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
-
 function getUploader(row) {
   // 接口返回可读名称；旧数据未关联用户时，当前用户的文档仍显示当前登录人。
   if (row.uploaderName) return row.uploaderName;
   if (row.createBy === user.id || row.authorId === user.id) {
-    return user.name || user.username || '当前用户';
+    return user.name || user.username || t('content.manage.currentUser');
   }
-  return row.createBy || row.authorId || '系统用户';
+  return row.createBy || row.authorId || t('content.manage.system');
 }
 
 function isOwnedByCurrentUser(row) {
@@ -1477,13 +1485,13 @@ function hasImageAnalysis(row) {
 
 function getImageTypeLabel(type) {
   const labels = {
-    invoice: '票据',
-    screenshot: '截图',
-    table: '表格',
-    flowchart: '流程图',
-    document: '文档',
-    photo: '照片',
-    other: '其他',
+    invoice: t('content.manage.invoice'),
+    screenshot: t('content.manage.screenshot'),
+    table: t('content.manage.table'),
+    flowchart: t('content.guide.diagram'),
+    document: t('content.source.document'),
+    photo: t('content.manage.photo'),
+    other: t('content.manage.other'),
   };
   return labels[type] ?? type ?? '-';
 }
@@ -1491,7 +1499,7 @@ function getImageTypeLabel(type) {
 function formatConfidence(value) {
   const numberValue = Number(value);
   if (!Number.isFinite(numberValue)) return '-';
-  return `${Math.round(numberValue * 100)}%`;
+  return formatNumber(numberValue, { style: 'percent', maximumFractionDigits: 0 });
 }
 
 function getTableHeaders(table) {
@@ -1504,7 +1512,7 @@ function getTableHeaders(table) {
   );
   return Array.from(
     { length: columnCount },
-    (_, index) => headers[index] || `列 ${index + 1}`,
+    (_, index) => headers[index] || t('content.manage.column', { number: formatNumber(index + 1) }),
   );
 }
 
@@ -1577,9 +1585,9 @@ onBeforeUnmount(() => {
       >
         <div class="code-delete-overlay-card">
           <span class="code-delete-spinner" aria-hidden="true" />
-          <strong>正在删除代码库</strong>
+          <strong>{{ t('content.manage.deleting') }}</strong>
           <span class="code-delete-repository-name">{{ deletingCodeRepositoryName }}</span>
-          <p>正在清理仓库记录、静态索引和本地缓存，请稍候…</p>
+          <p>{{ t('content.manage.cleaning') }}</p>
           <div class="code-delete-progress" aria-hidden="true">
             <i /><i /><i />
           </div>
@@ -1588,8 +1596,8 @@ onBeforeUnmount(() => {
     </transition>
 
     <el-container class="document-workspace">
-      <el-aside class="document-sidebar" width="164px">
-        <h1>知识管理</h1>
+      <el-aside class="document-sidebar" width="196px">
+        <h1>{{ t('content.manage.title') }}</h1>
         <button
           v-for="item in visibleScopeItems"
           :key="item.key"
@@ -1616,51 +1624,51 @@ onBeforeUnmount(() => {
               <el-input
                 v-model="reviewKeyword"
                 class="review-search"
-                placeholder="搜索名称、地址或审核意见"
+                :placeholder="t('content.manage.reviewSearch')"
                 :prefix-icon="Search"
                 clearable
                 @keyup.enter="loadReviewWorkbench"
               />
-              <el-select v-model="reviewKind" class="doc-filter" placeholder="资产类型">
-                <el-option label="文档" value="documents" />
-                <el-option v-if="canReviewCode" label="代码库" value="repositories" />
+              <el-select v-model="reviewKind" class="doc-filter" :placeholder="t('content.manage.assetType')">
+                <el-option :label="t('content.source.document')" value="documents" />
+                <el-option v-if="canReviewCode" :label="t('content.guide.repository')" value="repositories" />
               </el-select>
-              <el-select v-model="reviewStatusFilter" class="doc-filter" placeholder="审核状态" clearable>
-                <el-option label="待审核" value="pending" />
-                <el-option label="已通过" value="approved" />
-                <el-option label="已驳回" value="rejected" />
+              <el-select v-model="reviewStatusFilter" class="doc-filter" :placeholder="t('content.manage.reviewStatus')" clearable>
+                <el-option :label="t('content.manage.pending')" value="pending" />
+                <el-option :label="t('content.manage.approved')" value="approved" />
+                <el-option :label="t('content.manage.rejected')" value="rejected" />
               </el-select>
               <el-button type="primary" @click="loadReviewWorkbench">
                 <el-icon><Search /></el-icon>
-                查询
+                {{ t('content.manage.query') }}
               </el-button>
               <el-button plain @click="resetReviewFilters">
                 <el-icon><Refresh /></el-icon>
-                重置
+                {{ t('content.manage.reset') }}
               </el-button>
             </div>
           </div>
           <section class="review-list-card">
-            <div class="review-list-heading"><div><h3>{{ reviewKind === 'documents' ? '文档审核列表' : '代码库审核列表' }}</h3></div></div>
+            <div class="review-list-heading"><div><h3>{{ reviewKind === 'documents' ? t('content.manage.documentReviews') : t('content.manage.repoReviews') }}</h3></div></div>
             <el-table v-if="reviewKind === 'documents'" :data="pagedReviewDocuments" :row-class-name="({ row }) => String(row.id) === reviewTargetDocumentId ? 'is-review-notification-target' : ''" class="review-table" height="100%" stripe>
-              <el-table-column label="文档" min-width="260"><template #default="{ row }"><div class="review-name-cell"><span class="review-item-icon document"><el-icon><Document /></el-icon></span><span><strong>{{ row.title }}</strong><small>{{ row.wordCount || 0 }} 字 · {{ row.isPublic ? '公共文档' : '私有文档' }}</small></span></div></template></el-table-column>
-              <el-table-column label="提交人" min-width="140"><template #default="{ row }"><span>{{ row.submitterUsername || '已删除用户' }}</span></template></el-table-column>
-              <el-table-column label="状态" width="120"><template #default="{ row }"><el-tag :type="row.reviewStatus === 'approved' ? 'success' : row.reviewStatus === 'rejected' ? 'danger' : 'warning'" effect="light">{{ row.reviewStatus === 'approved' ? '已通过' : row.reviewStatus === 'rejected' ? '已驳回' : '待审核' }}</el-tag></template></el-table-column>
-              <el-table-column label="审核意见" min-width="230"><template #default="{ row }"><span class="review-comment-cell">{{ row.reviewComment || '暂无审核意见' }}</span></template></el-table-column>
-              <el-table-column label="更新时间" width="170"><template #default="{ row }">{{ formatDate(row.updatedAt) }}</template></el-table-column>
-              <el-table-column label="操作" width="230"><template #default="{ row }"><div class="review-actions"><el-button type="primary" link @click="downloadDocument(row)"><el-icon><Download /></el-icon>下载原文件</el-button><el-button type="success" link :disabled="row.reviewStatus === 'approved'" @click="reviewAsset('document', row, 'approved')">通过</el-button><el-button type="danger" link :disabled="row.reviewStatus === 'rejected'" @click="reviewAsset('document', row, 'rejected')">驳回</el-button></div></template></el-table-column>
-              <template #empty><el-empty description="暂无文档审核记录" :image-size="100" /></template>
+              <el-table-column :label="t('content.source.document')" min-width="260"><template #default="{ row }"><div class="review-name-cell"><span class="review-item-icon document"><el-icon><Document /></el-icon></span><span><strong>{{ row.title }}</strong><small>{{ t('content.manage.characters', { count: formatNumber(row.wordCount || 0) }) }} · {{ row.isPublic ? t('content.manage.public') : t('content.manage.privateDocument') }}</small></span></div></template></el-table-column>
+              <el-table-column :label="t('content.manage.submitter')" min-width="140"><template #default="{ row }"><span>{{ row.submitterUsername || t('content.manage.deletedUser') }}</span></template></el-table-column>
+              <el-table-column :label="t('content.guide.status')" width="120"><template #default="{ row }"><el-tag :type="row.reviewStatus === 'approved' ? 'success' : row.reviewStatus === 'rejected' ? 'danger' : 'warning'" effect="light">{{ row.reviewStatus === 'approved' ? t('content.manage.approved') : row.reviewStatus === 'rejected' ? t('content.manage.rejected') : t('content.manage.pending') }}</el-tag></template></el-table-column>
+              <el-table-column :label="t('content.manage.feedback')" min-width="230"><template #default="{ row }"><span class="review-comment-cell">{{ row.reviewComment || t('content.manage.noFeedback') }}</span></template></el-table-column>
+              <el-table-column :label="t('content.manage.updated')" width="170"><template #default="{ row }">{{ formatDate(row.updatedAt) }}</template></el-table-column>
+              <el-table-column :label="t('content.manage.actions')" min-width="276"><template #default="{ row }"><div class="review-actions"><el-button type="primary" link @click="downloadDocument(row)"><el-icon><Download /></el-icon>{{ t('content.manage.original') }}</el-button><el-button type="success" link :disabled="row.reviewStatus === 'approved'" @click="reviewAsset('document', row, 'approved')">{{ t('content.manage.approve') }}</el-button><el-button type="danger" link :disabled="row.reviewStatus === 'rejected'" @click="reviewAsset('document', row, 'rejected')">{{ t('content.manage.reject') }}</el-button></div></template></el-table-column>
+              <template #empty><el-empty :description="t('content.manage.noDocumentReviews')" :image-size="100" /></template>
             </el-table>
             <el-table v-else-if="pagedReviewRepositories.length" :data="pagedReviewRepositories" class="review-table" height="100%" stripe>
-              <el-table-column label="代码库" min-width="260"><template #default="{ row }"><div class="review-name-cell"><span class="review-item-icon code"><el-icon><Collection /></el-icon></span><span><strong>{{ row.name }}</strong><small>{{ row.remoteUrl || row.rootPath || '本地代码目录' }}</small></span></div></template></el-table-column>
-              <el-table-column label="同步状态" width="120"><template #default="{ row }"><el-tag :type="row.status === 'ready' ? 'success' : row.status === 'failed' ? 'danger' : 'warning'" effect="plain">{{ row.status === 'ready' ? '已就绪' : row.status === 'failed' ? '同步失败' : '同步中' }}</el-tag></template></el-table-column>
-              <el-table-column label="审核状态" width="120"><template #default="{ row }"><el-tag :type="row.reviewStatus === 'approved' ? 'success' : row.reviewStatus === 'rejected' ? 'danger' : 'warning'" effect="light">{{ row.reviewStatus === 'approved' ? '已通过' : row.reviewStatus === 'rejected' ? '已驳回' : '待审核' }}</el-tag></template></el-table-column>
-              <el-table-column label="审核意见" min-width="220"><template #default="{ row }"><span class="review-comment-cell">{{ row.reviewComment || '暂无审核意见' }}</span></template></el-table-column>
-              <el-table-column label="操作" width="170" fixed="right"><template #default="{ row }"><div class="review-actions"><el-button type="success" link :disabled="row.reviewStatus === 'approved'" @click="reviewAsset('repository', row, 'approved')">通过</el-button><el-button type="danger" link :disabled="row.reviewStatus === 'rejected'" @click="reviewAsset('repository', row, 'rejected')">驳回</el-button></div></template></el-table-column>
+              <el-table-column :label="t('content.guide.repository')" min-width="260"><template #default="{ row }"><div class="review-name-cell"><span class="review-item-icon code"><el-icon><Collection /></el-icon></span><span><strong>{{ row.name }}</strong><small>{{ row.remoteUrl || row.rootPath || t('content.manage.local') }}</small></span></div></template></el-table-column>
+              <el-table-column :label="t('content.manage.syncStatus')" width="120"><template #default="{ row }"><el-tag :type="row.status === 'ready' ? 'success' : row.status === 'failed' ? 'danger' : 'warning'" effect="plain">{{ row.status === 'ready' ? t('content.manage.ready') : row.status === 'failed' ? t('content.manage.syncError') : t('content.manage.syncing') }}</el-tag></template></el-table-column>
+              <el-table-column :label="t('content.manage.reviewStatus')" width="120"><template #default="{ row }"><el-tag :type="row.reviewStatus === 'approved' ? 'success' : row.reviewStatus === 'rejected' ? 'danger' : 'warning'" effect="light">{{ row.reviewStatus === 'approved' ? t('content.manage.approved') : row.reviewStatus === 'rejected' ? t('content.manage.rejected') : t('content.manage.pending') }}</el-tag></template></el-table-column>
+              <el-table-column :label="t('content.manage.feedback')" min-width="220"><template #default="{ row }"><span class="review-comment-cell">{{ row.reviewComment || t('content.manage.noFeedback') }}</span></template></el-table-column>
+              <el-table-column :label="t('content.manage.actions')" width="170" fixed="right"><template #default="{ row }"><div class="review-actions"><el-button type="success" link :disabled="row.reviewStatus === 'approved'" @click="reviewAsset('repository', row, 'approved')">{{ t('content.manage.approve') }}</el-button><el-button type="danger" link :disabled="row.reviewStatus === 'rejected'" @click="reviewAsset('repository', row, 'rejected')">{{ t('content.manage.reject') }}</el-button></div></template></el-table-column>
             </el-table>
-            <el-empty v-else description="暂无代码库审核记录" :image-size="100" />
+            <el-empty v-else :description="t('content.manage.noRepoReviews')" :image-size="100" />
             <div class="review-pagination">
-              <span>共 {{ reviewKind === 'documents' ? filteredReviewDocuments.length : filteredReviewRepositories.length }} 条</span>
+              <span>{{ t('content.manage.total', { count: formatNumber(reviewKind === 'documents' ? filteredReviewDocuments.length : filteredReviewRepositories.length) }) }}</span>
               <el-pagination
                 v-model:current-page="reviewPage"
                 v-model:page-size="reviewPageSize"
@@ -1676,7 +1684,7 @@ onBeforeUnmount(() => {
           <el-input
             v-model="keyword"
             class="document-search"
-            placeholder="搜索文档名称、上传人"
+            :placeholder="t('content.manage.searchDocuments')"
             :prefix-icon="Search"
             clearable
             @keyup.enter="queryDocumentFilters"
@@ -1712,35 +1720,35 @@ onBeforeUnmount(() => {
               @click="triggerUpload"
             >
               <el-icon><Upload /></el-icon>
-              文件上传
+              {{ t('content.guide.upload') }}
             </el-button>
 
             <el-select
               v-model="statusFilter"
               class="doc-filter"
-              placeholder="文档状态"
+              :placeholder="t('content.manage.status')"
               clearable
             >
-              <el-option label="草稿" :value="0" />
-              <el-option label="已发布" :value="1" />
-              <el-option label="已归档" :value="2" />
+              <el-option :label="t('content.manage.draft')" :value="0" />
+              <el-option :label="t('content.manage.published')" :value="1" />
+              <el-option :label="t('content.manage.archived')" :value="2" />
             </el-select>
             <el-select
               v-model="fileTypeFilter"
               class="doc-filter"
-              placeholder="文件类型"
+              :placeholder="t('content.manage.fileType')"
               clearable
             >
               <el-option label="PDF" value="pdf" />
               <el-option label="DOCX" value="docx" />
               <el-option label="XLSX" value="xlsx" />
               <el-option label="PPTX" value="pptx" />
-              <el-option label="图片" value="image" />
+              <el-option :label="t('content.guide.image')" value="image" />
             </el-select>
             <el-select
               v-model="categoryFilter"
               class="doc-filter"
-              placeholder="文档分类"
+              :placeholder="t('content.manage.category')"
               clearable
             >
               <el-option
@@ -1753,19 +1761,19 @@ onBeforeUnmount(() => {
             <el-select
               v-model="permissionFilter"
               class="doc-filter"
-              placeholder="权限范围"
+              :placeholder="t('content.manage.access')"
               clearable
             >
-              <el-option label="公开可见" value="public" />
-              <el-option label="仅本人可见" value="private" />
+              <el-option :label="t('content.manage.everyone')" value="public" />
+              <el-option :label="t('content.manage.onlyMe')" value="private" />
             </el-select>
             <el-button type="primary" @click="queryDocumentFilters">
               <el-icon><Search /></el-icon>
-              查询
+              {{ t('content.manage.query') }}
             </el-button>
             <el-button plain @click="resetFilters">
               <el-icon><Refresh /></el-icon>
-              重置
+              {{ t('content.manage.reset') }}
             </el-button>
           </div>
         </div>
@@ -1773,22 +1781,22 @@ onBeforeUnmount(() => {
         <section class="upload-task-panel" aria-labelledby="upload-task-title">
           <header class="upload-task-header">
             <div>
-              <strong id="upload-task-title">上传任务</strong>
+              <strong id="upload-task-title">{{ t('content.guide.uploads') }}</strong>
               <el-tag
                 v-if="activeUploadTaskCount"
                 size="small"
                 type="primary"
                 effect="light"
               >
-                {{ activeUploadTaskCount }} 个处理中
+                {{ t('content.manage.processing', { count: formatNumber(activeUploadTaskCount) }) }}
               </el-tag>
             </div>
             <el-button
               text
               circle
               :loading="uploadTasksLoading"
-              title="刷新上传任务"
-              aria-label="刷新上传任务"
+              :title="t('content.manage.refreshUploads')"
+              :aria-label="t('content.manage.refreshUploads')"
               @click="loadUploadTasks()"
             >
               <el-icon><Refresh /></el-icon>
@@ -1813,8 +1821,8 @@ onBeforeUnmount(() => {
                   {{ formatFileSize(task.fileSize) }} ·
                   {{ formatDate(task.createdAt) }}
                 </span>
-                <p v-if="task.status === 'failed'" :title="task.errorMessage">
-                  {{ task.errorMessage || '上传或解析失败' }}
+                <p v-if="task.status === 'failed'" :title="apiErrorMessage(task.errorMessage, t('content.manage.uploadParseError'))">
+                  {{ apiErrorMessage(task.errorMessage, t('content.manage.uploadParseError')) }}
                 </p>
               </div>
               <div class="upload-task-progress">
@@ -1834,26 +1842,26 @@ onBeforeUnmount(() => {
                 {{ getUploadTaskStatusLabel(task.status) }}
               </el-tag>
               <div v-if="task.status === 'failed'" class="upload-task-actions">
-                <el-tooltip content="重新上传" placement="top">
+                <el-tooltip :content="t('content.manage.retry')" placement="top">
                   <el-button
                     text
                     circle
                     :loading="retryingUploadTaskId === task.id"
                     :disabled="Boolean(deletingUploadTaskId)"
-                    aria-label="重新上传"
+                    :aria-label="t('content.manage.retry')"
                     @click="triggerUploadTaskRetry(task)"
                   >
                     <el-icon><Refresh /></el-icon>
                   </el-button>
                 </el-tooltip>
-                <el-tooltip content="删除记录" placement="top">
+                <el-tooltip :content="t('content.manage.deleteRecord')" placement="top">
                   <el-button
                     text
                     circle
                     type="danger"
                     :loading="deletingUploadTaskId === task.id"
                     :disabled="Boolean(retryingUploadTaskId)"
-                    aria-label="删除上传失败记录"
+                    :aria-label="t('content.manage.removeFailedUpload')"
                     @click="deleteUploadTask(task)"
                   >
                     <el-icon><Delete /></el-icon>
@@ -1867,7 +1875,7 @@ onBeforeUnmount(() => {
             v-else
             class="upload-task-empty"
             :image-size="64"
-            description="暂无数据"
+            :description="t('content.manage.noData')"
           />
         </section>
 
@@ -1879,10 +1887,10 @@ onBeforeUnmount(() => {
             @selection-change="selectedRows = $event"
           >
             <template #empty>
-              <el-empty class="document-table-empty" :image-size="64" description="暂无数据" />
+              <el-empty class="document-table-empty" :image-size="64" :description="t('content.manage.noData')" />
             </template>
             <el-table-column type="selection" width="44" />
-            <el-table-column label="文档名称" min-width="250">
+            <el-table-column :label="t('content.manage.name')" min-width="250">
               <template #default="{ row }">
                 <div class="document-name-cell">
                   <span class="file-badge" :class="getFileTone(row)">
@@ -1892,12 +1900,12 @@ onBeforeUnmount(() => {
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="文件类型" width="110">
+            <el-table-column :label="t('content.manage.fileType')" width="110">
               <template #default="{ row }">{{
                 getFileTypeLabel(row)
               }}</template>
             </el-table-column>
-            <el-table-column label="文档分类" width="130">
+            <el-table-column :label="t('content.manage.category')" width="130">
               <template #default="{ row }">
                 <el-tag
                   :type="getCategoryType(row)"
@@ -1908,68 +1916,68 @@ onBeforeUnmount(() => {
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="上传时间" width="180" sortable>
+            <el-table-column :label="t('content.manage.uploadedAt')" width="180" sortable>
               <template #default="{ row }">{{
                 formatDate(row.createdAt)
               }}</template>
             </el-table-column>
-            <el-table-column label="上传人" width="120">
+            <el-table-column :label="t('content.manage.uploader')" width="120">
               <template #default="{ row }">{{ getUploader(row) }}</template>
             </el-table-column>
-            <el-table-column label="文档状态" width="110">
+            <el-table-column :label="t('content.manage.status')" width="110">
               <template #default="{ row }">
                 <el-tag :type="getStatusType(row.status)" effect="light">
                   {{ getStatusLabel(row.status) }}
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="构建记录" width="150">
+            <el-table-column :label="t('content.manage.builds')" width="150">
               <template #default="{ row }">
                 <details v-if="row.latestBuild" style="font-size: 12px">
-                  <summary style="cursor: pointer">查看详情</summary>
+                  <summary style="cursor: pointer">{{ t('content.call.details') }}</summary>
                   <div v-for="(name, key) in buildTargets" :key="key">
-                    {{ name }} · {{ buildLabels[row.latestBuild[key]] || '暂无记录' }}
+                    {{ name }} · {{ buildLabels[row.latestBuild[key]] || t('content.manage.noRecords') }}
                   </div>
                 </details>
                 <span v-else>—</span>
               </template>
             </el-table-column>
-            <el-table-column v-if="activeScope === 'mine'" label="审核状态" width="120">
+            <el-table-column v-if="activeScope === 'mine'" :label="t('content.manage.reviewStatus')" width="120">
               <template #default="{ row }">
                 <el-tag
                   :type="row.reviewStatus === 'approved' ? 'success' : row.reviewStatus === 'rejected' ? 'danger' : 'warning'"
                   effect="light"
                 >
-                  {{ row.reviewStatus === 'approved' ? '已通过' : row.reviewStatus === 'rejected' ? '已驳回' : '待审核' }}
+                  {{ row.reviewStatus === 'approved' ? t('content.manage.approved') : row.reviewStatus === 'rejected' ? t('content.manage.rejected') : t('content.manage.pending') }}
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column v-if="activeScope === 'mine'" label="驳回原因" min-width="220">
+            <el-table-column v-if="activeScope === 'mine'" :label="t('content.manage.reason')" min-width="220">
               <template #default="{ row }">
                 <div
                   v-if="row.reviewStatus === 'rejected'"
                   class="document-review-reason is-rejected"
-                  :title="row.reviewComment || '未填写驳回原因'"
+                  :title="row.reviewComment || t('content.manage.noReason')"
                 >
                   <span class="document-review-reason-dot" />
-                  <span>{{ row.reviewComment || '未填写驳回原因' }}</span>
+                  <span>{{ row.reviewComment || t('content.manage.noReason') }}</span>
                 </div>
                 <span v-else class="document-review-reason is-empty">—</span>
               </template>
             </el-table-column>
-            <el-table-column label="权限范围" width="130">
+            <el-table-column :label="t('content.manage.access')" width="130">
               <template #default="{ row }">
                 <el-tag :type="getPermissionType(row)" effect="light">
                   {{ getPermissionLabel(row) }}
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="205" fixed="right">
+            <el-table-column :label="t('content.manage.actions')" width="205" fixed="right">
               <template #default="{ row }">
                 <div class="document-row-actions">
                   <button
                     type="button"
-                    :title="row.reviewStatus === 'approved' ? '发布' : '审核通过后才能发布'"
+                    :title="row.reviewStatus === 'approved' ? t('content.manage.publish') : t('content.manage.approvalRequired')"
                     :disabled="row.status !== 0 || row.reviewStatus !== 'approved' || !isOwnedByCurrentUser(row)"
                     @click="publishDocument(row)"
                   >
@@ -1978,38 +1986,38 @@ onBeforeUnmount(() => {
                   <button
                     v-if="row.reviewStatus === 'rejected'"
                     type="button"
-                    title="重新上传文件并提交审核"
+                    :title="t('content.manage.retryReview')"
                     :disabled="!isOwnedByCurrentUser(row)"
                     @click="resubmitDocument(row)"
                   >
                     <el-icon><Refresh /></el-icon>
                   </button>
-                  <button type="button" title="预览" @click="openPreview(row)">
+                  <button type="button" :title="t('content.manage.preview')" @click="openPreview(row)">
                     <el-icon><View /></el-icon>
                   </button>
                   <button
                     type="button"
-                    title="下载"
+                    :title="t('content.manage.download')"
                     @click="downloadDocument(row)"
                   >
                     <el-icon><Download /></el-icon>
                   </button>
                   <el-dropdown trigger="click">
-                    <button type="button" title="更多">
+                    <button type="button" :title="t('content.manage.more')">
                       <el-icon><More /></el-icon>
                     </button>
                     <template #dropdown>
                       <el-dropdown-menu>
                         <el-dropdown-item @click="openPreview(row)">
                           <el-icon><View /></el-icon>
-                          查看详情
+                          {{ t('content.call.details') }}
                         </el-dropdown-item>
                         <el-dropdown-item
                           :disabled="row.status !== 0 || row.reviewStatus !== 'approved' || !isOwnedByCurrentUser(row)"
                           @click="publishDocument(row)"
                         >
                           <el-icon><Promotion /></el-icon>
-                          发布文档
+                          {{ t('content.manage.publishDocument') }}
                         </el-dropdown-item>
                         <el-dropdown-item
                           v-if="row.reviewStatus === 'rejected'"
@@ -2017,7 +2025,7 @@ onBeforeUnmount(() => {
                           @click="resubmitDocument(row)"
                         >
                           <el-icon><Refresh /></el-icon>
-                          重新上传并提交审核
+                          {{ t('content.manage.uploadAndReview') }}
                         </el-dropdown-item>
                         <el-dropdown-item
                           :disabled="
@@ -2028,7 +2036,7 @@ onBeforeUnmount(() => {
                           @click="setPublicDocument(row)"
                         >
                           <el-icon><House /></el-icon>
-                          设为公共
+                          {{ t('content.manage.publicAction') }}
                         </el-dropdown-item>
                         <el-dropdown-item
                           divided
@@ -2036,7 +2044,7 @@ onBeforeUnmount(() => {
                           @click="deleteDocument(row)"
                         >
                           <el-icon><Delete /></el-icon>
-                          删除文档
+                          {{ t('content.manage.deleteDocument') }}
                         </el-dropdown-item>
                       </el-dropdown-menu>
                     </template>
@@ -2050,7 +2058,7 @@ onBeforeUnmount(() => {
         </section>
 
         <div class="document-pagination">
-          <span>共 {{ total }} 条</span>
+          <span>{{ t('content.manage.total', { count: formatNumber(total) }) }}</span>
           <el-pagination
             v-model:current-page="page"
             v-model:page-size="pageSize"
@@ -2072,28 +2080,28 @@ onBeforeUnmount(() => {
             <el-input
               v-model="codeKeyword"
               class="document-search"
-              placeholder="搜索代码库名称、地址或分支"
+              :placeholder="t('content.manage.searchRepos')"
               :prefix-icon="Search"
               clearable
               @keyup.enter="loadCodeRepositories({ scope: codeRepositoryScope })"
             />
             <div class="document-actions">
-              <el-select v-model="codeStatusFilter" class="doc-filter" placeholder="同步状态" clearable>
-                <el-option label="同步中" value="syncing" />
-                <el-option label="已就绪" value="ready" />
-                <el-option label="同步失败" value="failed" />
+              <el-select v-model="codeStatusFilter" class="doc-filter" :placeholder="t('content.manage.syncStatus')" clearable>
+                <el-option :label="t('content.manage.syncing')" value="syncing" />
+                <el-option :label="t('content.manage.ready')" value="ready" />
+                <el-option :label="t('content.manage.syncError')" value="failed" />
               </el-select>
               <el-button type="primary" :disabled="gitImporting" @click="loadCodeRepositories({ scope: codeRepositoryScope })">
                 <el-icon><Search /></el-icon>
-                查询
+                {{ t('content.manage.query') }}
               </el-button>
               <el-button plain :disabled="gitImporting" @click="resetCodeRepositoryFilters">
                 <el-icon><Refresh /></el-icon>
-                重置
+                {{ t('content.manage.reset') }}
               </el-button>
               <el-button type="primary" :disabled="gitImporting || codeRepositoryDeleting" @click="openGitImport">
                 <el-icon><Upload /></el-icon>
-                从 Git 导入
+                {{ t('content.manage.import') }}
               </el-button>
             </div>
           </div>
@@ -2104,7 +2112,7 @@ onBeforeUnmount(() => {
               type="info"
               :closable="false"
               show-icon
-              title="代码库通过 Git 地址导入，不需要在问答页面选择；导入后系统会扫描 Java、Vue、React、TypeScript、Node 等代码并建立调用关系索引。"
+              :title="t('content.manage.importHint')"
             />
 
             <el-alert
@@ -2124,28 +2132,28 @@ onBeforeUnmount(() => {
             row-key="id"
             height="100%"
           >
-            <el-table-column label="代码库名称" min-width="230">
+            <el-table-column :label="t('content.manage.repoName')" min-width="230">
               <template #default="{ row }">
                 <div class="code-repository-name-cell">
                   <span class="code-repository-icon"><el-icon><Collection /></el-icon></span>
                   <div>
                     <strong>{{ row.name }}</strong>
-                    <small :title="row.remoteUrl || row.rootPath">{{ row.remoteUrl || row.rootPath || '本地代码目录' }}</small>
+                    <small :title="row.remoteUrl || row.rootPath">{{ row.remoteUrl || row.rootPath || t('content.manage.local') }}</small>
                   </div>
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="分支" width="130">
+            <el-table-column :label="t('content.manage.branch')" width="130">
               <template #default="{ row }">{{ getCodeRepositoryBranchName(row) }}</template>
             </el-table-column>
-            <el-table-column label="索引规模" width="150">
-              <template #default="{ row }">{{ row.fileCount ?? 0 }} 个文件 / {{ row.symbolCount ?? 0 }} 个符号</template>
+            <el-table-column :label="t('content.manage.size')" width="150">
+              <template #default="{ row }">{{ t('content.manage.indexSize', { files: formatNumber(row.fileCount), symbols: formatNumber(row.symbolCount) }) }}</template>
             </el-table-column>
-            <el-table-column label="状态" width="150">
+            <el-table-column :label="t('content.guide.status')" width="150">
               <template #default="{ row }">
                 <div class="code-repository-status-cell">
                   <el-tag size="small" :type="row.status === 'ready' ? 'success' : row.status === 'failed' ? 'danger' : 'warning'">
-                    {{ row.status === 'ready' ? '已就绪' : row.status === 'failed' ? '同步失败' : '同步中' }}
+                    {{ row.status === 'ready' ? t('content.manage.ready') : row.status === 'failed' ? t('content.manage.syncError') : t('content.manage.syncing') }}
                   </el-tag>
                   <div v-if="row.status === 'syncing'" class="code-repository-progress-line">
                     <el-progress :percentage="getCodeRepositoryProgress(row)" :show-text="false" :stroke-width="5" :status="row.status === 'failed' ? 'exception' : row.status === 'ready' ? 'success' : undefined" />
@@ -2154,21 +2162,21 @@ onBeforeUnmount(() => {
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="最近同步" width="170">
-              <template #default="{ row }">{{ row.lastSyncedAt ? formatDate(row.lastSyncedAt) : '尚未同步' }}</template>
+            <el-table-column :label="t('content.manage.lastSync')" width="170">
+              <template #default="{ row }">{{ row.lastSyncedAt ? formatDate(row.lastSyncedAt) : t('content.manage.neverSynced') }}</template>
             </el-table-column>
-            <el-table-column label="操作" width="290" fixed="right">
+            <el-table-column :label="t('content.manage.actions')" width="224" fixed="right">
               <template #default="{ row }">
                 <div class="document-row-actions code-repository-row-actions">
                   <el-tooltip
                     v-if="row.reviewStatus === 'rejected'"
-                    content="根据驳回原因修改或重新同步后提交审核"
+                    :content="t('content.manage.reviewHint')"
                     placement="top"
                     :show-after="0"
                   >
                     <button
                       type="button"
-                      aria-label="重新提交代码库审核"
+                      :aria-label="t('content.manage.resubmitRepo')"
                       :disabled="!canManageCodeRepository(row) || isCodeRepositoryBusy(row)"
                       @click="resubmitCodeRepository(row)"
                     >
@@ -2177,13 +2185,13 @@ onBeforeUnmount(() => {
                   </el-tooltip>
                   <el-tooltip
                     v-if="canManageCodeRepository(row)"
-                    content="同步代码库并重建索引"
+                    :content="t('content.manage.sync')"
                     placement="top"
                     :show-after="0"
                   >
                     <button
                       type="button"
-                      aria-label="同步代码库并重建索引"
+                      :aria-label="t('content.manage.sync')"
                       :disabled="isCodeRepositoryBusy(row)"
                       @click="syncCodeRepository(row)"
                     >
@@ -2192,13 +2200,13 @@ onBeforeUnmount(() => {
                   </el-tooltip>
                   <el-tooltip
                     v-if="canManageCodeRepository(row) && row.status === 'ready'"
-                    content="使用常驻 Codex 分析仓库架构"
+                    :content="t('content.manage.codex')"
                     placement="top"
                     :show-after="0"
                   >
                     <button
                       type="button"
-                      aria-label="分析仓库架构"
+                      :aria-label="t('content.manage.architecture')"
                       @click="openCodeAnalysis(row)"
                     >
                       <el-icon><DataAnalysis /></el-icon>
@@ -2206,13 +2214,13 @@ onBeforeUnmount(() => {
                   </el-tooltip>
                   <el-tooltip
                     v-if="codeRepositoryScope === 'mine' && row.createdBy === user.id"
-                    :content="row.isPublic ? '设为私有，仅自己和系统管理员可见' : '设为公共，让所有已登录用户可检索'"
+                    :content="row.isPublic ? t('content.manage.privateHint') : t('content.manage.publicHint')"
                     placement="top"
                     :show-after="0"
                   >
                     <button
                       type="button"
-                      :aria-label="row.isPublic ? '设为私有' : '设为公共'"
+                      :aria-label="row.isPublic ? t('content.manage.privateAction') : t('content.manage.publicAction')"
                       :disabled="isCodeRepositoryBusy(row)"
                       @click="toggleCodeRepositoryVisibility(row)"
                     >
@@ -2221,14 +2229,14 @@ onBeforeUnmount(() => {
                   </el-tooltip>
                   <el-tooltip
                     v-if="canManageCodeRepository(row)"
-                    content="删除代码库及其索引"
+                    :content="t('content.manage.deleteIndex')"
                     placement="top"
                     :show-after="0"
                   >
                     <button
                       type="button"
                       class="danger"
-                      aria-label="删除代码库及其索引"
+                      :aria-label="t('content.manage.deleteIndex')"
                       :disabled="isCodeRepositoryBusy(row)"
                       @click="deleteCodeRepository(row)"
                     >
@@ -2241,12 +2249,12 @@ onBeforeUnmount(() => {
           </el-table>
           <el-empty
             v-else-if="!codeRepositoryError"
-            description="暂无代码库，请从 Git 导入项目代码"
+            :description="t('content.manage.noRepos')"
             :image-size="100"
           />
           </section>
           <div class="document-pagination code-repository-pagination">
-            <span>共 {{ filteredCodeRepositories.length }} 条</span>
+            <span>{{ t('content.manage.total', { count: formatNumber(filteredCodeRepositories.length) }) }}</span>
             <el-pagination
               v-model:current-page="codePage"
               v-model:page-size="codePageSize"
@@ -2266,21 +2274,21 @@ onBeforeUnmount(() => {
       :close-on-click-modal="!gitImporting"
       :close-on-press-escape="!gitImporting"
       top="40px"
-      title="从 Git 导入代码库"
+      :title="t('content.manage.importRepo')"
     >
       <el-alert
         type="info"
         :closable="false"
         show-icon
-        title="支持公开仓库及已在服务器配置 SSH 凭据的私有仓库；不会保存 Token 或密码。"
+        :title="t('content.manage.sshHint')"
       />
       <el-form class="git-import-form" label-position="top">
-        <el-form-item label="Git 仓库地址" required>
+        <el-form-item :label="t('content.manage.url')" required>
           <div class="git-url-input-row">
             <el-input
               v-model="gitImportForm.gitUrl"
               :disabled="gitImporting"
-              placeholder="https://github.com/org/repository.git 或 git@github.com:org/repository.git"
+              :placeholder="t('content.manage.urlExample')"
               @blur="loadGitBranches"
             />
             <el-button
@@ -2288,11 +2296,11 @@ onBeforeUnmount(() => {
               :disabled="gitImporting || !gitImportForm.gitUrl.trim()"
               @click="loadGitBranches"
             >
-              加载分支
+              {{ t('content.manage.loadBranches') }}
             </el-button>
           </div>
         </el-form-item>
-        <el-form-item label="分支" required>
+        <el-form-item :label="t('content.manage.branch')" required>
           <el-select
             v-model="gitImportForm.branch"
             class="git-branch-select"
@@ -2301,7 +2309,7 @@ onBeforeUnmount(() => {
             filterable
             default-first-option
             clearable
-            placeholder="请先加载远端分支并选择"
+            :placeholder="t('content.manage.loadFirst')"
           >
             <el-option
               v-for="branch in gitBranches"
@@ -2311,55 +2319,55 @@ onBeforeUnmount(() => {
             />
           </el-select>
           <div v-if="gitBranchError" class="git-import-field-error">
-            {{ gitBranchError }}；如果是私有仓库，请填写 SSH Key 后重新加载分支。
+            {{ t('content.manage.branchHint', { error: gitBranchError }) }}
           </div>
         </el-form-item>
-        <el-form-item label="代码库名称（可选）">
+        <el-form-item :label="t('content.manage.optionalName')">
           <el-input
             v-model="gitImportForm.name"
             :disabled="gitImporting"
-            placeholder="留空则使用仓库名称"
+            :placeholder="t('content.manage.useDefault')"
           />
         </el-form-item>
-        <el-form-item label="可见范围">
+        <el-form-item :label="t('content.manage.visibility')">
           <div class="git-visibility-control">
             <el-switch
               v-model="gitImportForm.isPublic"
               :disabled="gitImporting"
             />
             <div class="git-visibility-copy">
-              <strong>{{ gitImportForm.isPublic ? '公共代码库' : '我的代码库' }}</strong>
-              <span>公共代码库对所有已登录用户开放检索；我的代码库仅自己和系统管理员可见。</span>
+              <strong>{{ gitImportForm.isPublic ? t('content.manage.publicRepos') : t('content.manage.myRepos') }}</strong>
+              <span>{{ t('content.manage.visibilityHint') }}</span>
             </div>
           </div>
         </el-form-item>
-        <el-form-item label="SSH 私钥（可选）">
+        <el-form-item :label="t('content.manage.sshKey')">
           <el-input
             v-model="gitImportForm.sshPrivateKey"
             :disabled="gitImporting"
             type="textarea"
             :autosize="{ minRows: 5, maxRows: 10 }"
-            placeholder="粘贴 PEM 格式私钥，例如 -----BEGIN OPENSSH PRIVATE KEY-----"
+            :placeholder="t('content.manage.keyPlaceholder')"
           />
           <div class="git-import-field-tip">
-            仅用于本次克隆，服务端不会保存；填写后请使用 git@ 或 ssh:// 开头的 SSH 地址，也可以不填写并使用服务器已配置的 SSH Key。
+            {{ t('content.manage.sshHelp') }}
           </div>
         </el-form-item>
-        <el-form-item label="SSH 密码短语（可选）">
+        <el-form-item :label="t('content.manage.passphrase')">
           <el-input
             v-model="gitImportForm.sshPassphrase"
             :disabled="gitImporting"
             type="password"
             show-password
             autocomplete="new-password"
-            placeholder="私钥已加密时填写"
+            :placeholder="t('content.manage.passphraseHint')"
           />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button :disabled="gitImporting" @click="gitImportVisible = false">取消</el-button>
+        <el-button :disabled="gitImporting" @click="gitImportVisible = false">{{ t('content.input.cancel') }}</el-button>
         <el-button type="primary" :loading="gitImporting" @click="importGitRepository">
-          确认
+          {{ t('content.manage.confirm') }}
         </el-button>
       </template>
     </el-dialog>
@@ -2367,14 +2375,14 @@ onBeforeUnmount(() => {
     <el-dialog
       v-model="codeAnalysisVisible"
       width="min(94vw, 760px)"
-      title="代码库架构分析"
+      :title="t('content.manage.analysis')"
       class="code-analysis-dialog"
       @closed="stopCodeAnalysisPolling"
     >
       <div v-if="codeAnalysisRepository" class="code-analysis-dialog-head">
         <div>
           <strong>{{ codeAnalysisRepository.name }}</strong>
-          <span>常驻 Codex 只读分析 · 临时脱敏工作区</span>
+          <span>{{ t('content.manage.readOnly') }}</span>
         </div>
         <el-button
           v-if="!codeAnalysisTask || codeAnalysisTask.status === 'failed' || codeAnalysisTask.status === 'succeeded'"
@@ -2382,7 +2390,7 @@ onBeforeUnmount(() => {
           :loading="codeAnalysisSubmitting"
           @click="submitCodeAnalysis"
         >
-          {{ codeAnalysisTask?.status === 'succeeded' ? '重新分析' : '开始分析' }}
+          {{ codeAnalysisTask?.status === 'succeeded' ? t('content.manage.rerun') : t('content.manage.start') }}
         </el-button>
       </div>
       <el-skeleton v-if="codeAnalysisLoading" :rows="5" animated />
@@ -2390,9 +2398,9 @@ onBeforeUnmount(() => {
         <div class="code-analysis-task-status">
           <div class="code-analysis-task-status-line">
             <el-tag :type="codeAnalysisTask.status === 'succeeded' ? 'success' : codeAnalysisTask.status === 'failed' ? 'danger' : 'warning'">
-              {{ codeAnalysisTask.status === 'succeeded' ? '分析完成' : codeAnalysisTask.status === 'failed' ? '分析失败' : '分析中' }}
+              {{ codeAnalysisTask.status === 'succeeded' ? t('content.manage.analysisComplete') : codeAnalysisTask.status === 'failed' ? t('content.manage.analysisFailed') : t('content.manage.analyzing') }}
             </el-tag>
-            <span>{{ codeAnalysisTask.stage || '等待 Worker 调度' }}</span>
+            <span>{{ codeAnalysisTask.stage || t('content.manage.waitingWorker') }}</span>
             <strong v-if="codeAnalysisTask.status === 'pending' || codeAnalysisTask.status === 'running'">{{ codeAnalysisTask.progress ?? 0 }}%</strong>
           </div>
           <el-progress
@@ -2402,16 +2410,16 @@ onBeforeUnmount(() => {
             :stroke-width="8"
           />
         </div>
-        <el-alert v-if="codeAnalysisTask.error" type="error" :closable="false" show-icon :title="codeAnalysisTask.error" />
+        <el-alert v-if="codeAnalysisTask.error" type="error" :closable="false" show-icon :title="apiErrorMessage(codeAnalysisTask.error, t('content.manage.analysisFailed'))" />
         <div v-if="codeAnalysisTask.result" class="code-analysis-result">
-          <section><h4>系统摘要</h4><p>{{ codeAnalysisTask.result.summary }}</p></section>
-          <section><h4>架构与数据流</h4><p>{{ codeAnalysisTask.result.architecture }}</p></section>
-          <section><h4>关键入口</h4><ul><li v-for="item in formatAnalysisList(codeAnalysisTask.result.entryPoints)" :key="item">{{ item }}</li><li v-if="!formatAnalysisList(codeAnalysisTask.result.entryPoints).length">未识别到明确入口</li></ul></section>
-          <section><h4>外部依赖</h4><ul><li v-for="item in formatAnalysisList(codeAnalysisTask.result.dependencies)" :key="item">{{ item }}</li><li v-if="!formatAnalysisList(codeAnalysisTask.result.dependencies).length">未识别到外部依赖</li></ul></section>
-          <section><h4>风险提示</h4><ul><li v-for="item in formatAnalysisList(codeAnalysisTask.result.risks)" :key="item">{{ item }}</li><li v-if="!formatAnalysisList(codeAnalysisTask.result.risks).length">暂无已识别风险</li></ul></section>
+          <section><h4>{{ t('content.manage.summary') }}</h4><p>{{ codeAnalysisTask.result.summary }}</p></section>
+          <section><h4>{{ t('content.manage.dataFlow') }}</h4><p>{{ codeAnalysisTask.result.architecture }}</p></section>
+          <section><h4>{{ t('content.manage.entryPoints') }}</h4><ul><li v-for="item in formatAnalysisList(codeAnalysisTask.result.entryPoints)" :key="item">{{ item }}</li><li v-if="!formatAnalysisList(codeAnalysisTask.result.entryPoints).length">{{ t('content.manage.noEntry') }}</li></ul></section>
+          <section><h4>{{ t('content.manage.dependencies') }}</h4><ul><li v-for="item in formatAnalysisList(codeAnalysisTask.result.dependencies)" :key="item">{{ item }}</li><li v-if="!formatAnalysisList(codeAnalysisTask.result.dependencies).length">{{ t('content.manage.noDependencies') }}</li></ul></section>
+          <section><h4>{{ t('content.manage.risks') }}</h4><ul><li v-for="item in formatAnalysisList(codeAnalysisTask.result.risks)" :key="item">{{ item }}</li><li v-if="!formatAnalysisList(codeAnalysisTask.result.risks).length">{{ t('content.manage.noRisks') }}</li></ul></section>
         </div>
       </template>
-      <el-empty v-else description="该代码库还没有分析任务" :image-size="90" />
+      <el-empty v-else :description="t('content.manage.noAnalysis')" :image-size="90" />
     </el-dialog>
 
     <el-drawer
@@ -2423,10 +2431,10 @@ onBeforeUnmount(() => {
       <template #header>
         <div class="viewer-title">
           <strong>{{
-            activeDocument ? getOriginalFileName(activeDocument) : '文档详情'
+            activeDocument ? getOriginalFileName(activeDocument) : t('content.manage.details')
           }}</strong>
           <span>{{
-            activeDocument ? getFileTypeLabel(activeDocument) : '正在加载'
+            activeDocument ? getFileTypeLabel(activeDocument) : t('content.manage.loading')
           }}</span>
         </div>
       </template>
@@ -2434,7 +2442,7 @@ onBeforeUnmount(() => {
       <div v-loading="previewLoading" class="viewer-shell">
         <div v-if="activeDocument" class="citation-anchor">
           <div>
-            <strong>文档信息</strong>
+            <strong>{{ t('content.manage.information') }}</strong>
             <p>
               <span>{{ getStatusLabel(activeDocument.status) }}</span>
               <span>{{ getPermissionLabel(activeDocument) }}</span>
@@ -2458,10 +2466,10 @@ onBeforeUnmount(() => {
             class="image-analysis-panel"
           >
             <el-tabs class="image-analysis-tabs">
-              <el-tab-pane label="关键信息">
+              <el-tab-pane :label="t('content.manage.keyInfo')">
                 <div class="image-analysis-summary">
                   <strong>{{
-                    activeImageAnalysis.summary || '未提取摘要'
+                    activeImageAnalysis.summary || t('content.manage.noSummary')
                   }}</strong>
                   <span>{{
                     getImageTypeLabel(activeImageAnalysis.imageType)
@@ -2476,9 +2484,9 @@ onBeforeUnmount(() => {
                 >
                   <thead>
                     <tr>
-                      <th>字段</th>
-                      <th>内容</th>
-                      <th>置信度</th>
+                      <th>{{ t('content.manage.field') }}</th>
+                      <th>{{ t('content.manage.content') }}</th>
+                      <th>{{ t('content.guide.confidence') }}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -2492,15 +2500,15 @@ onBeforeUnmount(() => {
                     </tr>
                   </tbody>
                 </table>
-                <div v-else class="image-analysis-empty">暂无关键信息</div>
+                <div v-else class="image-analysis-empty">{{ t('content.manage.noKeyInfo') }}</div>
               </el-tab-pane>
-              <el-tab-pane v-if="activeImageTables.length" label="表格">
+              <el-tab-pane v-if="activeImageTables.length" :label="t('content.manage.table')">
                 <div
                   v-for="(table, tableIndex) in activeImageTables"
                   :key="`image-table-${tableIndex}`"
                   class="image-table-block"
                 >
-                  <strong>{{ table.title || `表格 ${tableIndex + 1}` }}</strong>
+                  <strong>{{ table.title || t('content.manage.tableNumber', { number: formatNumber(tableIndex + 1) }) }}</strong>
                   <table class="image-analysis-table">
                     <thead>
                       <tr>
@@ -2543,11 +2551,11 @@ onBeforeUnmount(() => {
                     @click="saveImageOcrCorrection"
                   >
                     <el-icon><Check /></el-icon>
-                    保存校正
+                    {{ t('content.manage.saveCorrection') }}
                   </el-button>
                 </div>
               </el-tab-pane>
-              <el-tab-pane v-if="activeImageRegions.length" label="区域">
+              <el-tab-pane v-if="activeImageRegions.length" :label="t('content.manage.region')">
                 <div class="image-region-list">
                   <div
                     v-for="(region, index) in activeImageRegions"
@@ -2555,7 +2563,7 @@ onBeforeUnmount(() => {
                     class="image-region-item"
                   >
                     <strong>{{
-                      region.regionType || `区域 ${index + 1}`
+                      region.regionType || t('content.manage.regionNumber', { number: formatNumber(index + 1) })
                     }}</strong>
                     <span>{{ formatConfidence(region.confidence) }}</span>
                     <p>{{ region.description || region.text || '-' }}</p>
@@ -2563,7 +2571,7 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
               </el-tab-pane>
-              <el-tab-pane label="诊断">
+              <el-tab-pane :label="t('content.manage.diagnostics')">
                 <dl class="image-diagnostics">
                   <template
                     v-for="[label, value] in activeImageDiagnostics"
@@ -2592,9 +2600,9 @@ onBeforeUnmount(() => {
                 >
                   <thead>
                     <tr>
-                      <th>低置信字段</th>
-                      <th>内容</th>
-                      <th>置信度</th>
+                      <th>{{ t('content.manage.lowConfidence') }}</th>
+                      <th>{{ t('content.manage.content') }}</th>
+                      <th>{{ t('content.guide.confidence') }}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -2632,10 +2640,76 @@ onBeforeUnmount(() => {
           />
           <el-empty
             v-if="!previewLoading && activeDocument && !activeDocument.content"
-            description="暂无可预览正文"
+            :description="t('content.manage.noPreview')"
           />
         </div>
       </div>
     </el-drawer>
   </el-container>
 </template>
+
+<style scoped>
+.document-sidebar { overflow-wrap: anywhere; }
+.document-workspace .document-main, .document-table-card, .review-list-card, .code-repository-panel,
+.review-workbench, .code-repository-name-cell, .document-name-cell { min-width: 0; max-width: 100%; }
+.document-table-card, .review-list-card { overflow-x: auto; }
+.document-row-actions, .upload-task-header, .code-analysis-task-status-line { flex-wrap: wrap; }
+.document-row-actions button { flex-shrink: 0; }
+.document-sidebar .document-side-item { white-space: normal; height: auto; min-height: 42px; }
+.git-import-field-tip, .git-import-field-error, .code-analysis-result, .viewer-title { overflow-wrap: anywhere; }
+.document-sidebar button, .document-sidebar :deep(.el-menu-item) {
+  height: auto;
+  min-height: 40px;
+  line-height: 1.4;
+  white-space: normal;
+}
+.document-actions, .review-actions, .document-toolbar, .document-pagination, .review-pagination,
+.code-analysis-dialog-head {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.review-actions .el-button { margin-left: 0; white-space: normal; }
+.document-toolbar .doc-filter { min-width: 140px; }
+.el-table { max-width: 100%; }
+.el-table :deep(.cell) { overflow-wrap: anywhere; word-break: normal; }
+.git-import-dialog .el-form-item, .code-analysis-dialog section { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .document-workspace { flex-direction: column; min-width: 0; }
+  .document-workspace .document-sidebar {
+    display: flex;
+    flex-wrap: wrap;
+    width: 100%;
+    height: auto;
+    max-width: 100%;
+    flex-shrink: 0;
+    gap: 4px;
+  }
+  .document-sidebar h1 { flex-basis: 100%; }
+  .document-sidebar .document-side-item { flex: 1 1 145px; width: auto; min-width: 0; padding: 6px 8px; }
+  .document-main .document-toolbar, .document-main .document-actions {
+    display: flex;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  .upload-task-row { grid-template-columns: auto minmax(0, 1fr) auto; height: auto; }
+  .upload-task-progress { grid-row: 2; grid-column: 2 / -1; }
+  .git-url-input-row { flex-wrap: wrap; gap: 8px; }
+  .git-url-input-row .el-input { flex: 1 1 100%; }
+  .git-import-form :deep(.el-form-item) { display: block; }
+  .git-import-form :deep(.el-form-item__label) { width: auto !important; height: auto; white-space: normal; }
+  .git-import-form :deep(.el-form-item__content) { margin-left: 0 !important; }
+  .document-sidebar h1, .document-sidebar button { white-space: normal; }
+  .document-sidebar nav { flex-wrap: wrap; }
+  .document-toolbar, .document-actions, .review-filter-actions { height: auto; gap: 8px; max-width: 100%; }
+  .document-toolbar .document-search, .document-toolbar .review-search, .document-toolbar .document-actions {
+    width: 100%;
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+  .document-actions .doc-filter { flex: 1 1 140px; min-width: 0; }
+  .document-actions .el-button { margin-left: 0; }
+  .document-pagination .el-pagination, .review-pagination .el-pagination { max-width: 100%; overflow-x: auto; }
+  .citation-drawer table, .document-markdown-body :deep(table) { display: block; max-width: 100%; overflow-x: auto; }
+  .git-import-dialog :deep(.el-form-item__content) { min-width: 0; flex-wrap: wrap; }
+}
+</style>

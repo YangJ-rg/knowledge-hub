@@ -1,7 +1,9 @@
+import { t } from '../i18n';
+import contentMessages from '../i18n/messages/content';
 import MarkdownIt from 'markdown-it';
-import { glossaryEntries } from '../docs/glossary';
-import { enumerationEntries } from '../docs/enumerations';
-import { scoreReferences } from '../docs/scores';
+import { glossaryEntries, glossaryCategories, glossaryName } from '../docs/glossary';
+import { enumerationEntries, enumerationGroups, enumerationLabel } from '../docs/enumerations';
+import { scoreReferences, scoreName } from '../docs/scores';
 
 const markdown = new MarkdownIt({
   html: false,
@@ -21,6 +23,37 @@ const referenceByAlias = new Map();
 const enumerationByFieldValue = new Map();
 const enumerationCandidatesByAlias = new Map();
 const scoreReferenceByAlias = new Map();
+
+// Implicit Markdown IDs are derived from the original title. Only the table
+// of contents and the accessible link label use the localized display name.
+const implicitSectionKeys = new Map();
+for (const [key, message] of Object.entries(contentMessages)) {
+  if (!key.startsWith('content.section.')) continue;
+  const slug = key.split('.')[2];
+  implicitSectionKeys.set(`${slug}/${slugifyHeading(message.zh)}`, key);
+}
+
+function navigationTitle(slug, id, title) {
+  const key = `content.section.${slug}.${id}`;
+  if (contentMessages[key]) return t(key);
+  if (slug === 'scoring-system' && contentMessages[`content.score.${id}`]) {
+    return t('content.score.metric', { name: scoreName(id, title, t), metric: title });
+  }
+  const implicitKey = implicitSectionKeys.get(`${slug}/${id}`);
+  return implicitKey ? t(implicitKey) : title;
+}
+
+function enumerationTooltip(item) {
+  return t('content.enum.tooltip', {
+    field: item.field,
+    value: item.value,
+    name: enumerationLabel(item, t),
+  });
+}
+
+function scoreTooltip(item, token) {
+  return t('content.score.reference', { name: scoreName(item.sectionId, token, t) });
+}
 
 for (const item of glossaryEntries) {
   for (const alias of [item.term, ...item.aliases]) {
@@ -94,17 +127,37 @@ markdown.renderer.rules.fence = (tokens, index, options, env, self) => {
   return defaultFenceRenderer(tokens, index, options, env, self);
 };
 
+// These are published section IDs, independent of the current title translations.
+const referencePageAnchors = new Map([
+  ['glossary', { id: '英文术语字典', alias: 'technical-glossary' }],
+  ['enumerations', { id: '枚举值字典', alias: 'enumeration-reference' }],
+]);
+
 markdown.renderer.rules.heading_open = (tokens, index, _options, env) => {
   const token = tokens[index];
   const level = Number(token.tag.slice(1));
   const { title, explicitId } = readHeading(tokens[index + 1]);
-  const baseId = explicitId || slugifyHeading(title) || `section-${env.headings.length + 1}`;
+  const pageAnchor = level === 1 && !explicitId && env.headings.length === 0
+    ? referencePageAnchors.get(env.slug)
+    : undefined;
+  // Preserve existing links when the generated reference headings change language.
+  let anchor = pageAnchor?.id ?? title;
+  if (level === 2 && env.slug === 'glossary') {
+    anchor = glossaryCategories[env.referenceIndex++] ?? title;
+  } else if (level === 2 && env.slug === 'enumerations') {
+    anchor = enumerationGroups[env.referenceIndex++]?.title ?? title;
+  }
+  const baseId = explicitId || slugifyHeading(anchor) || `section-${env.headings.length + 1}`;
   const count = env.headingCounts.get(baseId) ?? 0;
   env.headingCounts.set(baseId, count + 1);
   const id = count ? `${baseId}-${count + 1}` : baseId;
-  env.headings.push({ id, title, level });
+  const displayTitle = navigationTitle(env.slug, id, title);
+  env.headings.push({ id, title: displayTitle, level });
   const href = `#/docs/${env.slug}?section=${encodeURIComponent(id)}`;
-  return `<h${level} id="${markdown.utils.escapeHtml(id)}"><a class="docs-heading-anchor" href="${href}" aria-label="定位到 ${markdown.utils.escapeHtml(title)}">#</a>`;
+  // Legacy English links target the existing # link inside the same heading.
+  const aliasId = pageAnchor ? ` id="${pageAnchor.alias}"` : '';
+  if (pageAnchor) env.headingCounts.set(pageAnchor.alias, 1);
+  return `<h${level} id="${markdown.utils.escapeHtml(id)}"><a class="docs-heading-anchor"${aliasId} href="${href}" aria-label="${markdown.utils.escapeHtml(t('content.docs.heading', { title: displayTitle }))}">#</a>`;
 };
 
 markdown.renderer.rules.link_open = (tokens, index, options, env, self) => {
@@ -120,7 +173,7 @@ markdown.renderer.rules.link_open = (tokens, index, options, env, self) => {
     token.attrSet('rel', 'noreferrer');
   } else if (/\.\.\/src\//.test(href)) {
     token.attrSet('class', 'docs-source-link');
-    token.attrSet('title', '源码相对路径');
+    token.attrSet('title', t('content.docs.path'));
   }
 
   return defaultLinkOpenRenderer(tokens, index, options, env, self);
@@ -137,14 +190,15 @@ markdown.renderer.rules.code_inline = (tokens, index, options, env, self) => {
   );
   if (scoreReference) {
     const href = `#/docs/scoring-system?section=${encodeURIComponent(scoreReference.sectionId)}`;
-    return `<code class="docs-score-code"><a class="docs-score-reference" href="${href}" title="查看评分计算方式">${markdown.utils.escapeHtml(token.content)}</a></code>`;
+    const label = markdown.utils.escapeHtml(scoreTooltip(scoreReference, token.content));
+    return `<code class="docs-score-code"><a class="docs-score-reference" href="${href}" title="${label}" aria-label="${label}">${markdown.utils.escapeHtml(token.content)}</a></code>`;
   }
 
   const match = matchEnumerationCode(token.content);
   if (!match) return defaultCodeInlineRenderer(tokens, index, options, env, self);
-  const label = `${match.item.field}=${match.item.value}：${match.item.chinese}`;
+  const label = enumerationTooltip(match.item);
   const href = `#/docs/enumerations?section=${encodeURIComponent(match.item.sectionId)}`;
-  return `<code class="docs-enum-code">${markdown.utils.escapeHtml(match.before)}<a class="docs-enum-value" href="${href}" title="${markdown.utils.escapeHtml(label)}" aria-label="${markdown.utils.escapeHtml(`${label}，查看枚举值解释`)}">${markdown.utils.escapeHtml(match.value)}</a>${markdown.utils.escapeHtml(match.after)}</code>`;
+  return `<code class="docs-enum-code">${markdown.utils.escapeHtml(match.before)}<a class="docs-enum-value" href="${href}" title="${markdown.utils.escapeHtml(label)}" aria-label="${markdown.utils.escapeHtml(t('content.docs.enumLink', { label }))}">${markdown.utils.escapeHtml(match.value)}</a>${markdown.utils.escapeHtml(match.after)}</code>`;
 };
 
 markdown.renderer.rules.text = (tokens, index, _options, env) => {
@@ -165,6 +219,7 @@ export function renderDocumentationMarkdown(content, options = {}) {
     slug: options.slug ?? 'project-overview',
     headings: [],
     headingCounts: new Map(),
+    referenceIndex: 0,
     resolveDocumentationLink: options.resolveDocumentationLink,
   };
   const html = markdown.render(String(content ?? ''), env);
@@ -216,7 +271,7 @@ function parseMermaidNodeLinks(content) {
     nodeLinks.push({
       nodeId: match[1],
       href: match[2],
-      label: match[3] || '查看流程节点详情',
+      label: match[3] || t('content.docs.nodeDetails'),
     });
   }
 
@@ -240,13 +295,17 @@ function renderReferenceLinks(text) {
     if (!reference) continue;
     html += markdown.utils.escapeHtml(source.slice(cursor, index));
     if (reference.kind === 'glossary') {
-      const label = `${reference.item.term}：${reference.item.chinese}`;
-      html += `<a class="docs-glossary-term" href="#/docs/glossary?section=${encodeURIComponent(reference.item.id)}" title="${markdown.utils.escapeHtml(label)}" aria-label="${markdown.utils.escapeHtml(`${label}，查看术语解释`)}">${markdown.utils.escapeHtml(value)}</a>`;
+      const name = glossaryName(reference.item, t);
+      const label = name.toLowerCase() === reference.item.term.toLowerCase()
+        ? reference.item.term
+        : t('content.glossary.tooltip', { term: reference.item.term, name });
+      html += `<a class="docs-glossary-term" href="#/docs/glossary?section=${encodeURIComponent(reference.item.id)}" title="${markdown.utils.escapeHtml(label)}" aria-label="${markdown.utils.escapeHtml(t('content.docs.termLink', { label }))}">${markdown.utils.escapeHtml(value)}</a>`;
     } else if (reference.kind === 'enumeration') {
-      const label = `${reference.item.field}=${reference.item.value}：${reference.item.chinese}`;
-      html += `<a class="docs-enum-value" href="#/docs/enumerations?section=${encodeURIComponent(reference.item.sectionId)}" title="${markdown.utils.escapeHtml(label)}" aria-label="${markdown.utils.escapeHtml(`${label}，查看枚举值解释`)}">${markdown.utils.escapeHtml(value)}</a>`;
+      const label = enumerationTooltip(reference.item);
+      html += `<a class="docs-enum-value" href="#/docs/enumerations?section=${encodeURIComponent(reference.item.sectionId)}" title="${markdown.utils.escapeHtml(label)}" aria-label="${markdown.utils.escapeHtml(t('content.docs.enumLink', { label }))}">${markdown.utils.escapeHtml(value)}</a>`;
     } else {
-      html += `<a class="docs-score-reference" href="#/docs/scoring-system?section=${encodeURIComponent(reference.item.sectionId)}" title="查看评分计算方式" aria-label="${markdown.utils.escapeHtml(`${value}，查看评分计算方式`)}">${markdown.utils.escapeHtml(value)}</a>`;
+      const label = markdown.utils.escapeHtml(scoreTooltip(reference.item, value));
+      html += `<a class="docs-score-reference" href="#/docs/scoring-system?section=${encodeURIComponent(reference.item.sectionId)}" title="${label}" aria-label="${label}">${markdown.utils.escapeHtml(value)}</a>`;
     }
     cursor = index + value.length;
   }

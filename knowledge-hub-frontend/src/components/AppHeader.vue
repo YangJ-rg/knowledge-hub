@@ -1,4 +1,6 @@
 <script setup>
+import { t, locale, formatNumber } from "../i18n";
+import LanguageSwitch from "./LanguageSwitch.vue";
 import {
   ArrowDown,
   Bell,
@@ -14,7 +16,7 @@ import {
   SwitchButton,
   User,
 } from "@element-plus/icons-vue";
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { reviewNotification, subscribeReviews } from "../lib/reviewNotifications";
 import { ElMessage } from "element-plus";
 import { getAuthSession, logoutAuthSession } from "../lib/auth.js";
@@ -27,21 +29,21 @@ defineProps({
   },
 });
 
-const navItems = [
-  { key: "home", label: "首页大盘", path: "/home", icon: House },
-  { key: "documents", label: "知识管理", path: "/documents/mine", icon: Document },
-  { key: "search", label: "智能搜索", path: "/search", icon: Search },
-  { key: "ai", label: "AI智能问答", path: "/ai", icon: ChatDotRound },
-  { key: "graph", label: "知识图谱", path: "/graph", icon: Share },
-  { key: "memories", label: "用户记忆", path: "/memories", icon: User },
+const navItems = computed(() => [
+  { key: "home", label: t('core.nav.home'), path: "/home", icon: House },
+  { key: "documents", label: t('core.nav.documents'), path: "/documents/mine", icon: Document },
+  { key: "search", label: t('core.nav.search'), path: "/search", icon: Search },
+  { key: "ai", label: t('core.nav.ai'), path: "/ai", icon: ChatDotRound },
+  { key: "graph", label: t('core.nav.graph'), path: "/graph", icon: Share },
+  { key: "memories", label: t('core.nav.memories'), path: "/memories", icon: User },
   {
     key: "evaluation",
-    label: "质量评估",
+    label: t('core.nav.evaluation'),
     path: "/evaluation",
     icon: DataAnalysis,
   },
-  { key: "system", label: "系统管理", path: "/system/mcp", icon: Setting },
-];
+  { key: "system", label: t('core.nav.system'), path: "/system/mcp", icon: Setting },
+]);
 
 const authUser = computed(() => getAuthSession()?.user ?? null);
 const permissionsLoaded = ref(false);
@@ -49,6 +51,7 @@ const currentAccess = ref(null);
 const pendingReviewCount = computed(() => Math.max(0, Number(reviewNotification.value?.pendingCount) || 0));
 const pendingReviewItems = computed(() => reviewNotification.value?.items ?? []);
 const reviewNotificationVisible = ref(false);
+const reviewTrigger = ref(null);
 let unsubscribeReviews;
 let mounted = false;
 const canReviewDocuments = computed(
@@ -60,7 +63,7 @@ const showReviewNotification = computed(
   () => canReviewDocuments.value && pendingReviewCount.value > 0,
 );
 const avatarText = computed(() => {
-  const name = authUser.value?.name || authUser.value?.username || "用户";
+  const name = authUser.value?.name || authUser.value?.username || t('core.user');
   return String(name).trim().slice(0, 1).toUpperCase();
 });
 const avatarStyle = computed(() => {
@@ -104,6 +107,15 @@ async function loadCurrentAccess() {
   if (mounted && canReviewDocuments.value) unsubscribeReviews = subscribeReviews();
 }
 
+async function dismissReviews(event) {
+  if (!reviewNotificationVisible.value || event.defaultPrevented) return;
+  event.preventDefault();
+  event.stopPropagation();
+  reviewNotificationVisible.value = false;
+  await nextTick();
+  reviewTrigger.value?.focus({ preventScroll: true });
+}
+
 function openReviewWorkbench(documentId = "") {
   reviewNotificationVisible.value = false;
   // 使用完整 href 重新进入应用，避免弹层关闭与单页 hash 监听同一时序时
@@ -119,19 +131,22 @@ function reviewWorkbenchPath(documentId = "") {
 }
 
 function formatNotificationTime(value) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "刚刚";
-  const diffMinutes = Math.max(0, Math.floor((Date.now() - date.getTime()) / 60_000));
-  if (diffMinutes < 1) return "刚刚";
-  if (diffMinutes < 60) return `${diffMinutes} 分钟前`;
-  if (diffMinutes < 24 * 60) return `${Math.floor(diffMinutes / 60)} 小时前`;
-  return `${Math.floor(diffMinutes / (24 * 60))} 天前`;
+  const minutes = Math.floor((Date.now() - new Date(value).getTime()) / 60_000);
+  if (!Number.isFinite(minutes) || minutes < 1) return t('core.justNow');
+  const formatter = new Intl.RelativeTimeFormat(locale.value);
+  if (minutes < 60) return formatter.format(-minutes, 'minute');
+  if (minutes < 1440) return formatter.format(-Math.floor(minutes / 60), 'hour');
+  return formatter.format(-Math.floor(minutes / 1440), 'day');
 }
 
 async function handleCommand(command) {
   if (command !== "logout") return;
-  await logoutAuthSession();
-  ElMessage.success("已退出登录");
+  try {
+    await logoutAuthSession();
+    ElMessage.success(t('core.loggedOut'));
+  } catch {
+    ElMessage.error(t('core.network'));
+  }
   window.location.hash = "/login";
 }
 
@@ -148,14 +163,14 @@ onBeforeUnmount(() => {
 
 <template>
   <el-header class="topbar" height="52px">
-    <button class="brand brand-button" type="button" @click="navigate('/home')">
+    <button class="brand brand-button" :aria-label="t('core.brand')" type="button" @click="navigate('/home')">
       <span class="brand-mark">
         <el-icon :size="22"><Collection /></el-icon>
       </span>
-      <strong>企业智能知识库系统</strong>
+      <strong>{{ t('core.brand') }}</strong>
     </button>
 
-    <nav class="topnav" aria-label="主导航">
+    <nav class="topnav" :aria-label="t('core.navigation')">
       <template v-for="item in navItems" :key="item.key">
         <el-button
           v-if="canSeeNav(item)"
@@ -172,20 +187,36 @@ onBeforeUnmount(() => {
 
     <div class="header-account">
       <el-popover v-if="showReviewNotification" v-model:visible="reviewNotificationVisible" placement="bottom-end" :width="360" trigger="click" popper-class="review-notification-popper">
-        <template #reference><button class="header-notification" type="button" aria-label="查看待审核文档"><el-badge is-dot type="danger"><el-icon :size="19"><Bell /></el-icon></el-badge></button></template>
-        <section class="review-notification-panel" aria-label="待审核文档通知">
-          <header><strong>待审核文档</strong><span>{{ pendingReviewCount }} 条</span></header>
-          <div class="review-notification-list"><a v-for="item in pendingReviewItems" :key="item.id" :href="reviewWorkbenchPath(item.id)" @click.prevent.stop="openReviewWorkbench(item.id)"><strong>{{ item.title }}</strong><span>{{ item.submitterUsername || '已删除用户' }} 提交于 {{ formatNotificationTime(item.updatedAt) }}</span></a></div>
-          <el-button type="primary" link @click="openReviewWorkbench()">查看全部待审核</el-button>
+        <template #reference>
+          <button
+            ref="reviewTrigger"
+            class="header-notification"
+            type="button"
+            :aria-label="t('core.reviewOpen')"
+            :aria-expanded="reviewNotificationVisible"
+            @keydown.esc="dismissReviews"
+          >
+            <el-badge is-dot type="danger"><el-icon :size="19"><Bell /></el-icon></el-badge>
+          </button>
+        </template>
+        <section
+          class="review-notification-panel"
+          :aria-label="t('core.reviewNotice')"
+          @keydown.esc="dismissReviews"
+        >
+          <header><strong>{{ t('core.pending') }}</strong><span>{{ t('core.reviewCount', { count: formatNumber(pendingReviewCount) }) }}</span></header>
+          <div class="review-notification-list"><a v-for="item in pendingReviewItems" :key="item.id" :href="reviewWorkbenchPath(item.id)" @click.prevent.stop="openReviewWorkbench(item.id)"><strong>{{ item.title }}</strong><span>{{ t('core.reviewBy', { name: item.submitterUsername || t('core.deletedUser'), time: formatNotificationTime(item.updatedAt) }) }}</span></a></div>
+          <el-button type="primary" link @click="openReviewWorkbench()">{{ t('core.reviewAll') }}</el-button>
         </section>
       </el-popover>
+      <LanguageSwitch />
       <el-dropdown
         v-if="authUser"
-        trigger="hover"
+        :trigger="['hover', 'click']"
         placement="bottom-end"
         @command="handleCommand"
       >
-        <button class="header-profile" type="button" aria-label="打开用户菜单">
+        <button class="header-profile" type="button" :aria-label="t('core.userMenu')">
           <span class="header-avatar" :style="avatarStyle">{{
             avatarText
           }}</span>
@@ -198,7 +229,7 @@ onBeforeUnmount(() => {
           <el-dropdown-menu>
             <el-dropdown-item command="logout">
               <el-icon><SwitchButton /></el-icon>
-              退出登录
+              {{ t('core.logout') }}
             </el-dropdown-item>
           </el-dropdown-menu>
         </template>
@@ -206,7 +237,7 @@ onBeforeUnmount(() => {
     </div>
 
     <el-dropdown class="app-mobile-nav" trigger="click" @command="navigate">
-      <el-button class="app-mobile-nav-button" text aria-label="打开主导航">
+      <el-button class="app-mobile-nav-button" text :aria-label="t('core.openNavigation')">
         <el-icon :size="20"><Menu /></el-icon>
       </el-button>
       <template #dropdown>

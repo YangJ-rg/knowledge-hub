@@ -1,4 +1,5 @@
 <script setup>
+import { t, formatDate, formatNumber } from '../i18n';
 import { useLatestRequest, requestJson as fetchJson } from '../lib/requests';
 import { computed, onMounted, ref, watch } from 'vue';
 import { Flame } from '@lucide/vue';
@@ -23,39 +24,39 @@ import { renderMarkdown as renderMarkdownPreview } from '../lib/markdownPreview'
 import { getCurrentUserContext, withUserContextUrl } from '../lib/userContext';
 import AppHeader from '../components/AppHeader.vue';
 
-const searchTabs = [
-  { key: 'history', label: '搜索历史', icon: Clock },
-  { key: 'hot', label: '热门搜索', icon: Flame },
-];
+const searchTabs = computed(() => [
+  { key: 'history', label: t('content.search.history'), icon: Clock },
+  { key: 'hot', label: t('content.search.popular'), icon: Flame },
+]);
 
-const fileTypeOptions = [
-  { label: '全部类型', value: '' },
+const fileTypeOptions = computed(() => [
+  { label: t('content.search.allTypes'), value: '' },
   { label: 'PDF', value: 'pdf' },
   { label: 'DOCX', value: 'docx' },
   { label: 'XLSX', value: 'xlsx' },
   { label: 'PPTX', value: 'pptx' },
-  { label: '图片', value: 'image' },
+  { label: t('content.guide.image'), value: 'image' },
   { label: 'Markdown', value: 'md' },
-];
+]);
 
-const timeOptions = [
-  { label: '全部时间', value: '' },
-  { label: '24小时内', value: '24h' },
-  { label: '近7日', value: '7d' },
-  { label: '近30日', value: '30d' },
-  { label: '近一年', value: '1y' },
-];
+const timeOptions = computed(() => [
+  { label: t('content.search.allTime'), value: '' },
+  { label: t('content.search.day'), value: '24h' },
+  { label: t('content.search.week'), value: '7d' },
+  { label: t('content.search.month'), value: '30d' },
+  { label: t('content.search.year'), value: '1y' },
+]);
 
-const permissionOptions = [
-  { label: '全部权限', value: '' },
-  { label: '公开可见', value: 'public' },
-  { label: '仅本人可见', value: 'private' },
-];
+const permissionOptions = computed(() => [
+  { label: t('content.search.allAccess'), value: '' },
+  { label: t('content.manage.everyone'), value: 'public' },
+  { label: t('content.manage.onlyMe'), value: 'private' },
+]);
 
-const sortOptions = [
-  { label: '相关度排序', value: 'relevance' },
-  { label: '更新时间排序', value: 'updatedAt' },
-];
+const sortOptions = computed(() => [
+  { label: t('content.search.relevance'), value: 'relevance' },
+  { label: t('content.search.newest'), value: 'updatedAt' },
+]);
 
 const activeTab = ref('');
 const query = ref('');
@@ -107,14 +108,14 @@ function clearSearch() {
   latestRequest();
   loading.value = false;
   searched.value = false;
-  searchError.value = '';
+  searchErrorMessage.value = '';
   results.value = [];
   activeTab.value = '';
 }
 
 const activeDocumentMarkdownHtml = computed(() => {
   return renderMarkdownPreview(
-    activeDocument.value?.content || '暂无正文内容',
+    activeDocument.value?.content || t('content.search.emptyBody'),
     activeDocument.value?.parseAssets ?? [],
   );
 });
@@ -139,18 +140,19 @@ const filteredResults = computed(() => {
 const latestRequest = useLatestRequest();
 const latestDetail = useLatestRequest();
 let pendingSearch = '';
-const searchError = ref('');
+const searchErrorMessage = ref('');
+const searchError = computed(() => searchErrorMessage.value === true ? t('content.search.failed') : searchErrorMessage.value);
 async function runSearch(keyword = query.value) {
   const text = String(keyword ?? '').trim();
   if (!text) {
-    ElMessage.warning('请输入搜索关键词');
+    ElMessage.warning(t('content.search.required'));
     return;
   }
 
   if (loading.value && pendingSearch === text) return;
   activeTab.value = '';
   pendingSearch = text;
-  searchError.value = '';
+  searchErrorMessage.value = '';
   query.value = text;
   loading.value = true;
   searched.value = true;
@@ -177,7 +179,7 @@ async function runSearch(keyword = query.value) {
   } catch (err) {
     if (signal.aborted) return;
     results.value = [];
-    searchError.value = err instanceof Error ? err.message : '智能搜索失败';
+    searchErrorMessage.value = err instanceof Error && err.message ? err.message : true;
   } finally {
     if (!signal.aborted) loading.value = false;
   }
@@ -202,7 +204,7 @@ async function openDocument(row) {
         : await fetchJson(withUserContextUrl(`/api/documents/${row.documentId}`), { signal });
     if (!signal.aborted) activeDocument.value = detail;
   } catch (err) {
-    if (!signal.aborted) ElMessage.error(err instanceof Error ? err.message : '文档详情加载失败');
+    if (!signal.aborted) ElMessage.error(err instanceof Error ? err.message : t('content.manage.detailsFailed'));
   } finally {
     if (!signal.aborted) previewLoading.value = false;
   }
@@ -211,7 +213,7 @@ async function openDocument(row) {
 function openOriginalFile() {
   const original = getOriginalFile(activeDocument.value);
   if (!original?.url) {
-    ElMessage.warning('该文档暂无原始文件地址');
+    ElMessage.warning(t('content.search.missingFile'));
     return;
   }
   window.open(original.url, '_blank', 'noopener,noreferrer');
@@ -237,7 +239,7 @@ function enrichResults(rows, documents) {
     return {
       ...row,
       document,
-      title: getOriginalFileName(document) || row.documentTitle || '未命名文档',
+      get title() { return getOriginalFileName(document) || row.documentTitle || t('content.search.untitled'); },
       categoryId: document?.categoryId ?? null,
       categoryName: document?.categoryName ?? '',
       updatedAt: document?.updatedAt ?? null,
@@ -367,8 +369,8 @@ function getPermissionValue(row) {
 }
 
 function getPermissionLabel(row) {
-  if (row.isPublic) return '公开可见';
-  return '仅本人可见';
+  if (row.isPublic) return t('content.manage.everyone');
+  return t('content.manage.onlyMe');
 }
 
 function getOriginalImageUrl(row) {
@@ -388,7 +390,7 @@ function getOriginalImageUrl(row) {
 function getCategoryLabel(row) {
   if (row.categoryName) return row.categoryName;
   const categoryId = String(row.categoryId ?? '');
-  return categories.value.find((item) => String(item.id) === categoryId)?.label ?? '未分类';
+  return categories.value.find((item) => String(item.id) === categoryId)?.label ?? t('content.manage.uncategorized');
 }
 
 function isInTimeRange(value, range) {
@@ -432,27 +434,14 @@ function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function formatDate(value) {
-  if (!value) return '-';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '-';
-  return date.toLocaleString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
-
 function formatScore(value) {
   const score = Number(value ?? 0);
   if (!Number.isFinite(score)) return '0.00';
-  return score.toFixed(2);
+  return formatNumber(score, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 function getUploader(row) {
-  return row.createBy || row.authorId || '系统用户';
+  return row.createBy || row.authorId || t('content.manage.system');
 }
 
 onMounted(() => {
@@ -485,20 +474,20 @@ onMounted(() => {
             <path d="M82 64q1-10 11-11" stroke="white" stroke-width="4" fill="none" stroke-linecap="round" />
             <path d="M119 10q1 10 10 11-9 1-10 11-1-10-10-11 9-1 10-11" fill="#52c8ca" />
           </svg>
-          <h1>搜索知识库</h1>
+          <h1>{{ t('content.search.title') }}</h1>
         </header>
         <div class="smart-search-bar">
           <el-input
             v-model="query"
             clearable
             size="large"
-            placeholder="输入文件名或正文关键词"
-            aria-label="搜索知识库"
+            :placeholder="t('content.search.placeholder')"
+            :aria-label="t('content.search.title')"
             :prefix-icon="Search"
             @input="value => { if (!value && searched) clearSearch(); }"
             @keyup.enter="runSearch()"
           />
-          <el-button type="primary" size="large" :loading="loading" @click="runSearch()">搜索</el-button>
+          <el-button type="primary" size="large" :loading="loading" @click="runSearch()">{{ t('content.search.search') }}</el-button>
         </div>
         <div class="search-tools">
           <button
@@ -513,11 +502,11 @@ onMounted(() => {
           </button>
           <button type="button" :aria-expanded="advancedVisible" @click="advancedVisible = !advancedVisible">
             <Operation aria-hidden="true" />
-            高级搜索<span v-if="filterCount">({{ filterCount }})</span>
+            {{ t('content.search.advanced') }}<span v-if="filterCount">({{ formatNumber(filterCount) }})</span>
           </button>
         </div>
         <div v-if="activeTab" class="search-shortcuts">
-          <span v-if="!shortcuts.length">{{ activeTab === 'hot' ? '暂无热门搜索' : '暂无搜索历史' }}</span>
+          <span v-if="!shortcuts.length">{{ activeTab === 'hot' ? t('content.search.noPopular') : t('content.search.noHistory') }}</span>
           <button
             v-for="item in shortcuts"
             :key="item.keyword"
@@ -525,14 +514,14 @@ onMounted(() => {
             :title="item.time ? formatDate(item.time) : item.keyword"
             @click="runSearch(item.keyword)"
           >
-            {{ item.keyword }}<small v-if="activeTab === 'hot'"> · {{ item.count }} 次</small>
+            {{ item.keyword }}<small v-if="activeTab === 'hot'"> · {{ t('content.search.frequency', { count: formatNumber(item.count) }) }}</small>
           </button>
-          <el-button v-if="activeTab === 'history' && shortcuts.length" link type="primary" @click="clearHistory">清空历史</el-button>
+          <el-button v-if="activeTab === 'history' && shortcuts.length" link type="primary" @click="clearHistory">{{ t('content.search.clearHistory') }}</el-button>
         </div>
         <div v-show="advancedVisible" class="smart-search-filters">
           <label>
-            <span>文件类型</span>
-            <el-select v-model="fileTypeFilter" placeholder="全部类型">
+            <span>{{ t('content.manage.fileType') }}</span>
+            <el-select v-model="fileTypeFilter" :placeholder="t('content.search.allTypes')">
               <el-option
                 v-for="item in fileTypeOptions"
                 :key="item.value"
@@ -542,8 +531,8 @@ onMounted(() => {
             </el-select>
           </label>
           <label>
-            <span>更新时间</span>
-            <el-select v-model="timeFilter" placeholder="全部时间">
+            <span>{{ t('content.manage.updated') }}</span>
+            <el-select v-model="timeFilter" :placeholder="t('content.search.allTime')">
               <el-option
                 v-for="item in timeOptions"
                 :key="item.value"
@@ -553,9 +542,9 @@ onMounted(() => {
             </el-select>
           </label>
           <label>
-            <span>文档分类</span>
-            <el-select v-model="categoryFilter" placeholder="全部分类">
-              <el-option label="全部分类" value="" />
+            <span>{{ t('content.manage.category') }}</span>
+            <el-select v-model="categoryFilter" :placeholder="t('content.search.allCategories')">
+              <el-option :label="t('content.search.allCategories')" value="" />
               <el-option
                 v-for="item in categories"
                 :key="item.id"
@@ -565,8 +554,8 @@ onMounted(() => {
             </el-select>
           </label>
           <label>
-            <span>权限范围</span>
-            <el-select v-model="permissionFilter" placeholder="全部权限">
+            <span>{{ t('content.manage.access') }}</span>
+            <el-select v-model="permissionFilter" :placeholder="t('content.search.allAccess')">
               <el-option
                 v-for="item in permissionOptions"
                 :key="item.value"
@@ -575,16 +564,16 @@ onMounted(() => {
               />
             </el-select>
           </label>
-          <el-button text type="primary" :icon="Refresh" @click="resetFilters">清空</el-button>
+          <el-button text type="primary" :icon="Refresh" @click="resetFilters">{{ t('content.search.clear') }}</el-button>
         </div>
       </section>
 
       <section v-if="searched" class="smart-search-results">
         <div v-if="!searchError" class="smart-result-toolbar">
-          <span v-if="loading">正在搜索…</span>
+          <span v-if="loading">{{ t('content.search.loading') }}</span>
           <span v-else>
-            找到 {{ filteredResults.length }} 条结果
-            <em>用时 {{ elapsedSeconds.toFixed(2) }} 秒</em>
+            {{ t('content.search.results', { count: formatNumber(filteredResults.length) }) }}
+            <em>{{ t('content.search.elapsed', { seconds: formatNumber(elapsedSeconds, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }) }}</em>
           </span>
           <div v-if="filteredResults.length">
             <el-select v-model="sortBy" class="smart-sort">
@@ -598,15 +587,15 @@ onMounted(() => {
             <el-segmented
               v-model="viewMode"
               :options="[
-                { label: '列表', value: 'list', icon: List },
-                { label: '网格', value: 'grid', icon: Grid },
+                { label: t('content.search.list'), value: 'list', icon: List },
+                { label: t('content.search.grid'), value: 'grid', icon: Grid },
               ]"
             />
           </div>
         </div>
 
         <el-alert v-if="searchError" type="error" :title="searchError" :closable="false">
-          <el-button link type="primary" @click="runSearch()">重新搜索</el-button>
+          <el-button link type="primary" @click="runSearch()">{{ t('content.search.retry') }}</el-button>
         </el-alert>
         <div v-loading="loading" :class="['smart-result-list', viewMode]">
           <article
@@ -631,20 +620,20 @@ onMounted(() => {
               </div>
               <p class="smart-result-snippet" v-html="highlight(item.content)" />
               <div class="smart-result-meta">
-                <span><el-icon><Folder /></el-icon> 来源：{{ item.headingPath || getCategoryLabel(item) }}</span>
-                <span><el-icon><Clock /></el-icon> 更新时间：{{ formatDate(item.updatedAt) }}</span>
-                <span><el-icon><Lock /></el-icon> 权限：{{ getPermissionLabel(item) }}</span>
-                <span><el-icon><User /></el-icon> 上传人：{{ getUploader(item) }}</span>
-                <span><el-icon><Document /></el-icon> 相关度：{{ formatScore(item.finalScore) }}</span>
+                <span><el-icon><Folder /></el-icon> {{ t('content.search.source', { value: item.headingPath || getCategoryLabel(item) }) }}</span>
+                <span><el-icon><Clock /></el-icon> {{ t('content.search.updated', { value: formatDate(item.updatedAt) }) }}</span>
+                <span><el-icon><Lock /></el-icon> {{ t('content.search.access', { value: getPermissionLabel(item) }) }}</span>
+                <span><el-icon><User /></el-icon> {{ t('content.search.uploader', { value: getUploader(item) }) }}</span>
+                <span><el-icon><Document /></el-icon> {{ t('content.search.score', { value: formatScore(item.finalScore) }) }}</span>
               </div>
             </div>
           </article>
 
           <div v-if="!loading && !searchError && !filteredResults.length" class="search-no-match">
             <el-icon :size="34"><Search /></el-icon>
-            <strong>{{ results.length ? '没有符合筛选条件的结果' : '未找到匹配的文档' }}</strong>
-            <el-button v-if="results.length" link type="primary" @click="resetFilters">清空筛选</el-button>
-            <span v-else>试试更简短的关键词或其他说法</span>
+            <strong>{{ results.length ? t('content.search.noFiltered') : t('content.search.noResults') }}</strong>
+            <el-button v-if="results.length" link type="primary" @click="resetFilters">{{ t('content.search.clearFilters') }}</el-button>
+            <span v-else>{{ t('content.search.suggestion') }}</span>
           </div>
         </div>
       </section>
@@ -653,8 +642,8 @@ onMounted(() => {
     <el-drawer v-model="previewVisible" size="min(100%, max(540px, 46vw))" class="smart-preview-drawer">
       <template #header>
         <div class="smart-preview-header">
-          <strong>{{ activeDocument ? getOriginalFileName(activeDocument) : '文档详情' }}</strong>
-          <el-button type="primary" plain @click="openOriginalFile">打开原始文件</el-button>
+          <strong>{{ activeDocument ? getOriginalFileName(activeDocument) : t('content.manage.details') }}</strong>
+          <el-button type="primary" plain @click="openOriginalFile">{{ t('content.search.open') }}</el-button>
         </div>
       </template>
       <div v-loading="previewLoading" class="smart-preview-content">
@@ -666,3 +655,43 @@ onMounted(() => {
     </el-drawer>
   </el-container>
 </template>
+
+<style scoped>
+.search-intro h1, .smart-result-title, .smart-preview-header strong {
+  overflow-wrap: anywhere;
+  white-space: normal;
+  min-width: 0;
+}
+.smart-result-meta, .smart-result-toolbar, .search-shortcuts, .search-tools {
+  flex-wrap: wrap;
+  min-width: 0;
+  height: auto;
+}
+.smart-result-meta > span, .smart-result-body { min-width: 0; overflow-wrap: anywhere; }
+.smart-result-toolbar .smart-sort { width: 180px; max-width: 100%; }
+.smart-search-filters > * { min-width: 0; }
+.smart-markdown-body :deep(table) { display: block; overflow-x: auto; max-width: 100%; }
+@media (max-width: 600px) {
+  .smart-search-main, .smart-search-panel, .smart-search-results, .smart-result-card {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .smart-result-toolbar, .search-tools, .smart-preview-header {
+    flex-wrap: wrap;
+    height: auto;
+    gap: 8px;
+  }
+  .smart-search-bar .el-input, .smart-search-bar :deep(.el-input__wrapper) { min-width: 0; }
+  .smart-search-filters { grid-template-columns: minmax(0, 1fr); flex-wrap: wrap; }
+  .smart-search-filters > * { flex-basis: 100%; }
+  .smart-search-filters .el-select { width: 100%; }
+  .search-tools button, .search-shortcuts button {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    max-width: 100%;
+    height: auto;
+    min-height: 32px;
+  }
+  .smart-result-toolbar .smart-sort { flex: 1 1 170px; }
+}
+</style>

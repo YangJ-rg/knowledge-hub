@@ -1,4 +1,5 @@
 <script setup>
+import { t, formatDate, formatNumber } from '../i18n';
 import { MessagesSquare, Zap, Timer, CircleCheck, Info } from '@lucide/vue';
 import AgentOutput from './AgentOutput.vue';
 import { outputMetrics, findTurn, timingSummary, latencyClass } from '../lib/logReport';
@@ -11,11 +12,11 @@ import { stageNames } from '../lib/stageNames';
 function auditStatusLabel(status) {
   return (
     {
-      started: '处理中',
-      completed: '已完成',
-      blocked: '已拦截',
-      failed: '失败',
-      aborted: '已中止',
+      started: t('admin.log.started'),
+      completed: t('admin.log.completed'),
+      blocked: t('admin.log.blocked'),
+      failed: t('admin.failed'),
+      aborted: t('admin.log.aborted'),
     }[status] || status
   );
 }
@@ -35,7 +36,7 @@ function formatDateTime(value) {
   const date = new Date(value);
   return Number.isNaN(date.getTime())
     ? '-'
-    : new Intl.DateTimeFormat('zh-CN', {
+    : formatDate(date, {
         timeZone: 'Asia/Shanghai',
         year: 'numeric',
         month: '2-digit',
@@ -44,7 +45,7 @@ function formatDateTime(value) {
         minute: '2-digit',
         second: '2-digit',
         hour12: false,
-      }).format(date);
+      });
 }
 
 const defaults = () => ({
@@ -60,31 +61,35 @@ const size = ref(10);
 const logs = ref([]);
 const total = ref(0);
 const summary = ref(null);
-const p95 = (ms) => (ms == null ? '—' : (ms / 1000).toFixed(2) + ' 秒');
+const fixed = (value, digits) => formatNumber(value, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+const percent = (value) => formatNumber(value, { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const p95 = (ms) => (ms == null ? '—' : t('admin.duration', { value: fixed(ms / 1000, 2) }));
 const performanceCards = computed(() => {
   const data = summary.value;
   if (!data) return [];
-  const samples = (count) => (count ? count + ' 条有效样本' : '暂无有效样本');
+  const samples = (count) => (count ? t('admin.log.samples', { count: formatNumber(count) }) : t('admin.log.noSamples'));
   return [
-    { label: '问答请求数', icon: MessagesSquare, tone: 'blue', value: data.count, note: '筛选范围内的流式问答' },
-    { label: '首字耗时 P95', icon: Zap, tone: 'purple', value: p95(data.firstTextP95Ms), note: samples(data.firstTextCount) },
-    { label: '总耗时 P95', icon: Timer, tone: 'orange', value: p95(data.p95Ms), note: samples(data.timedCount) },
+    { label: t('admin.log.requests'), icon: MessagesSquare, tone: 'blue', value: formatNumber(data.count), note: t('admin.log.requestHint') },
+    { label: t('admin.log.firstP95'), icon: Zap, tone: 'purple', value: p95(data.firstTextP95Ms), note: samples(data.firstTextCount) },
+    { label: t('admin.log.totalP95'), icon: Timer, tone: 'orange', value: p95(data.p95Ms), note: samples(data.timedCount) },
     {
-      label: '10 秒内完成率', icon: CircleCheck, tone: 'green',
-      value: data.within10s == null ? '—' : (data.within10s * 100).toFixed(1) + '%',
+      label: t('admin.log.withinTen'), icon: CircleCheck, tone: 'green',
+      value: data.within10s == null ? '—' : percent(data.within10s),
       note: samples(data.timedCount),
     },
   ];
 });
 const loading = ref(false);
-const error = ref('');
+// Read requestJson's localized message getter inside the reactive effect.
+const listFailure = shallowRef(null);
+const error = computed(() => listFailure.value?.message ?? '');
 const selected = shallowRef(null);
 const slowOnly = ref(false);
 let summaryScope;
 let summaryVersion;
 const open = ref(false);
 const latest = useLatestRequest();
-const seconds = (ms) => (ms == null ? '—' : (ms / 1000).toFixed(3));
+const seconds = (ms) => (ms == null ? '—' : fixed(ms / 1000, 3));
 const stages = computed(() =>
   [...(selected.value?.metadata?.stages ?? [])].sort((a, b) => a.offsetMs - b.offsetMs),
 );
@@ -96,7 +101,7 @@ const pct = (ms) => (ms / duration.value) * 100 + '%';
 async function load(reuse = false) {
   const signal = latest();
   loading.value = true;
-  error.value = '';
+  listFailure.value = null;
   const params = new URLSearchParams({ page: page.value, pageSize: size.value });
   for (const [key, value] of Object.entries(applied.value)) {
     if (value?.trim()) params.set(key, value.trim());
@@ -120,7 +125,7 @@ async function load(reuse = false) {
     summary.value = null;
     logs.value = [];
     total.value = 0;
-    error.value = e.message;
+    listFailure.value = e;
   } finally {
     if (!signal.aborted) loading.value = false;
   }
@@ -141,7 +146,8 @@ function reset() {
 }
 const detailRequest = useLatestRequest();
 const history = ref([]);
-const historyError = ref('');
+const historyFailure = shallowRef(null);
+const historyError = computed(() => historyFailure.value?.message ?? '');
 const historyOpen = ref(false);
 const traceUrl = ref('');
 // 导出仅使用服务端日志，避免把会话历史补全的正文写入下载文件。
@@ -165,7 +171,7 @@ const visibleSteps = computed(() =>
   timing.value.steps.filter((step) => {
     if (onlyErrors.value) return ['blocked', 'aborted', 'failed'].includes(step.call?.status ?? step.status);
     if (!Number.isFinite(step.ms) || step.ms <= 0) return false;
-    if (step.gap && step.label === '未记录区间') return false;
+    if (step.unrecorded) return false;
     return Boolean(step.call) || toolStages.has(step.name) || step.ms > 2000;
   }),
 );
@@ -176,13 +182,13 @@ const intentStats = computed(() => {
   const data = intentStage.value?.intentCoverage;
   if (!data) return null;
   return {
-    '修复前覆盖率': data.intent_coverage == null ? '无可核对要求' : (data.intent_coverage * 100).toFixed(1) + '%',
-    '遗漏动作 / 对象 / 输出约束': [data.missing_action_count, data.missing_entity_count, data.missing_constraint_count].join(' / '),
-    '本地修复': data.intent_rule_repair ? '是' : '否',
-    '模型补充解析': data.intent_llm_repair ? '已尝试' : '未调用',
-    '校验耗时': data.intent_validation_ms + ' ms',
-    '模型修复耗时': data.intent_repair_ms + ' ms',
-    '检查结果': data.intent_complete ? '已覆盖明确要求' : '需确认或沿用原问题',
+    [t('admin.log.coverage')]: data.intent_coverage == null ? t('admin.log.noRequirements') : percent(data.intent_coverage),
+    [t('admin.log.missing')]: [data.missing_action_count, data.missing_entity_count, data.missing_constraint_count].map(value => formatNumber(value)).join(' / '),
+    [t('admin.log.ruleRepair')]: data.intent_rule_repair ? t('admin.yes') : t('admin.no'),
+    [t('admin.log.modelRepair')]: data.intent_llm_repair ? t('admin.log.attempted') : t('admin.log.notCalled'),
+    [t('admin.log.validationTime')]: formatNumber(data.intent_validation_ms) + ' ms',
+    [t('admin.log.repairTime')]: formatNumber(data.intent_repair_ms) + ' ms',
+    [t('admin.log.result')]: data.intent_complete ? t('admin.log.covered') : t('admin.log.confirmQuery'),
   };
 });
 const textTime = computed(() => timing.value.text);
@@ -191,7 +197,8 @@ const historyRequest = useLatestRequest();
 const historyBusy = ref(false);
 const moreHistory = ref(true);
 const detailBusy = ref(false);
-const detailError = ref('');
+const detailFailure = shallowRef(null);
+const detailError = computed(() => detailFailure.value?.message ?? '');
 const auditPath = '/api/security/agent-audit-logs/';
 watch(open, (value) => {
   if (!value) {
@@ -207,8 +214,8 @@ async function view(item) {
   historyBusy.value = false;
   moreHistory.value = true;
   historyOpen.value = false;
-  historyError.value = '';
-  detailError.value = '';
+  historyFailure.value = null;
+  detailFailure.value = null;
   onlyErrors.value = false;
   traceUrl.value = '';
   selected.value = null;
@@ -223,7 +230,7 @@ async function view(item) {
     selected.value = row;
     void loadTrace(signal);
   } catch (e) {
-    if (!signal.aborted) detailError.value = e.message;
+    if (!signal.aborted) detailFailure.value = e;
   } finally {
     if (!signal.aborted) detailBusy.value = false;
   }
@@ -236,7 +243,7 @@ async function loadHistory() {
   const params = new URLSearchParams({ limit: '30' });
   if (history.value.length) params.set('beforeSequence', history.value[0].sequenceNo);
   historyBusy.value = true;
-  historyError.value = '';
+  historyFailure.value = null;
   try {
     const messages = await requestJson(
       '/api/chat/sessions/' + encodeURIComponent(row.sessionId) + '/messages?' + params,
@@ -278,7 +285,7 @@ async function loadHistory() {
     }
     if (!row.metadata?.traceId && meta.value.traceId) void loadTrace(signal);
   } catch (e) {
-    if (!signal.aborted) historyError.value = e.message;
+    if (!signal.aborted) historyFailure.value = e;
   } finally {
     if (!signal.aborted) historyBusy.value = false;
   }
@@ -317,9 +324,9 @@ function session(sessionId) {
 async function copy(value) {
   try {
     await navigator.clipboard.writeText(value);
-    ElMessage.success('已复制');
+    ElMessage.success(t('admin.log.copied'));
   } catch {
-    ElMessage.warning('复制失败，请手动选择文本');
+    ElMessage.warning(t('admin.log.manual'));
   }
 }
 watch([applied, page, size], ([scope], [previous]) => load(scope === previous));
@@ -329,12 +336,12 @@ onMounted(() => load());
 <template>
   <section class="system-list-page monitor">
     <header>
-      <h2 class="system-list-page-title">Agent 日志监控</h2>
-      <el-button :icon="Refresh" :loading="loading" @click="load()">刷新列表</el-button>
+      <h2 class="system-list-page-title">{{ t('admin.log.title') }}</h2>
+      <el-button :icon="Refresh" :loading="loading" @click="load()">{{ t('admin.log.refresh') }}</el-button>
     </header>
-    <section class="performance" aria-label="问答性能统计">
+    <section class="performance" :aria-label="t('admin.log.stats')">
       <div v-if="summary" v-loading="loading" class="performance-cards">
-        <div v-for="card in performanceCards" :key="card.label" class="performance-card" :class="card.tone">
+        <div v-for="card in performanceCards" :key="card.tone" class="performance-card" :class="card.tone">
           <div class="performance-icon"><component :is="card.icon" :size="21" aria-hidden="true" /></div>
           <span>{{ card.label }}</span>
           <strong>{{ card.value }}</strong>
@@ -345,24 +352,24 @@ onMounted(() => load());
         <div class="slow-filter">
           <el-switch
             :model-value="slowOnly"
-            aria-label="仅看超过 10 秒的已完成问答"
-            active-text="仅看慢请求"
+            :aria-label="t('admin.log.slowFilter')"
+            :active-text="t('admin.log.slowOnly')"
             @change="toggleSlow"
           />
-          <span>{{ slowOnly ? '按总耗时降序' : '已完成且耗时超过 10 秒' }}</span>
+          <span>{{ slowOnly ? t('admin.log.slowOrder') : t('admin.log.slowHint') }}</span>
         </div>
         <el-tooltip placement="bottom-end" :show-after="150">
           <template #content>
-            耗时和完成率仅统计已完成且有对应计时的问答。<br />
-            P95 表示至少 95% 的样本耗时不超过该值。<br />
-            样本不足 20 条时，P95 等于该组最大值，仅供参考。
+            {{ t('admin.log.statsHint') }}<br />
+            {{ t('admin.log.p95Hint') }}<br />
+            {{ t('admin.log.smallHint') }}
           </template>
           <button type="button" class="stat-help">
             <Info :size="15" aria-hidden="true" />
             <span v-if="summary && [summary.firstTextCount, summary.timedCount].some(n => n > 0 && n < 20)">
-              样本不足 20 条，P95 仅供参考
+              {{ t('admin.log.small') }}
             </span>
-            <span v-else>统计说明</span>
+            <span v-else>{{ t('admin.log.about') }}</span>
           </button>
         </el-tooltip>
       </div>
@@ -372,21 +379,21 @@ onMounted(() => load());
         v-model="filters.keyword"
         clearable
         :prefix-icon="Search"
-        placeholder="问题摘要或用户 ID"
-        aria-label="问题摘要或用户 ID"
+        :placeholder="t('admin.log.filter')"
+        :aria-label="t('admin.log.filter')"
       />
-      <el-input v-model="filters.requestId" clearable placeholder="请求 ID" aria-label="请求 ID" />
-      <el-input v-model="filters.sessionId" clearable placeholder="会话 ID" aria-label="会话 ID" />
+      <el-input v-model="filters.requestId" clearable :placeholder="t('admin.log.requestId')" :aria-label="t('admin.log.requestId')" />
+      <el-input v-model="filters.sessionId" clearable :placeholder="t('admin.log.sessionId')" :aria-label="t('admin.log.sessionId')" />
       <el-date-picker
         v-model="filters.date"
         type="date"
         value-format="YYYY-MM-DD"
-        placeholder="全部日期"
-        aria-label="请求日期（北京时间）"
+        :placeholder="t('admin.log.allDates')"
+        :aria-label="t('admin.log.date')"
       />
       <div class="filter-buttons">
-        <el-button type="primary" native-type="submit">查询</el-button>
-        <el-button @click="reset">重置</el-button>
+        <el-button type="primary" native-type="submit">{{ t('admin.search') }}</el-button>
+        <el-button @click="reset">{{ t('admin.reset') }}</el-button>
       </div>
     </form>
     <el-alert v-if="error" type="error" :title="error" :closable="false" />
@@ -395,55 +402,55 @@ onMounted(() => load());
       :data="logs"
       class="system-data-table monitor-table"
       row-key="id"
-      empty-text="暂无匹配日志"
+      :empty-text="t('admin.log.empty')"
     >
-      <el-table-column label="请求时间（北京时间）" width="183">
+      <el-table-column :label="t('admin.log.beijingTime')" width="183">
         <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
       </el-table-column>
-      <el-table-column label="本轮提问" min-width="240" show-overflow-tooltip>
+      <el-table-column :label="t('admin.log.question')" min-width="240" show-overflow-tooltip>
         <template #default="{ row }">
           <span class="query-text">{{ row.queryPreview || '—' }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="请求 ID" width="180">
+      <el-table-column :label="t('admin.log.requestId')" width="180">
         <template #default="{ row }">
           <div class="id-cell">
             <el-tooltip :content="String(row.id)" placement="top">
               <button class="id-link" @click="view(row)">{{ compactId(row.id) }}</button>
             </el-tooltip>
-            <button class="copy-id" aria-label="复制请求 ID" title="复制请求 ID" @click="copy(String(row.id))">
+            <button class="copy-id" :aria-label="t('admin.log.copyRequest')" :title="t('admin.log.copyRequest')" @click="copy(String(row.id))">
               <el-icon><CopyDocument /></el-icon>
             </button>
           </div>
         </template>
       </el-table-column>
-      <el-table-column label="会话 ID" width="210">
+      <el-table-column :label="t('admin.log.sessionId')" width="210">
         <template #default="{ row }">
           <div v-if="row.sessionId" class="id-cell">
             <el-tooltip :content="String(row.sessionId)" placement="top">
               <button class="id-link" @click="session(row.sessionId)">{{ compactId(row.sessionId) }}</button>
             </el-tooltip>
-            <button class="copy-id" aria-label="复制会话 ID" title="复制会话 ID" @click="copy(String(row.sessionId))">
+            <button class="copy-id" :aria-label="t('admin.log.copySession')" :title="t('admin.log.copySession')" @click="copy(String(row.sessionId))">
               <el-icon><CopyDocument /></el-icon>
             </button>
           </div>
           <span v-else>—</span>
         </template>
       </el-table-column>
-      <el-table-column label="总耗时（秒）" width="118" align="right">
+      <el-table-column :label="t('admin.log.seconds')" width="118" align="right">
         <template #default="{ row }">
           <span :class="{ 'very-slow': row.latencyMs > 10000 }">{{ seconds(row.latencyMs) }}</span>
         </template>
       </el-table-column>
-      <el-table-column prop="toolCallCount" label="工具数" width="78" align="center" />
-      <el-table-column label="报告" fixed="right" width="100" align="center">
+      <el-table-column prop="toolCallCount" :formatter="row => formatNumber(row.toolCallCount)" :label="t('admin.log.tools')" width="78" align="center" />
+      <el-table-column :label="t('admin.log.report')" fixed="right" width="100" align="center">
         <template #default="{ row }"
-          ><el-button link type="primary" @click="view(row)">查看详情</el-button></template
+          ><el-button link type="primary" @click="view(row)">{{ t('admin.log.view') }}</el-button></template
         >
       </el-table-column>
     </el-table>
     <div class="system-pagination">
-      <span>共 {{ total }} 条</span>
+      <span>{{ t('admin.total', { count: formatNumber(total) }) }}</span>
       <el-pagination
         v-model:current-page="page"
         v-model:page-size="size"
@@ -453,39 +460,39 @@ onMounted(() => load());
         @size-change="page = 1"
       />
     </div>
-    <el-drawer v-model="open" title="请求详情" size="min(1050px, 100%)" append-to-body>
-      <p v-if="detailBusy">正在加载请求详情…</p>
+    <el-drawer v-model="open" :title="t('admin.log.details')" size="min(1050px, 100%)" append-to-body>
+      <p v-if="detailBusy">{{ t('admin.log.loading') }}</p>
       <p v-if="detailError" role="alert">{{ detailError }}</p>
       <article v-if="selected" class="report">
-        <el-button type="primary" link @click="open = false">← 返回运行列表</el-button>
+        <el-button type="primary" link @click="open = false">{{ t('admin.log.back') }}</el-button>
         <header>
-          <h3>请求 {{ selected.id }}</h3>
+          <h3>{{ t('admin.log.request') }} {{ selected.id }}</h3>
           <el-tag :type="auditStatusType(selected.status)">{{ auditStatusLabel(selected.status) }}</el-tag>
         </header>
         <p>
-          {{ formatDateTime(selected.createdAt) }} · {{ selected.modelName || '模型未记录' }} ·
-          {{ selected.toolCallCount }} 次工具调用 · {{ selected.mcpToolCallCount }} 次 MCP 调用
+          {{ formatDateTime(selected.createdAt) }} · {{ selected.modelName || t('admin.log.noModel') }} ·
+          {{ t('admin.log.calls', { tools: formatNumber(selected.toolCallCount), mcp: formatNumber(selected.mcpToolCallCount) }) }}
         </p>
         <div class="metrics">
           <div
             v-for="(ms, label) in {
-              总耗时: selected.latencyMs,
-              发出工具前等待: timing.before,
-              '工具执行（去重）': timing.wait,
-              首字耗时: meta.firstTextMs,
-              首字至末字: textTime,
+              [t('admin.log.duration')]: selected.latencyMs,
+              [t('admin.log.beforeTools')]: timing.before,
+              [t('admin.log.toolTime')]: timing.wait,
+              [t('admin.log.firstText')]: meta.firstTextMs,
+              [t('admin.log.streamTime')]: textTime,
             }"
             :key="label"
           >
-            {{ label }}<strong>{{ seconds(ms) }}{{ ms == null ? '' : ' 秒' }}</strong>
+            {{ label }}<strong>{{ ms == null ? '—' : t('admin.duration', { value: seconds(ms) }) }}</strong>
           </div>
         </div>
         <nav class="actions">
-          <el-button link type="primary" @click="download">下载原始 JSON</el-button>
+          <el-button link type="primary" @click="download">{{ t('admin.log.download') }}</el-button>
           <a v-if="traceUrl" :href="traceUrl" target="_blank" rel="noopener noreferrer"
-            >在 Langfuse 查看本次 Trace</a
+            >{{ t('admin.log.trace') }}</a
           >
-          <span v-else>暂无 Trace 链接</span>
+          <span v-else>{{ t('admin.log.noTrace') }}</span>
           <el-button
             link
             type="primary"
@@ -494,29 +501,29 @@ onMounted(() => load());
               historyOpen = true;
               if (!history.length) loadHistory();
             "
-            >会话历史记录</el-button
+            >{{ t('admin.log.history') }}</el-button
           >
         </nav>
 
         <details :key="selected.id" @toggle="rawOpen = $event.target.open">
-          <summary>展开原始 JSON</summary>
+          <summary>{{ t('admin.log.raw') }}</summary>
           <pre v-if="rawOpen">{{ raw }}</pre>
         </details>
-        <h3>运行明细</h3>
-        <b>本轮提问</b>
-        <p class="question">{{ selected.queryPreview || '暂无提问摘要' }}</p>
+        <h3>{{ t('admin.log.runDetails') }}</h3>
+        <b>{{ t('admin.log.question') }}</b>
+        <p class="question">{{ selected.queryPreview || t('admin.log.noPreview') }}</p>
         <p class="timing-note">
-          <el-checkbox v-model="onlyErrors">仅查看异常</el-checkbox>
-          <span v-if="!onlyErrors">除工具调用外，仅显示步骤耗时超过 2 秒的记录。</span>
+          <el-checkbox v-model="onlyErrors">{{ t('admin.log.errorsOnly') }}</el-checkbox>
+          <span v-if="!onlyErrors">{{ t('admin.log.threshold') }}</span>
         </p>
-        <table class="steps">
+        <div class="steps-scroll"><table class="steps">
           <thead>
             <tr>
-              <th>日志步骤</th>
-              <th>实际动作</th>
-              <th>执行状态</th>
-              <th>步骤耗时</th>
-              <th>调用到回执</th>
+              <th>{{ t('admin.log.step') }}</th>
+              <th>{{ t('admin.log.action') }}</th>
+              <th>{{ t('admin.log.executionStatus') }}</th>
+              <th>{{ t('admin.log.stepTime') }}</th>
+              <th>{{ t('admin.log.receiptTime') }}</th>
             </tr>
           </thead>
           <tbody>
@@ -524,11 +531,11 @@ onMounted(() => load());
               <td>{{ i + 1 }}</td>
               <td>
                 {{ step.label }}
-                <el-tag v-if="step === longest" size="small" type="warning" title="当前可见步骤中扣除重叠后耗时最长，排除收尾空档">耗时最长</el-tag>
-                <span v-if="step.final && step.label !== '最终输出'"> · 最终输出</span>
-                <p v-if="step.overlap">与前序步骤重叠 {{ seconds(step.overlap) }} 秒</p>
+                <el-tag v-if="step === longest" size="small" type="warning" :title="t('admin.log.longestHint')">{{ t('admin.log.longest') }}</el-tag>
+                <span v-if="step.final && step.label !== t('admin.log.final')"> {{ t('admin.log.finalSuffix') }}</span>
+                <p v-if="step.overlap">{{ t('admin.log.overlap', { value: seconds(step.overlap) }) }}</p>
                 <details v-if="step.intentCoverage">
-                  <summary>查看意图覆盖情况</summary>
+                  <summary>{{ t('admin.log.intent') }}</summary>
                   <dl>
                     <template v-for="(value, label) in intentStats" :key="label">
                       <dt>{{ label }}</dt><dd>{{ value }}</dd>
@@ -536,11 +543,11 @@ onMounted(() => load());
                   </dl>
                 </details>
                 <details v-if="step.call">
-                  <summary>输入 / 输出</summary>
-                  输入
-                  <pre>{{ step.call.input ?? '未记录' }}</pre>
-                  输出
-                  <pre>{{ step.call.output ?? step.call.error ?? '未记录' }}</pre>
+                  <summary>{{ t('admin.log.io') }}</summary>
+                  {{ t('admin.log.input') }}
+                  <pre>{{ step.call.input ?? t('admin.log.notRecorded') }}</pre>
+                  {{ t('admin.log.output') }}
+                  <pre>{{ step.call.output ?? step.call.error ?? t('admin.log.notRecorded') }}</pre>
                 </details>
                 <AgentOutput
                   v-if="step.final"
@@ -553,26 +560,26 @@ onMounted(() => load());
                 {{
                   step.call
                     ? step.call.status === 'completed'
-                      ? '已收到回执'
+                      ? t('admin.log.received')
                       : step.call.status === 'pending'
-                        ? '待补充参数'
+                        ? t('admin.log.pending')
                         : auditStatusLabel(step.call.status)
                     : step.gap
                       ? '—'
                       : step.status
                         ? auditStatusLabel(step.status)
                         : step.final && meta.finalOutput
-                          ? '文本事件'
-                          : '已记录'
+                          ? t('admin.log.textEvent')
+                          : t('admin.log.recorded')
                 }}
               </td>
-              <td :class="latencyClass(step.ms)">{{ seconds(step.ms) }}{{ step.ms == null ? '' : ' 秒' }}</td>
-              <td>{{ seconds(step.call?.receiptMs) }}{{ step.call?.receiptMs == null ? '' : ' 秒' }}</td>
+              <td :class="latencyClass(step.ms)">{{ step.ms == null ? '—' : t('admin.duration', { value: seconds(step.ms) }) }}</td>
+              <td>{{ step.call?.receiptMs == null ? '—' : t('admin.duration', { value: seconds(step.call?.receiptMs) }) }}</td>
             </tr>
           </tbody>
-        </table>
-        <p v-if="!onlyErrors && !visibleSteps.length" class="question">暂无符合显示条件的计时步骤</p>
-        <p v-if="onlyErrors && !visibleSteps.length">{{ selected.errorMessage || '暂无异常步骤' }}</p>
+        </table></div>
+        <p v-if="!onlyErrors && !visibleSteps.length" class="question">{{ t('admin.log.noSteps') }}</p>
+        <p v-if="onlyErrors && !visibleSteps.length">{{ selected.errorMessage || t('admin.log.noErrors') }}</p>
         <AgentOutput
           v-if="!onlyErrors && !visibleSteps.some((step) => step.final)"
           :key="selected.id"
@@ -581,7 +588,7 @@ onMounted(() => load());
           :selected="selected"
         />
         <details v-if="!onlyErrors && intentStats && !visibleSteps.includes(intentStage)">
-          <summary>查看意图覆盖情况</summary>
+          <summary>{{ t('admin.log.intent') }}</summary>
           <dl>
             <template v-for="(value, label) in intentStats" :key="label">
               <dt>{{ label }}</dt><dd>{{ value }}</dd>
@@ -589,13 +596,13 @@ onMounted(() => load());
           </dl>
         </details>
         <details>
-          <summary>请求信息与风险信号</summary>
+          <summary>{{ t('admin.log.risk') }}</summary>
           <dl>
             <template
               v-for="(id, label) in {
-                '请求 ID': selected.id,
-                '会话 ID': selected.sessionId,
-                '用户 ID': selected.userId,
+                [t('admin.log.requestId')]: selected.id,
+                [t('admin.log.sessionId')]: selected.sessionId,
+                [t('admin.userId')]: selected.userId,
                 'Trace ID': selected.metadata?.traceId,
               }"
               :key="label"
@@ -607,19 +614,19 @@ onMounted(() => load());
                   link
                   type="primary"
                   :icon="CopyDocument"
-                  :aria-label="'复制' + label"
+                  :aria-label="t('admin.log.copyId', { label })"
                   @click="copy(id)"
                 />
               </dd>
             </template>
-            <dt>请求时间</dt>
-            <dd>{{ formatDateTime(selected.createdAt) }}（北京时间）</dd>
-            <dt>模型</dt>
+            <dt>{{ t('admin.log.time') }}</dt>
+            <dd>{{ formatDateTime(selected.createdAt) }}{{ t('admin.log.zone') }}</dd>
+            <dt>{{ t('admin.log.model') }}</dt>
             <dd>{{ selected.modelName || '—' }}</dd>
-            <dt>检索计划</dt>
-            <dd>{{ selected.retrievalPlan || '—' }} · 召回 {{ selected.retrievalCount }} 条</dd>
-            <dt>风险等级</dt>
-            <dd>{{ selected.riskLevel }} {{ selected.riskSignals?.join('、') }}</dd>
+            <dt>{{ t('admin.log.plan') }}</dt>
+            <dd>{{ selected.retrievalPlan || '—' }} {{ t('admin.log.retrieved', { count: formatNumber(selected.retrievalCount) }) }}</dd>
+            <dt>{{ t('admin.log.riskLevel') }}</dt>
+            <dd>{{ selected.riskLevel }} {{ selected.riskSignals?.join(t('admin.separator')) }}</dd>
           </dl>
         </details>
         <el-alert
@@ -629,23 +636,23 @@ onMounted(() => load());
           type="error"
         />
         <template v-if="selected.metadata?.mcpCalls?.length">
-          <h3>MCP 调用明细</h3>
+          <h3>{{ t('admin.log.mcpDetails') }}</h3>
           <el-table :data="selected.metadata.mcpCalls" class="system-data-table">
-            <el-table-column label="服务" prop="service" />
-            <el-table-column label="工具" prop="tool" />
-            <el-table-column label="回执状态"
+            <el-table-column :label="t('admin.service')" prop="service" />
+            <el-table-column :label="t('admin.tool')" prop="tool" />
+            <el-table-column :label="t('admin.log.receipt')"
               ><template #default="{ row }">{{ auditStatusLabel(row.status) }}</template></el-table-column
             >
           </el-table>
         </template>
-        <h3>执行时间线</h3>
+        <h3>{{ t('admin.log.timeline') }}</h3>
         <template v-if="stages.length">
           <div class="line legend">
-            <span>日志步骤</span><span>相对请求开始时间（秒）</span><span>耗时（秒）</span>
+            <span>{{ t('admin.log.step') }}</span><span>{{ t('admin.log.relativeTime') }}</span><span>{{ t('admin.log.elapsed') }}</span>
           </div>
           <div v-for="(stage, i) in stages" :key="i" class="line">
             <span :title="stage.name">{{ stageNames[stage.name] || stage.name }}</span>
-            <div class="track" :title="'开始于 ' + seconds(stage.offsetMs) + ' 秒'">
+            <div class="track" :title="t('admin.log.starts', { value: seconds(stage.offsetMs) })">
               <i :style="{ left: pct(stage.offsetMs), width: pct(stage.durationMs) }" />
             </div>
             <span>{{ seconds(stage.durationMs) }}</span>
@@ -658,17 +665,17 @@ onMounted(() => load());
             </div>
           </div>
         </template>
-        <p v-else class="question">该请求暂无阶段耗时记录</p>
+        <p v-else class="question">{{ t('admin.log.noStages') }}</p>
       </article>
     </el-drawer>
-    <el-drawer v-model="historyOpen" title="会话历史记录" append-to-body size="min(740px,100%)">
+    <el-drawer v-model="historyOpen" :title="t('admin.log.history')" append-to-body size="min(740px,100%)">
       <p v-if="historyError" role="alert">{{ historyError }}</p>
       <el-button v-if="moreHistory" :loading="historyBusy" @click="loadHistory">{{
-        historyError ? '重试' : '加载更早记录'
+        historyError ? t('admin.retry') : t('admin.log.earlier')
       }}</el-button>
-      <p v-if="!moreHistory && !history.length">暂无会话记录</p>
+      <p v-if="!moreHistory && !history.length">{{ t('admin.log.noHistory') }}</p>
       <section v-for="m in history" :key="m.id">
-        <b>{{ m.role === 'user' ? '用户' : '智能助手' }} · {{ formatDateTime(m.createdAt) }}</b>
+        <b>{{ m.role === 'user' ? t('admin.user') : t('admin.log.assistant') }} · {{ formatDateTime(m.createdAt) }}</b>
         <pre>{{ m.content }}</pre>
       </section>
     </el-drawer>
@@ -978,5 +985,17 @@ strong {
 .very-slow {
   color: #dc2626;
   font-weight: 600;
+}
+.steps-scroll { max-width: 100%; overflow-x: auto; }
+@media (max-width: 700px) {
+  .monitor { min-width: 0; max-width: 100%; }
+  .monitor header, .monitor-options, .slow-filter, .monitor form, .report header, .actions { flex-wrap: wrap; gap: 8px; }
+  .monitor h2, .stat-help, .slow-filter span, .performance-card span, .performance-card small { white-space: normal; overflow-wrap: anywhere; }
+  .monitor .performance-cards, .report .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .monitor .performance-card { min-width: 0; height: auto; }
+  .monitor .system-pagination { overflow-x: auto; max-width: 100%; }
+  .steps-scroll .steps { min-width: 640px; }
+  .report .line { grid-template-columns: minmax(80px, 1fr) minmax(80px, 2fr) minmax(60px, 1fr); }
+  .line span, .metrics div, .report dd { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
 }
 </style>

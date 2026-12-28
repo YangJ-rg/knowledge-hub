@@ -1,4 +1,6 @@
 <script setup>
+import { t } from '../i18n';
+import LanguageSwitch from '../components/LanguageSwitch.vue';
 import { Lock, User, View, Hide, Message, Key } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
 import { computed, onMounted, onUnmounted, ref } from 'vue';
@@ -24,17 +26,21 @@ function syncMode() {
   mode.value = window.location.hash.includes('register') ? 'register' : 'login';
 }
 
-async function handleLogin() {
+async function handleLogin(event) {
   if (!account.value.trim()) {
-    ElMessage.warning('请输入账号');
+    ElMessage.warning(t('core.auth.accountPrompt'));
     return;
   }
   if (!password.value) {
-    ElMessage.warning('请输入密码');
+    ElMessage.warning(t('core.auth.passwordPrompt'));
     return;
   }
 
   if (isRegister.value) {
+    if (event.currentTarget.elements.namedItem('auth-email')?.validity.typeMismatch) {
+      ElMessage.warning(t('core.auth.emailInvalid'));
+      return;
+    }
     await handleRegister();
     return;
   }
@@ -47,10 +53,10 @@ async function handleLogin() {
       remember: remember.value,
     });
     saveAuthSession({ ...result, loggedInAt: new Date().toISOString() }, remember.value);
-    ElMessage.success('登录成功');
+    ElMessage.success(t('core.auth.success'));
     window.location.hash = '/home';
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '登录失败，请稍后重试');
+    ElMessage.error(error instanceof Error ? error.message : t('core.auth.failed'));
   } finally {
     submitting.value = false;
   }
@@ -58,19 +64,19 @@ async function handleLogin() {
 
 async function handleRegister() {
   if (account.value.trim().length < 3) {
-    ElMessage.warning('用户名至少 3 个字符');
+    ElMessage.warning(t('core.auth.minUsername'));
     return;
   }
   if (!/(?=.*[A-Za-z])(?=.*\d)/.test(password.value) || password.value.length < 8) {
-    ElMessage.warning('密码至少 8 位，并同时包含字母和数字');
+    ElMessage.warning(t('core.auth.passwordRule'));
     return;
   }
   if (password.value !== confirmPassword.value) {
-    ElMessage.warning('两次输入的密码不一致');
+    ElMessage.warning(t('core.auth.mismatch'));
     return;
   }
   if (!agreed.value) {
-    ElMessage.warning('请先阅读并同意平台服务条款');
+    ElMessage.warning(t('core.auth.agreeFirst'));
     return;
   }
 
@@ -87,10 +93,10 @@ async function handleRegister() {
     password.value = '';
     confirmPassword.value = '';
     agreed.value = false;
-    ElMessage.success('注册成功，请使用新账号登录');
+    ElMessage.success(t('core.auth.registered'));
     window.location.hash = '/login';
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '注册失败，请稍后重试');
+    ElMessage.error(error instanceof Error ? error.message : t('core.auth.registerFailed'));
   } finally {
     submitting.value = false;
   }
@@ -116,21 +122,22 @@ onUnmounted(() => window.removeEventListener('hashchange', syncMode));
           <span class="login-brand-cube login-brand-cube-back" />
           <span class="login-brand-cube login-brand-cube-front" />
         </span>
-        <span>企业智能知识库系统</span>
+        <span>{{ t('core.brand') }}</span>
       </button>
+      <LanguageSwitch />
     </header>
     <aside class="login-intro">
       <div>
-        <h2>从团队知识中找到答案</h2>
-        <p>搜索文档、提问，并通过引用查看原文。</p>
+        <h2>{{ t('core.auth.intro') }}</h2>
+        <p>{{ t('core.auth.description') }}</p>
       </div>
       <img src="../assets/knowledge-search.svg" alt="" width="520" height="340" />
     </aside>
     <section class="login-form-side" aria-labelledby="login-title">
       <div class="login-card" :class="{ registering: isRegister }">
-        <h1 id="login-title">{{ isRegister ? '创建账号' : '欢迎回来' }}</h1>
-        <form class="login-form" @submit.prevent="handleLogin">
-          <label for="auth-account">{{ isRegister ? '用户名' : '账号' }}</label>
+        <h1 id="login-title">{{ isRegister ? t('core.nav.register') : t('core.auth.welcome') }}</h1>
+        <form class="login-form" novalidate @submit.prevent="handleLogin">
+          <label for="auth-account">{{ isRegister ? t('core.auth.username') : t('core.auth.account') }}</label>
           <div class="login-input-wrap">
             <span class="login-input-icon"
               ><el-icon><User /></el-icon
@@ -140,12 +147,12 @@ onUnmounted(() => window.removeEventListener('hashchange', syncMode));
               v-model="account"
               type="text"
               autocomplete="username"
-              :placeholder="isRegister ? '3–64 个字符' : '请输入账号'"
+              :placeholder="isRegister ? t('core.auth.usernameHint') : t('core.auth.accountPrompt')"
               required
             />
           </div>
 
-          <label v-if="isRegister" for="auth-displayName">姓名或昵称（选填）</label>
+          <label v-if="isRegister" for="auth-displayName">{{ t('core.auth.name') }}</label>
           <div v-if="isRegister" class="login-input-wrap">
             <span class="login-input-icon"
               ><el-icon><User /></el-icon
@@ -155,11 +162,11 @@ onUnmounted(() => window.removeEventListener('hashchange', syncMode));
               v-model="displayName"
               type="text"
               autocomplete="name"
-              placeholder="请输入姓名或昵称"
+              :placeholder="t('core.auth.nameHint')"
             />
           </div>
 
-          <label v-if="isRegister" for="auth-email">企业邮箱（选填）</label>
+          <label v-if="isRegister" for="auth-email">{{ t('core.auth.email') }}</label>
           <div v-if="isRegister" class="login-input-wrap">
             <span class="login-input-icon"
               ><el-icon><Message /></el-icon
@@ -173,7 +180,7 @@ onUnmounted(() => window.removeEventListener('hashchange', syncMode));
             />
           </div>
 
-          <label for="auth-password">密码</label>
+          <label for="auth-password">{{ t('core.auth.password') }}</label>
           <div class="login-input-wrap">
             <span class="login-input-icon"
               ><el-icon><Lock /></el-icon
@@ -183,20 +190,25 @@ onUnmounted(() => window.removeEventListener('hashchange', syncMode));
               v-model="password"
               :type="passwordType"
               :autocomplete="isRegister ? 'new-password' : 'current-password'"
-              :placeholder="isRegister ? '至少 8 位，含字母和数字' : '请输入密码'"
+              :placeholder="isRegister ? t('core.auth.passwordHint') : t('core.auth.passwordPrompt')"
+              :aria-describedby="isRegister ? 'auth-password-rule' : undefined"
               required
             />
             <button
               class="password-toggle"
               type="button"
-              :aria-label="passwordVisible ? '隐藏密码' : '显示密码'"
+              :aria-label="passwordVisible ? t('core.auth.hide') : t('core.auth.show')"
               @click="passwordVisible = !passwordVisible"
             >
               <el-icon><Hide v-if="passwordVisible" /><View v-else /></el-icon>
             </button>
           </div>
 
-          <label v-if="isRegister" for="auth-confirmPassword">确认密码</label>
+          <p v-if="isRegister" id="auth-password-rule" class="password-rule">
+            {{ t('core.auth.passwordRule') }}
+          </p>
+
+          <label v-if="isRegister" for="auth-confirmPassword">{{ t('core.auth.confirm') }}</label>
           <div v-if="isRegister" class="login-input-wrap">
             <span class="login-input-icon"
               ><el-icon><Key /></el-icon
@@ -206,13 +218,13 @@ onUnmounted(() => window.removeEventListener('hashchange', syncMode));
               v-model="confirmPassword"
               :type="confirmPasswordType"
               autocomplete="new-password"
-              placeholder="请再次输入密码"
+              :placeholder="t('core.auth.confirmHint')"
               required
             />
             <button
               class="password-toggle"
               type="button"
-              :aria-label="confirmPasswordVisible ? '隐藏密码' : '显示密码'"
+              :aria-label="confirmPasswordVisible ? t('core.auth.hide') : t('core.auth.show')"
               @click="confirmPasswordVisible = !confirmPasswordVisible"
             >
               <el-icon><Hide v-if="confirmPasswordVisible" /><View v-else /></el-icon>
@@ -222,13 +234,13 @@ onUnmounted(() => window.removeEventListener('hashchange', syncMode));
           <label v-if="isRegister" class="agreement-option">
             <input v-model="agreed" type="checkbox" />
             <span
-              >我已阅读并同意
+              >{{ t('core.auth.agree') }}
               <button
                 type="button"
                 class="login-link"
-                @click.stop="showComingSoon('服务条款将在正式上线时展示')"
+                @click.stop="showComingSoon(t('core.auth.termsPending'))"
               >
-                平台服务条款
+                {{ t('core.auth.terms') }}
               </button></span
             >
           </label>
@@ -236,22 +248,22 @@ onUnmounted(() => window.removeEventListener('hashchange', syncMode));
           <div v-if="!isRegister" class="login-options">
             <label class="remember-option">
               <input v-model="remember" type="checkbox" />
-              <span>30 天内自动登录</span>
+              <span>{{ t('core.auth.remember') }}</span>
             </label>
-            <button type="button" class="login-link" @click="showComingSoon('密码找回功能即将开放')">
-              忘记密码？
+            <button type="button" class="login-link" @click="showComingSoon(t('core.auth.recoveryPending'))">
+              {{ t('core.auth.forgot') }}
             </button>
           </div>
 
           <button class="login-submit" type="submit" :disabled="submitting">
-            {{ submitting ? (isRegister ? '注册中…' : '登录中…') : isRegister ? '立即注册' : '登录' }}
+            {{ submitting ? (isRegister ? t('core.auth.registering') : t('core.auth.signingIn')) : isRegister ? t('core.auth.register') : t('core.nav.login') }}
           </button>
         </form>
 
         <div class="login-register">
-          <span>{{ isRegister ? '已有账号？' : '还没有账号？' }}</span>
+          <span>{{ isRegister ? t('core.auth.existing') : t('core.auth.new') }}</span>
           <button type="button" class="login-link" @click="navigate(isRegister ? '/login' : '/register')">
-            {{ isRegister ? '返回登录' : '立即注册' }}
+            {{ isRegister ? t('core.auth.back') : t('core.auth.register') }}
           </button>
         </div>
       </div>
@@ -270,10 +282,16 @@ onUnmounted(() => window.removeEventListener('hashchange', syncMode));
   background: white;
 }
 .login-topbar {
-  grid-area: 1 / 1;
+  grid-area: 1 / 1 / 2 / -1;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
   z-index: 1;
   padding: clamp(24px, 4vw, 52px);
 }
+.login-topbar > * { pointer-events: auto; }
 button {
   border: 0;
   padding: 0;
@@ -295,6 +313,7 @@ button:focus-visible {
 .login-brand-mark {
   position: relative;
   display: inline-block;
+  flex: none;
   width: 30px;
   height: 30px;
   overflow: hidden;
@@ -321,6 +340,7 @@ button:focus-visible {
 .login-brand-cube-front {
   top: 11px;
   left: 7px;
+  flex: none;
   width: 15px;
   height: 12px;
 }
@@ -356,7 +376,7 @@ button:focus-visible {
   grid-area: 1 / 2 / 3 / 3;
   display: grid;
   place-items: center;
-  padding: 40px clamp(32px, 5vw, 80px);
+  padding: 108px clamp(32px, 5vw, 80px) 40px;
 }
 .login-card {
   width: min(100%, 400px);
@@ -416,7 +436,15 @@ h1 {
   font-size: 14px;
 }
 .login-input-wrap input::placeholder {
-  color: #8998ae;
+  color: #566783;
+  opacity: 1;
+}
+.password-rule {
+  margin: -8px 0 0;
+  color: #566783;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 .login-options,
 .agreement-option,
@@ -434,6 +462,7 @@ h1 {
 }
 input[type='checkbox'] {
   margin: 0;
+  flex: none;
   width: 15px;
   height: 15px;
   accent-color: var(--accent);
@@ -463,7 +492,8 @@ input[type='checkbox'] {
 }
 .login-register {
   justify-content: center;
-  gap: 2px;
+  gap: 5px;
+  flex-wrap: wrap;
   margin-top: 26px;
 }
 .registering h1 {
@@ -486,7 +516,7 @@ input[type='checkbox'] {
     display: none;
   }
   .login-topbar {
-    padding: 24px;
+    padding: 16px;
   }
   .login-form-side {
     grid-area: 2 / 1;
@@ -498,5 +528,9 @@ input[type='checkbox'] {
   h1 {
     font-size: 26px;
   }
+}
+@media (max-width: 420px) {
+  .login-brand { font-size: 15px; gap: 6px; }
+  .login-link { min-height: 44px; }
 }
 </style>

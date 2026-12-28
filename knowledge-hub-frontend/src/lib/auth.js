@@ -1,3 +1,5 @@
+import { t } from '../i18n';
+import { apiErrorMessage } from './apiError';
 import { createQueryFetch } from './queryFetch';
 let queryFetch;
 const SESSION_KEY = 'kh_login_session';
@@ -40,12 +42,17 @@ export function clearAuthSession() {
 }
 
 export async function requestAuth(path, payload) {
-  const response = await fetch(path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'include',
-    body: JSON.stringify(payload),
-  });
+  let response;
+  try {
+    response = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw new Error(t('core.network'));
+  }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const message = Array.isArray(data.message) ? data.message[0] : data.message;
@@ -53,11 +60,11 @@ export async function requestAuth(path, payload) {
     if (normalizedMessage === 'internal server error') {
       throw new Error(
         path.includes('/register')
-          ? '注册服务暂不可用，请先执行数据库迁移并重启后端服务。'
-          : '登录服务暂不可用，请检查后端服务和数据库连接。',
+          ? t('core.auth.registrationOffline')
+          : t('core.auth.loginOffline'),
       );
     }
-    throw new Error(message || '请求失败，请稍后重试');
+    throw new Error(apiErrorMessage(message || rawMessage(data), t('core.tryAgain')));
   }
   return data;
 }
@@ -126,7 +133,7 @@ export function installAuthFetchInterceptor() {
       window.dispatchEvent(
         new CustomEvent('kh:forbidden', {
           detail: {
-            message: '当前账号没有访问该功能的权限',
+            message: t('core.noAccess'),
             url,
           },
         }),

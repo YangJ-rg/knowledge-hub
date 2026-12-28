@@ -1,3 +1,4 @@
+import { t, formatNumber } from '../i18n';
 import { DefaultChatTransport } from 'ai';
 import { appendUserContextToSearchParams } from './userContext';
 
@@ -29,7 +30,7 @@ export function createAskSseTransport({ api = DEFAULT_ASK_API } = {}) {
       const query = extractLatestUserText(payload?.messages);
 
       if (!query) {
-        throw new Error('请输入问题后再发送');
+        throw new Error(t('content.ask.questionRequired'));
       }
 
       const url = new URL(String(input), window.location.origin);
@@ -64,7 +65,7 @@ export function createAskSseTransport({ api = DEFAULT_ASK_API } = {}) {
         });
         if (response.status === 429) {
           const seconds = Number(response.headers.get('Retry-After'));
-          throw new Error(seconds > 0 ? `请求过于频繁，请在 ${seconds} 秒后重试` : '请求过于频繁，请稍后重试');
+          throw new Error(seconds > 0 ? t('content.ask.retryAfter', { seconds: formatNumber(seconds) }) : t('content.ask.rateLimited'));
         }
         return response;
       } finally {

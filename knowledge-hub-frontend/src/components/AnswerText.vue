@@ -1,4 +1,5 @@
 <script setup>
+import { t } from '../i18n';
 import { computed } from 'vue';
 import { answerRows } from '../lib/citationMarkers';
 
@@ -36,7 +37,7 @@ const lines = computed(() => {
         v-else-if="markers.includes(part.marker)"
         type="button"
         class="citation-number"
-        :aria-label="'查看引用 ' + part.marker"
+        :aria-label="t('content.source.view', { marker: part.marker })"
         @click="$emit('cite', part.marker)"
       >{{ part.text }}</button>
     </template>

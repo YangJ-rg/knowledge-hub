@@ -1,4 +1,6 @@
 <script setup>
+import { apiErrorMessage } from '../lib/apiError';
+import { t, formatDate, formatNumber } from '../i18n';
 import { useLatestRequest, requestJson as fetchJson } from '../lib/requests';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -24,8 +26,8 @@ import { getCurrentUserContext } from '../lib/userContext';
 const user = getCurrentUserContext();
 const experiments = ref([]);
 const listLoadFailed = ref(false);
-const seconds = (ms) => ms == null ? '—' : (ms / 1000).toFixed(2) + ' 秒';
-const percentage = (rate) => rate == null ? '—' : (rate * 100).toFixed(1) + '%';
+const seconds = (ms) => ms == null ? '—' : t('admin.duration', { value: formatScore(ms / 1000) });
+const percentage = (rate) => rate == null ? '—' : formatNumber(rate, { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const selectedId = ref('');
 const detail = ref(null);
 const cases = ref([]);
@@ -40,8 +42,8 @@ const loading = ref(false);
 const detailLoading = ref(false);
 const activeTab = ref('cases');
 const experimentDialogVisible = ref(false);
-const experimentDialogTitle = ref('新建评估实验');
 const editingExperimentId = ref('');
+const experimentDialogTitle = computed(() => editingExperimentId.value ? t('admin.eval.edit') : t('admin.eval.create'));
 const experimentForm = ref(createExperimentForm());
 const caseDialogVisible = ref(false);
 const editingCaseId = ref('');
@@ -109,44 +111,44 @@ const canSyncDataset = computed(() =>
 );
 
 // 每项评分都使用 0–1 区间，分数越高代表该维度表现越好。
-const scoreDefinitions = [
-  { name: 'answer_term_recall', type: 'rule', label: '关键答案词召回', cue: '关键字是否出现', description: '规则评分：回答中包含期望关键答案词的比例。' },
-  { name: 'retrieval_document_recall', type: 'rule', label: '期望文档召回', cue: '目标文档是否引用', description: '规则评分：最终引用中命中期望文档标题的比例。' },
-  { name: 'retrieval_mrr_at_10', type: 'rule', label: 'MRR@10', cue: '首个相关文档的排名', description: '前 10 条引用里，首个命中期望文档的排名取倒数。未命中得 0 分。' },
-  { name: 'retrieval_ndcg_at_10', type: 'rule', label: 'NDCG@10', cue: '相关文档的整体排序', description: '前 10 条引用中，期望文档越靠前得分越高。同一文档只计首次命中，再按理想排序归一化。' },
-  { name: 'refusal_accuracy', type: 'rule', label: '拒答准确性', cue: '该拒答时是否拒答', description: '规则评分：系统是否在应拒答时拒答、在应回答时正常回答。' },
-  { name: 'citation_index_validity', type: 'rule', label: '引用编号有效性', cue: '[n] 是否真实存在', description: '规则评分：回答内的 [n] 引用编号是否能对应到真实引用；Direct 或拒答不应带引用。' },
-  { name: 'answer_correctness', type: 'judge', label: '答案正确性', cue: '结论是否正确完整', description: 'LLM Judge 评分：回答结论与人工参考答案是否一致、完整。' },
-  { name: 'context_relevance', type: 'judge', label: '证据相关性', cue: '引用是否切题', description: 'LLM Judge 评分：最终引用的证据是否与用户问题直接相关。' },
-  { name: 'groundedness', type: 'judge', label: '证据支撑度', cue: '结论是否有证据', description: 'LLM Judge 评分：回答中的结论是否能由给出的引用证据支撑，避免无依据编造。' },
-  { name: 'citation_correctness', type: 'judge', label: '引用正确性', cue: '引用是否支持结论', description: 'LLM Judge 评分：引用是否准确指向能够支持对应结论的证据。' },
-];
+const scoreDefinitions = computed(() => [
+  { name: 'answer_term_recall', type: 'rule', label: t('admin.eval.termRecall'), cue: t('admin.eval.termCue'), description: t('admin.eval.termHelp') },
+  { name: 'retrieval_document_recall', type: 'rule', label: t('admin.eval.documentRecall'), cue: t('admin.eval.documentCue'), description: t('admin.eval.documentHelp') },
+  { name: 'retrieval_mrr_at_10', type: 'rule', label: 'MRR@10', cue: t('admin.eval.mrrCue'), description: t('admin.eval.mrrHelp') },
+  { name: 'retrieval_ndcg_at_10', type: 'rule', label: 'NDCG@10', cue: t('admin.eval.ndcgCue'), description: t('admin.eval.ndcgHelp') },
+  { name: 'refusal_accuracy', type: 'rule', label: t('admin.eval.refusal'), cue: t('admin.eval.refusalCue'), description: t('admin.eval.refusalHelp') },
+  { name: 'citation_index_validity', type: 'rule', label: t('admin.eval.validity'), cue: t('admin.eval.validityCue'), description: t('admin.eval.validityHelp') },
+  { name: 'answer_correctness', type: 'judge', label: t('admin.eval.correctness'), cue: t('admin.eval.correctnessCue'), description: t('admin.eval.correctnessHelp') },
+  { name: 'context_relevance', type: 'judge', label: t('admin.eval.relevance'), cue: t('admin.eval.relevanceCue'), description: t('admin.eval.relevanceHelp') },
+  { name: 'groundedness', type: 'judge', label: t('admin.eval.groundedness'), cue: t('admin.eval.groundednessCue'), description: t('admin.eval.groundednessHelp') },
+  { name: 'citation_correctness', type: 'judge', label: t('admin.eval.citationCorrectness'), cue: t('admin.eval.citationCue'), description: t('admin.eval.citationHelp') },
+]);
 
-const scoreGroups = [
-  { type: 'rule', label: '规则评分', description: '按关键词、文档召回与排序、拒答和引用编号自动计算。', icon: Collection },
-  { type: 'judge', label: 'LLM Judge 评分', description: '由评审模型判断答案和证据。直答、预期拒答跳过证据类指标。', icon: DataAnalysis },
-];
+const scoreGroups = computed(() => [
+  { type: 'rule', label: t('admin.eval.rules'), description: t('admin.eval.rulesHelp'), icon: Collection },
+  { type: 'judge', label: t('admin.eval.judge'), description: t('admin.eval.judgeHelp'), icon: DataAnalysis },
+]);
 
-const retrievalModes = [
-  { value: 'auto', label: '自动路由', description: '根据问题意图自动选择直接回答、混合检索或其他适合的路径。' },
-  { value: 'hybrid', label: '混合检索', description: '同时结合关键词检索和向量语义检索，适合大多数知识库问答。' },
-  { value: 'graph', label: '知识图谱', description: '优先利用实体关系和图谱路径回答，适合关系查询和多跳问题。' },
-  { value: 'agentic', label: 'Agentic RAG', description: '由 Agent 自主规划检索步骤并调用多种检索工具，适合复杂问题。' },
-];
+const retrievalModes = computed(() => [
+  { value: 'auto', label: t('admin.eval.auto'), description: t('admin.eval.autoHelp') },
+  { value: 'hybrid', label: t('admin.hybrid'), description: t('admin.eval.hybridHelp') },
+  { value: 'graph', label: t('admin.graph'), description: t('admin.eval.graphHelp') },
+  { value: 'agentic', label: 'Agentic RAG', description: t('admin.eval.agentHelp') },
+]);
 
-const riskLabels = { low: '低风险', medium: '中风险', high: '高风险' };
+const riskLabels = computed(() => ({ low: t('admin.eval.low'), medium: t('admin.eval.medium'), high: t('admin.eval.high') }));
 
 function scoresOfType(type) {
-  return scoreDefinitions.filter((item) => item.type === type);
+  return scoreDefinitions.value.filter((item) => item.type === type);
 }
 
 function modeMeta(value) {
-  return retrievalModes.find((item) => item.value === value) ?? retrievalModes[0];
+  return retrievalModes.value.find((item) => item.value === value) ?? retrievalModes.value[0];
 }
 
 function modeLabel(value) {
   const mode = modeMeta(value);
-  return `${mode.label}（${mode.value}）`;
+  return t('admin.namedCode', { name: mode.label, code: mode.value });
 }
 
 function modeDescription(value) {
@@ -154,15 +156,15 @@ function modeDescription(value) {
 }
 
 function riskLabel(value) {
-  return riskLabels[value] ?? riskLabels.medium;
+  return riskLabels.value[value] ?? riskLabels.value.medium;
 }
 
 function scoreLabel(name) {
-  return scoreDefinitions.find((item) => item.name === name)?.label ?? name;
+  return scoreDefinitions.value.find((item) => item.name === name)?.label ?? name;
 }
 
 function scoreDescription(name) {
-  return scoreDefinitions.find((item) => item.name === name)?.description ?? '该评分指标暂未配置说明。';
+  return scoreDefinitions.value.find((item) => item.name === name)?.description ?? t('admin.eval.missingHelp');
 }
 
 function caseSyncState(item) {
@@ -222,7 +224,7 @@ async function loadExperiments(preferredId = selectedId.value) {
     else clearDetail();
   } catch (error) {
     listLoadFailed.value = true;
-    ElMessage.error(errorMessage(error, '评估实验列表加载失败'));
+    ElMessage.error(errorMessage(error, t('admin.eval.loadFailed')));
   } finally {
     loading.value = false;
   }
@@ -262,7 +264,7 @@ async function selectExperiment(id, silent = false) {
     if (changed) casesPage.value = runsPage.value = 1;
   } catch (error) {
     if (signal.aborted) return;
-    if (!silent) ElMessage.error(errorMessage(error, '评估实验详情加载失败'));
+    if (!silent) ElMessage.error(errorMessage(error, t('admin.eval.detailFailed')));
   } finally {
     if (!signal.aborted) { detailLoading.value = false; resetPolling(); }
   }
@@ -291,7 +293,6 @@ function resetPolling() {
 
 function openCreateExperiment() {
   editingExperimentId.value = '';
-  experimentDialogTitle.value = '新建评估实验';
   experimentForm.value = createExperimentForm();
   experimentDialogVisible.value = true;
 }
@@ -299,14 +300,13 @@ function openCreateExperiment() {
 function openEditExperiment() {
   if (!selectedExperiment.value) return;
   editingExperimentId.value = selectedExperiment.value.id;
-  experimentDialogTitle.value = '编辑评估实验';
   experimentForm.value = createExperimentForm(selectedExperiment.value);
   experimentDialogVisible.value = true;
 }
 
 async function saveExperiment() {
   if (!experimentForm.value.name.trim()) {
-    ElMessage.warning('请填写实验名称');
+    ElMessage.warning(t('admin.eval.nameRequired'));
     return;
   }
   const payload = {
@@ -326,10 +326,10 @@ async function saveExperiment() {
           body: JSON.stringify(payload),
         });
     experimentDialogVisible.value = false;
-    ElMessage.success(editingExperimentId.value ? '实验已更新' : '实验已创建');
+    ElMessage.success(editingExperimentId.value ? t('admin.eval.updated') : t('admin.eval.created'));
     await loadExperiments(result.id);
   } catch (error) {
-    ElMessage.error(errorMessage(error, '保存实验失败'));
+    ElMessage.error(errorMessage(error, t('admin.eval.saveFailed')));
   }
 }
 
@@ -337,9 +337,9 @@ async function cloneExperiment() {
   if (!selectedExperiment.value) return;
   try {
     await ElMessageBox.confirm(
-      `复制「${selectedExperiment.value.name}」及其全部测试用例？`,
-      '复制评估实验',
-      { type: 'info', confirmButtonText: '复制', cancelButtonText: '取消' },
+      t('admin.eval.clonePrompt', { name: selectedExperiment.value.name }),
+      t('admin.eval.cloneTitle'),
+      { type: 'info', confirmButtonText: t('admin.copy'), cancelButtonText: t('admin.cancel') },
     );
   } catch {
     return;
@@ -353,10 +353,10 @@ async function cloneExperiment() {
         body: JSON.stringify({ createdBy: user.id }),
       },
     );
-    ElMessage.success('实验已复制');
+    ElMessage.success(t('admin.eval.cloned'));
     await loadExperiments(result.experiment.id);
   } catch (error) {
-    ElMessage.error(errorMessage(error, '复制实验失败'));
+    ElMessage.error(errorMessage(error, t('admin.eval.cloneFailed')));
   }
 }
 
@@ -364,9 +364,9 @@ async function archiveExperiment() {
   if (!selectedExperiment.value) return;
   try {
     await ElMessageBox.confirm(
-      '归档后不能继续编辑、同步或运行，但历史记录会保留。确定继续吗？',
-      '归档评估实验',
-      { type: 'warning', confirmButtonText: '归档', cancelButtonText: '取消' },
+      t('admin.eval.archivePrompt'),
+      t('admin.eval.archiveTitle'),
+      { type: 'warning', confirmButtonText: t('admin.eval.archive'), cancelButtonText: t('admin.cancel') },
     );
   } catch {
     return;
@@ -375,10 +375,10 @@ async function archiveExperiment() {
     await fetchJson(`/api/evaluations/experiments/${selectedExperiment.value.id}`, {
       method: 'DELETE',
     });
-    ElMessage.success('实验已归档');
+    ElMessage.success(t('admin.eval.archivedNotice'));
     await loadExperiments();
   } catch (error) {
-    ElMessage.error(errorMessage(error, '归档实验失败'));
+    ElMessage.error(errorMessage(error, t('admin.eval.archiveFailed')));
   }
 }
 
@@ -387,18 +387,18 @@ async function deleteExperiment() {
   if (!experiment || deletingExperiment.value) return;
   try {
     await ElMessageBox.prompt(
-      `该操作会永久删除实验、测试用例、同步记录和全部运行结果，且无法恢复。请输入实验名称“${experiment.name}”确认删除。`,
-      '彻底删除实验',
+      t('admin.eval.deletePrompt', { name: experiment.name }),
+      t('admin.eval.deleteTitle'),
       {
         type: 'warning',
-        confirmButtonText: '永久删除',
-        cancelButtonText: '取消',
+        confirmButtonText: t('admin.deleteForever'),
+        cancelButtonText: t('admin.cancel'),
         confirmButtonClass: 'el-button--danger',
         inputPlaceholder: experiment.name,
         inputValidator: (value) =>
           String(value || '').trim() === experiment.name
             ? true
-            : '输入的实验名称不一致',
+            : t('admin.eval.mismatch'),
       },
     );
   } catch {
@@ -412,9 +412,9 @@ async function deleteExperiment() {
     });
     clearDetail();
     await loadExperiments('');
-    ElMessage.success(`实验“${experiment.name}”已彻底删除`);
+    ElMessage.success(t('admin.eval.deleted', { name: experiment.name }));
   } catch (error) {
-    ElMessage.error(errorMessage(error, '删除实验失败'));
+    ElMessage.error(errorMessage(error, t('admin.eval.deleteFailed')));
   } finally {
     deletingExperiment.value = false;
   }
@@ -452,11 +452,11 @@ function casePayload() {
 async function saveCase() {
   if (!selectedExperiment.value) return;
   if (!caseForm.value.caseKey.trim() || !caseForm.value.query.trim()) {
-    ElMessage.warning('请填写用例编号和问题');
+    ElMessage.warning(t('admin.eval.caseRequired'));
     return;
   }
   if (caseForm.value.direct && caseForm.value.refusal) {
-    ElMessage.warning('Direct 用例不能同时设置为应拒答');
+    ElMessage.warning(t('admin.eval.directConflict'));
     return;
   }
   try {
@@ -469,19 +469,19 @@ async function saveCase() {
       body: JSON.stringify(casePayload()),
     });
     caseDialogVisible.value = false;
-    ElMessage.success(editingCaseId.value ? '测试用例已更新' : '测试用例已创建');
+    ElMessage.success(editingCaseId.value ? t('admin.eval.caseUpdated') : t('admin.eval.caseCreated'));
     await refreshSelected();
   } catch (error) {
-    ElMessage.error(errorMessage(error, '保存测试用例失败'));
+    ElMessage.error(errorMessage(error, t('admin.eval.caseSaveFailed')));
   }
 }
 
 async function removeCase(row) {
   try {
     await ElMessageBox.confirm(
-      `删除测试用例「${row.caseKey}」？下次同步会将它在 Langfuse Dataset 中归档，历史运行记录会保留。`,
-      '删除测试用例',
-      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+      t('admin.eval.caseDeletePrompt', { caseKey: row.caseKey }),
+      t('admin.eval.caseDeleteTitle'),
+      { type: 'warning', confirmButtonText: t('admin.delete'), cancelButtonText: t('admin.cancel') },
     );
   } catch {
     return;
@@ -491,10 +491,10 @@ async function removeCase(row) {
       `/api/evaluations/experiments/${selectedExperiment.value.id}/cases/${row.id}`,
       { method: 'DELETE' },
     );
-    ElMessage.success('测试用例已删除');
+    ElMessage.success(t('admin.eval.caseDeleted'));
     await refreshSelected();
   } catch (error) {
-    ElMessage.error(errorMessage(error, '删除测试用例失败'));
+    ElMessage.error(errorMessage(error, t('admin.eval.caseDeleteFailed')));
   }
 }
 
@@ -512,7 +512,7 @@ async function handleImport(event) {
     importPreview.value = await postImport(true);
     importPreviewVisible.value = true;
   } catch (error) {
-    ElMessage.error(errorMessage(error, 'Excel 校验失败'));
+    ElMessage.error(errorMessage(error, t('admin.eval.excelFailed')));
   } finally {
     importing.value = false;
   }
@@ -533,10 +533,10 @@ async function confirmImport() {
   try {
     const result = await postImport(false);
     importPreviewVisible.value = false;
-    ElMessage.success(`已导入 ${result.importedCount} 条测试用例`);
+    ElMessage.success(t('admin.eval.imported', { count: formatNumber(result.importedCount) }));
     await refreshSelected();
   } catch (error) {
-    ElMessage.error(errorMessage(error, '导入测试用例失败'));
+    ElMessage.error(errorMessage(error, t('admin.eval.importFailed')));
   } finally {
     importing.value = false;
   }
@@ -545,7 +545,19 @@ async function confirmImport() {
 async function downloadTemplate() {
   try {
     const response = await fetch('/api/evaluations/cases/import-template');
-    if (!response.ok) throw new Error((await response.text()) || '模板下载失败');
+    if (!response.ok) {
+      const text = await response.text();
+      let message = text;
+      if (response.headers.get('content-type')?.includes('json')) {
+        try {
+          const payload = JSON.parse(text);
+          message = typeof payload === 'string' ? payload : payload?.message ?? text;
+        } catch {
+          // Keep the original diagnostic when the response is not valid JSON.
+        }
+      }
+      throw new Error(apiErrorMessage(message, text || t('admin.eval.downloadFailed')));
+    }
     const blob = await response.blob();
     const href = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
@@ -554,7 +566,7 @@ async function downloadTemplate() {
     anchor.click();
     URL.revokeObjectURL(href);
   } catch (error) {
-    ElMessage.error(errorMessage(error, '下载模板失败'));
+    ElMessage.error(errorMessage(error, t('admin.eval.templateFailed')));
   }
 }
 
@@ -565,10 +577,10 @@ async function syncDataset() {
     await fetchJson(`/api/evaluations/experiments/${selectedExperiment.value.id}/dataset-syncs`, {
       method: 'POST',
     });
-    ElMessage.success('同步任务已提交，请稍后查看状态');
+    ElMessage.success(t('admin.eval.submitted'));
     await refreshSelected();
   } catch (error) {
-    ElMessage.error(errorMessage(error, '提交同步任务失败'));
+    ElMessage.error(errorMessage(error, t('admin.eval.submitFailed')));
   } finally {
     syncing.value = false;
   }
@@ -583,11 +595,11 @@ async function runExperiment() {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ release: 'ui-manual', maxConcurrency: 2 }),
     });
-    ElMessage.success('实验运行任务已提交，请稍后查看结果');
+    ElMessage.success(t('admin.eval.runSubmitted'));
     activeTab.value = 'runs';
     await refreshSelected();
   } catch (error) {
-    ElMessage.error(errorMessage(error, '提交实验运行失败'));
+    ElMessage.error(errorMessage(error, t('admin.eval.runFailed')));
   } finally {
     running.value = false;
   }
@@ -598,7 +610,7 @@ async function showRun(row) {
     runDetail.value = await fetchJson(`/api/evaluations/runs/${row.id}`);
     runDetailVisible.value = true;
   } catch (error) {
-    ElMessage.error(errorMessage(error, '运行详情加载失败'));
+    ElMessage.error(errorMessage(error, t('admin.eval.runDetailFailed')));
   }
 }
 
@@ -616,9 +628,9 @@ function statusType(status) {
 
 function statusLabel(status) {
   return {
-    draft: '草稿', active: '启用', archived: '已归档',
-    not_synced: '未同步', syncing: '同步中', synced: '已同步', outdated: '待同步', failed: '失败',
-    queued: '排队中', running: '运行中', succeeded: '已通过', gate_failed: '门禁未通过',
+    draft: t('admin.draft'), active: t('admin.eval.active'), archived: t('admin.eval.archived'),
+    not_synced: t('admin.eval.notSynced'), syncing: t('admin.eval.syncing'), synced: t('admin.eval.synced'), outdated: t('admin.eval.outdated'), failed: t('admin.failed'),
+    queued: t('admin.eval.queued'), running: t('admin.eval.running'), succeeded: t('admin.eval.passed'), gate_failed: t('admin.eval.gateFailed'),
   }[status] ?? status ?? '-';
 }
 
@@ -629,16 +641,8 @@ function statusTextClass(status) {
   return '';
 }
 
-function formatDate(value) {
-  if (!value) return '-';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? '-' : date.toLocaleString('zh-CN', {
-    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-  });
-}
-
 function formatScore(value) {
-  return Number.isFinite(value) ? value.toFixed(2) : '—';
+  return Number.isFinite(value) ? formatNumber(value, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
 }
 
 const judgeStats = computed(() => runDetail.value?.run?.summaryScores?.judgeStats);
@@ -646,7 +650,7 @@ const judgeStats = computed(() => runDetail.value?.run?.summaryScores?.judgeStat
 const coverageRows = computed(() => {
   const summary = runDetail.value?.run?.summaryScores;
   const coverage = summary?.coverage ?? {};
-  const names = new Set([...scoreDefinitions.map(item => item.name), ...Object.keys(coverage)]);
+  const names = new Set([...scoreDefinitions.value.map(item => item.name), ...Object.keys(coverage)]);
   return [...names].filter(name => coverage[name]).map(name => ({
     name, ...coverage[name], average: summary[name],
   }));
@@ -654,8 +658,8 @@ const coverageRows = computed(() => {
 
 function coverageCaption(run) {
   const count = run?.summaryScores?.coverage?.groundedness;
-  if (!count) return run?.judgeModel === 'disabled' ? 'Judge 未启用' : '最近一次运行平均分';
-  return count.applicable ? `有效样本 ${count.valid} / ${count.applicable}` : '本轮无适用样本';
+  if (!count) return run?.judgeModel === 'disabled' ? t('admin.eval.judgeOff') : t('admin.eval.average');
+  return count.applicable ? t('admin.eval.validSamples', { valid: formatNumber(count.valid), applicable: formatNumber(count.applicable) }) : t('admin.eval.noSamples');
 }
 
 function localizeFailure(message) {
@@ -688,12 +692,12 @@ onBeforeUnmount(() => {
     <el-container
       v-loading="deletingExperiment"
       class="evaluation-workspace"
-      element-loading-text="正在删除实验及关联数据..."
+      :element-loading-text="t('admin.eval.deleting')"
     >
       <el-main v-if="!experiments.length" v-loading="loading" class="evaluation-start">
         <section v-if="listLoadFailed" class="start-content">
-          <h1>评估实验加载失败</h1>
-          <el-button type="primary" @click="loadExperiments()">重新加载</el-button>
+          <h1>{{ t('admin.eval.loadError') }}</h1>
+          <el-button type="primary" @click="loadExperiments()">{{ t('admin.eval.reload') }}</el-button>
         </section>
         <section v-else-if="!loading" class="start-content">
           <svg class="start-report" viewBox="0 0 180 136" aria-hidden="true">
@@ -716,22 +720,22 @@ onBeforeUnmount(() => {
             <path d="m123 98 6 6 12-13" fill="none" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
             <path d="M22 39v12m-6-6h12m128-13v8m-4-4h8" stroke="#86b9ff" stroke-width="3" stroke-linecap="round" />
           </svg>
-          <h1>创建第一个评估实验</h1>
-          <p>用同一组问题对比不同版本的检索结果和回答质量。</p>
-          <el-button type="primary" size="large" @click="openCreateExperiment">新建实验</el-button>
-          <ol class="start-steps" aria-label="实验流程">
-            <li><el-icon><Collection /></el-icon>添加测试用例</li>
-            <li><el-icon><Refresh /></el-icon>同步测试集</li>
-            <li><el-icon><VideoPlay /></el-icon>运行评估</li>
-            <li><el-icon><DataAnalysis /></el-icon>查看逐题结果</li>
+          <h1>{{ t('admin.eval.first') }}</h1>
+          <p>{{ t('admin.eval.intro') }}</p>
+          <el-button type="primary" size="large" @click="openCreateExperiment">{{ t('admin.eval.new') }}</el-button>
+          <ol class="start-steps" :aria-label="t('admin.eval.workflow')">
+            <li><el-icon><Collection /></el-icon>{{ t('admin.eval.addCases') }}</li>
+            <li><el-icon><Refresh /></el-icon>{{ t('admin.eval.syncDataset') }}</li>
+            <li><el-icon><VideoPlay /></el-icon>{{ t('admin.eval.runEvaluation') }}</li>
+            <li><el-icon><DataAnalysis /></el-icon>{{ t('admin.eval.review') }}</li>
           </ol>
         </section>
       </el-main>
       <el-aside v-else class="evaluation-sidebar" width="286px">
         <div class="evaluation-side-header">
           <div>
-            <h1>质量评估</h1>
-            <p>维护测试集并运行 RAG 回归实验</p>
+            <h1>{{ t('admin.quality') }}</h1>
+            <p>{{ t('admin.eval.subtitle') }}</p>
           </div>
         </div>
 
@@ -747,7 +751,7 @@ onBeforeUnmount(() => {
             <span class="experiment-icon"><el-icon><DataAnalysis /></el-icon></span>
             <span class="experiment-item-main">
               <strong>{{ item.name }}</strong>
-              <small>{{ item.enabledCaseCount }}/{{ item.caseCount }} 条启用用例</small>
+              <small>{{ t('admin.eval.enabledCases', { enabled: formatNumber(item.enabledCaseCount), total: formatNumber(item.caseCount) }) }}</small>
             </span>
             <el-tag size="small" :type="statusType(item.syncStatus)" effect="light">
               {{ statusLabel(item.syncStatus) }}
@@ -757,7 +761,7 @@ onBeforeUnmount(() => {
       </el-aside>
 
       <el-main v-if="experiments.length" v-loading="detailLoading" class="evaluation-main">
-        <el-empty v-if="!selectedExperiment && !detailLoading" :image-size="90" description="请选择一个评估实验" />
+        <el-empty v-if="!selectedExperiment && !detailLoading" :image-size="90" :description="t('admin.eval.choose')" />
 
         <template v-else-if="selectedExperiment">
           <section class="evaluation-hero">
@@ -768,16 +772,16 @@ onBeforeUnmount(() => {
                   <h2>{{ selectedExperiment.name }}</h2>
                   <el-tag :type="statusType(selectedExperiment.status)" effect="light">{{ statusLabel(selectedExperiment.status) }}</el-tag>
                 </div>
-                <p>{{ selectedExperiment.description || '尚未填写实验说明。' }}</p>
-                <small>Dataset：{{ selectedExperiment.datasetName }} · 版本 {{ selectedExperiment.revision }}</small>
+                <p>{{ selectedExperiment.description || t('admin.eval.noDescription') }}</p>
+                <small>{{ t('admin.eval.revision', { name: selectedExperiment.datasetName, version: selectedExperiment.revision }) }}</small>
               </div>
             </div>
             <div class="evaluation-hero-actions">
-              <el-button @click="openEditExperiment"><el-icon><EditPen /></el-icon>编辑</el-button>
-              <el-button @click="cloneExperiment"><el-icon><CopyDocument /></el-icon>复制实验</el-button>
-              <el-button @click="archiveExperiment"><el-icon><Box /></el-icon>归档实验</el-button>
+              <el-button @click="openEditExperiment"><el-icon><EditPen /></el-icon>{{ t('admin.edit') }}</el-button>
+              <el-button @click="cloneExperiment"><el-icon><CopyDocument /></el-icon>{{ t('admin.eval.clone') }}</el-button>
+              <el-button @click="archiveExperiment"><el-icon><Box /></el-icon>{{ t('admin.eval.archiveAction') }}</el-button>
               <el-button type="danger" plain :loading="deletingExperiment" @click="deleteExperiment">
-                <el-icon><Delete /></el-icon>删除实验
+                <el-icon><Delete /></el-icon>{{ t('admin.eval.delete') }}
               </el-button>
               <el-button
                 type="primary"
@@ -787,7 +791,7 @@ onBeforeUnmount(() => {
                 @click="syncDataset"
               >
                 <el-icon><Connection /></el-icon>
-                同步数据
+                {{ t('admin.eval.sync') }}
               </el-button>
               <el-button
                 type="primary"
@@ -795,16 +799,16 @@ onBeforeUnmount(() => {
                 :disabled="selectedExperiment.status === 'archived' || hasUnsyncedChanges || !enabledCaseCount || activeJob"
                 @click="runExperiment"
               >
-                <el-icon><VideoPlay /></el-icon>运行实验
+                <el-icon><VideoPlay /></el-icon>{{ t('admin.eval.run') }}
               </el-button>
             </div>
           </section>
 
           <section class="evaluation-summary-grid">
-            <article><span>测试用例</span><strong>{{ cases.length }}</strong><small>{{ enabledCaseCount }} 条已启用</small></article>
-            <article><span>Dataset 同步</span><strong><el-tag :type="statusType(selectedExperiment.syncStatus)">{{ statusLabel(selectedExperiment.syncStatus) }}</el-tag></strong><small>已同步版本 {{ selectedExperiment.syncedRevision ?? '-' }}</small></article>
-            <article><span>最近运行</span><strong :class="['latest-run-status', statusTextClass(detail.latestRun?.status)]">{{ detail.latestRun ? statusLabel(detail.latestRun.status) : '未运行' }}</strong><small>{{ formatDate(detail.latestRun?.createdAt) }}</small></article>
-            <article><span>证据支撑度</span><strong>{{ formatScore(detail.latestRun?.summaryScores?.groundedness) }}</strong><small>{{ coverageCaption(detail.latestRun) }}</small></article>
+            <article><span>{{ t('admin.eval.cases') }}</span><strong>{{ formatNumber(cases.length) }}</strong><small>{{ t('admin.eval.enabled', { count: formatNumber(enabledCaseCount) }) }}</small></article>
+            <article><span>{{ t('admin.eval.datasetSync') }}</span><strong><el-tag :type="statusType(selectedExperiment.syncStatus)">{{ statusLabel(selectedExperiment.syncStatus) }}</el-tag></strong><small>{{ t('admin.eval.syncedRevision') }} {{ selectedExperiment.syncedRevision ?? '-' }}</small></article>
+            <article><span>{{ t('admin.eval.latest') }}</span><strong :class="['latest-run-status', statusTextClass(detail.latestRun?.status)]">{{ detail.latestRun ? statusLabel(detail.latestRun.status) : t('admin.eval.never') }}</strong><small>{{ formatDate(detail.latestRun?.createdAt) }}</small></article>
+            <article><span>{{ t('admin.eval.groundedness') }}</span><strong>{{ formatScore(detail.latestRun?.summaryScores?.groundedness) }}</strong><small>{{ coverageCaption(detail.latestRun) }}</small></article>
           </section>
 
           <el-alert
@@ -813,34 +817,34 @@ onBeforeUnmount(() => {
             type="warning"
             :closable="false"
             show-icon
-            title="测试数据已发生变化，请先同步到 Langfuse Dataset，再运行实验。"
+            :title="t('admin.eval.changes')"
           />
 
           <section class="evaluation-content-card">
             <el-tabs v-model="activeTab">
               <el-tab-pane name="cases">
-                <template #label><span class="tab-label"><el-icon><Collection /></el-icon><span>测试用例</span></span></template>
+                <template #label><span class="tab-label"><el-icon><Collection /></el-icon><span>{{ t('admin.eval.cases') }}</span></span></template>
                 <div class="table-toolbar">
-                  <div><strong>测试用例</strong><span>单条配置或 Excel 批量导入，修改后会生成新的测试集版本。</span></div>
+                  <div><strong>{{ t('admin.eval.cases') }}</strong><span>{{ t('admin.eval.casesHelp') }}</span></div>
                   <div class="toolbar-actions">
                     <input ref="importInput" class="hidden-file-input" type="file" accept=".xlsx" @change="handleImport" />
-                    <el-button @click="downloadTemplate"><el-icon><Download /></el-icon>模板</el-button>
-                    <el-button :loading="importing" @click="triggerImport"><el-icon><Upload /></el-icon>Excel 导入</el-button>
-                    <el-button type="primary" :disabled="selectedExperiment.status === 'archived'" @click="openCreateCase"><el-icon><Plus /></el-icon>新建用例</el-button>
+                    <el-button @click="downloadTemplate"><el-icon><Download /></el-icon>{{ t('admin.eval.template') }}</el-button>
+                    <el-button :loading="importing" @click="triggerImport"><el-icon><Upload /></el-icon>{{ t('admin.eval.excel') }}</el-button>
+                    <el-button type="primary" :disabled="selectedExperiment.status === 'archived'" @click="openCreateCase"><el-icon><Plus /></el-icon>{{ t('admin.eval.newCase') }}</el-button>
                   </div>
                 </div>
                 <el-table :data="pagedCases" row-key="id" class="evaluation-table">
-                  <el-table-column resizable label="用例编号" min-width="140"><template #default="{ row }"><strong>{{ row.caseKey }}</strong></template></el-table-column>
-                  <el-table-column resizable label="问题" min-width="190" show-overflow-tooltip><template #default="{ row }">{{ row.input?.query }}</template></el-table-column>
-                  <el-table-column resizable label="模式" min-width="130"><template #default="{ row }"><el-tooltip :content="modeDescription(row.input?.mode)" placement="top"><el-tag size="small">{{ modeLabel(row.input?.mode) }}</el-tag></el-tooltip></template></el-table-column>
-                  <el-table-column resizable label="风险" width="92"><template #default="{ row }"><el-tag size="small" :type="row.metadata?.risk === 'high' ? 'danger' : row.metadata?.risk === 'low' ? 'info' : 'warning'">{{ riskLabel(row.metadata?.risk) }}</el-tag></template></el-table-column>
-                  <el-table-column resizable label="状态" width="90"><template #default="{ row }"><el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '已启用' : '已停用' }}</el-tag></template></el-table-column>
-                  <el-table-column resizable label="同步状态" width="100"><template #default="{ row }"><el-tag size="small" :type="statusType(caseSyncState(row))">{{ statusLabel(caseSyncState(row)) }}</el-tag></template></el-table-column>
-                  <el-table-column resizable label="操作" width="94" fixed="right"><template #default="{ row }"><div class="case-actions"><el-tooltip content="编辑用例" placement="top"><el-button text circle type="primary" aria-label="编辑用例" @click="openEditCase(row)"><el-icon><EditPen /></el-icon></el-button></el-tooltip><el-tooltip content="删除用例" placement="top"><el-button text circle type="danger" aria-label="删除用例" @click="removeCase(row)"><el-icon><Delete /></el-icon></el-button></el-tooltip></div></template></el-table-column>
-                  <template #empty><el-empty :image-size="76" description="暂无测试用例，请新建或导入 Excel" /></template>
+                  <el-table-column resizable :label="t('admin.eval.caseId')" min-width="140"><template #default="{ row }"><strong>{{ row.caseKey }}</strong></template></el-table-column>
+                  <el-table-column resizable :label="t('admin.eval.question')" min-width="190" show-overflow-tooltip><template #default="{ row }">{{ row.input?.query }}</template></el-table-column>
+                  <el-table-column resizable :label="t('admin.eval.mode')" min-width="130"><template #default="{ row }"><el-tooltip :content="modeDescription(row.input?.mode)" placement="top"><el-tag size="small">{{ modeLabel(row.input?.mode) }}</el-tag></el-tooltip></template></el-table-column>
+                  <el-table-column resizable :label="t('admin.eval.risk')" width="92"><template #default="{ row }"><el-tag size="small" :type="row.metadata?.risk === 'high' ? 'danger' : row.metadata?.risk === 'low' ? 'info' : 'warning'">{{ riskLabel(row.metadata?.risk) }}</el-tag></template></el-table-column>
+                  <el-table-column resizable :label="t('admin.status')" width="90"><template #default="{ row }"><el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? t('admin.enabled') : t('admin.disabled') }}</el-tag></template></el-table-column>
+                  <el-table-column resizable :label="t('admin.eval.syncStatus')" width="100"><template #default="{ row }"><el-tag size="small" :type="statusType(caseSyncState(row))">{{ statusLabel(caseSyncState(row)) }}</el-tag></template></el-table-column>
+                  <el-table-column resizable :label="t('admin.actions')" width="94" fixed="right"><template #default="{ row }"><div class="case-actions"><el-tooltip :content="t('admin.eval.editCase')" placement="top"><el-button text circle type="primary" :aria-label="t('admin.eval.editCase')" @click="openEditCase(row)"><el-icon><EditPen /></el-icon></el-button></el-tooltip><el-tooltip :content="t('admin.eval.deleteCase')" placement="top"><el-button text circle type="danger" :aria-label="t('admin.eval.deleteCase')" @click="removeCase(row)"><el-icon><Delete /></el-icon></el-button></el-tooltip></div></template></el-table-column>
+                  <template #empty><el-empty :image-size="76" :description="t('admin.eval.noCases')" /></template>
                 </el-table>
                 <div class="evaluation-table-footer">
-                  <span>共 {{ cases.length }} 条</span>
+                  <span>{{ t('admin.total', { count: formatNumber(cases.length) }) }}</span>
                   <el-pagination
                     v-model:current-page="casesPage"
                     v-model:page-size="casesPageSize"
@@ -853,22 +857,22 @@ onBeforeUnmount(() => {
               </el-tab-pane>
 
               <el-tab-pane name="runs">
-                <template #label><span class="tab-label"><el-icon><Finished /></el-icon><span>运行记录</span></span></template>
-                <div class="table-toolbar"><div><strong>实验运行</strong><span>每次运行固定引用一个测试集版本，可查看 Langfuse Dataset Run 与逐题结果。</span></div><el-button plain :loading="detailLoading" @click="selectExperiment(selectedId)"><el-icon><Refresh /></el-icon>刷新</el-button></div>
+                <template #label><span class="tab-label"><el-icon><Finished /></el-icon><span>{{ t('admin.eval.history') }}</span></span></template>
+                <div class="table-toolbar"><div><strong>{{ t('admin.eval.runs') }}</strong><span>{{ t('admin.eval.runsHelp') }}</span></div><el-button plain :loading="detailLoading" @click="selectExperiment(selectedId)"><el-icon><Refresh /></el-icon>{{ t('admin.eval.refresh') }}</el-button></div>
                 <el-table :data="pagedRuns" row-key="id" class="evaluation-table">
-                  <el-table-column resizable label="运行时间" min-width="160"><template #default="{ row }">{{ formatDate(row.createdAt) }}</template></el-table-column>
-                  <el-table-column resizable label="版本" width="86"><template #default="{ row }">v{{ row.sourceRevision }}</template></el-table-column>
-                  <el-table-column resizable label="状态" width="116"><template #default="{ row }"><el-tag size="small" :type="statusType(row.status)">{{ statusLabel(row.status) }}</el-tag></template></el-table-column>
-                  <el-table-column label="问答 P95" width="110"><template #default="{ row }">{{ seconds(row.summaryScores?.latency_p95_ms) }}</template></el-table-column>
-                  <el-table-column label="10 秒内完成" width="120"><template #default="{ row }">{{ percentage(row.summaryScores?.within_10s) }}</template></el-table-column>
-                  <el-table-column resizable label="正确性" width="110"><template #default="{ row }">{{ formatScore(row.summaryScores?.answer_correctness) }}</template></el-table-column>
-                  <el-table-column resizable label="支撑度" width="110"><template #default="{ row }">{{ formatScore(row.summaryScores?.groundedness) }}</template></el-table-column>
-                  <el-table-column resizable label="失败项" min-width="180" show-overflow-tooltip><template #default="{ row }">{{ localizeFailure(row.gateFailures?.join('，')) || row.errorMessage || '-' }}</template></el-table-column>
-                  <el-table-column resizable label="操作" width="168" fixed="right"><template #default="{ row }"><el-button text type="primary" @click="showRun(row)">详情</el-button><el-link v-if="row.langfuseRunUrl" class="langfuse-link" type="primary" :href="row.langfuseRunUrl" target="_blank" :underline="false">Langfuse</el-link></template></el-table-column>
-                  <template #empty><el-empty :image-size="76" description="尚未运行实验" /></template>
+                  <el-table-column resizable :label="t('admin.eval.runTime')" min-width="160"><template #default="{ row }">{{ formatDate(row.createdAt) }}</template></el-table-column>
+                  <el-table-column resizable :label="t('admin.version')" width="86"><template #default="{ row }">v{{ row.sourceRevision }}</template></el-table-column>
+                  <el-table-column resizable :label="t('admin.status')" width="116"><template #default="{ row }"><el-tag size="small" :type="statusType(row.status)">{{ statusLabel(row.status) }}</el-tag></template></el-table-column>
+                  <el-table-column :label="t('admin.eval.p95')" width="110"><template #default="{ row }">{{ seconds(row.summaryScores?.latency_p95_ms) }}</template></el-table-column>
+                  <el-table-column :label="t('admin.eval.withinTen')" width="120"><template #default="{ row }">{{ percentage(row.summaryScores?.within_10s) }}</template></el-table-column>
+                  <el-table-column resizable :label="t('admin.eval.accuracy')" width="110"><template #default="{ row }">{{ formatScore(row.summaryScores?.answer_correctness) }}</template></el-table-column>
+                  <el-table-column resizable :label="t('admin.eval.support')" width="110"><template #default="{ row }">{{ formatScore(row.summaryScores?.groundedness) }}</template></el-table-column>
+                  <el-table-column resizable :label="t('admin.eval.failures')" min-width="180" show-overflow-tooltip><template #default="{ row }">{{ localizeFailure(row.gateFailures?.join(t('admin.eval.failureSeparator'))) || row.errorMessage || '-' }}</template></el-table-column>
+                  <el-table-column resizable :label="t('admin.actions')" width="168" fixed="right"><template #default="{ row }"><el-button text type="primary" @click="showRun(row)">{{ t('admin.details') }}</el-button><el-link v-if="row.langfuseRunUrl" class="langfuse-link" type="primary" :href="row.langfuseRunUrl" target="_blank" :underline="false">Langfuse</el-link></template></el-table-column>
+                  <template #empty><el-empty :image-size="76" :description="t('admin.eval.noRuns')" /></template>
                 </el-table>
                 <div class="evaluation-table-footer">
-                  <span>共 {{ runs.length }} 条</span>
+                  <span>{{ t('admin.total', { count: formatNumber(runs.length) }) }}</span>
                   <el-pagination
                     v-model:current-page="runsPage"
                     v-model:page-size="runsPageSize"
@@ -880,9 +884,9 @@ onBeforeUnmount(() => {
                 </div>
               </el-tab-pane>
               <el-tab-pane name="score-guide">
-                <template #label><span class="tab-label"><el-icon><DataAnalysis /></el-icon><span>评分指标说明</span></span></template>
+                <template #label><span class="tab-label"><el-icon><DataAnalysis /></el-icon><span>{{ t('admin.eval.metricGuide') }}</span></span></template>
                 <section class="score-guide score-guide-page">
-                  <header class="score-guide-heading"><span class="score-guide-heading-icon"><el-icon><DataAnalysis /></el-icon></span><div><strong>如何阅读评分</strong><span>评分范围为 0–1，越高越好。缺少对应标签的指标不计入均分，适用但缺分的用例会导致门禁不通过。</span></div></header>
+                  <header class="score-guide-heading"><span class="score-guide-heading-icon"><el-icon><DataAnalysis /></el-icon></span><div><strong>{{ t('admin.eval.howTo') }}</strong><span>{{ t('admin.eval.scoresHint') }}</span></div></header>
                   <div class="score-type-grid"><article v-for="group in scoreGroups" :key="group.type" class="score-type-card" :class="`score-type-card--${group.type}`"><header><span class="score-type-icon"><el-icon><component :is="group.icon" /></el-icon></span><div><strong>{{ group.label }}</strong><small>{{ group.description }}</small></div></header><div class="score-metric-list"><el-tooltip v-for="score in scoresOfType(group.type)" :key="score.name" :content="score.description" placement="top"><div class="score-metric"><span class="score-metric-dot"><el-icon><WarningFilled /></el-icon></span><div><strong>{{ score.label }}</strong><small>{{ score.cue }}</small><code>{{ score.name }}</code></div><el-icon class="score-metric-help"><WarningFilled /></el-icon></div></el-tooltip></div></article></div>
                 </section>
               </el-tab-pane>
@@ -895,85 +899,85 @@ onBeforeUnmount(() => {
 
   <el-dialog v-model="experimentDialogVisible" :title="experimentDialogTitle" width="min(540px, 92vw)" destroy-on-close>
     <el-form label-position="top">
-      <el-form-item label="实验名称" required><el-input v-model="experimentForm.name" maxlength="200" show-word-limit placeholder="例如：考勤制度发布回归" /></el-form-item>
-      <el-form-item label="实验说明"><el-input v-model="experimentForm.description" type="textarea" :rows="3" maxlength="4000" show-word-limit placeholder="说明测试集的范围、版本和使用场景" /></el-form-item>
-      <div class="form-inline"><el-form-item label="默认检索模式"><el-select v-model="experimentForm.defaultMode"><el-option v-for="mode in retrievalModes" :key="mode.value" :label="modeLabel(mode.value)" :value="mode.value" /></el-select><div class="field-help">{{ modeDescription(experimentForm.defaultMode) }}</div></el-form-item><el-form-item label="默认 topK"><el-input-number v-model="experimentForm.defaultTopK" :min="1" :max="20" /></el-form-item></div>
+      <el-form-item :label="t('admin.eval.name')" required><el-input v-model="experimentForm.name" maxlength="200" show-word-limit :placeholder="t('admin.eval.nameExample')" /></el-form-item>
+      <el-form-item :label="t('admin.eval.description')"><el-input v-model="experimentForm.description" type="textarea" :rows="3" maxlength="4000" show-word-limit :placeholder="t('admin.eval.descriptionHint')" /></el-form-item>
+      <div class="form-inline"><el-form-item :label="t('admin.eval.defaultMode')"><el-select v-model="experimentForm.defaultMode"><el-option v-for="mode in retrievalModes" :key="mode.value" :label="modeLabel(mode.value)" :value="mode.value" /></el-select><div class="field-help">{{ modeDescription(experimentForm.defaultMode) }}</div></el-form-item><el-form-item :label="t('admin.eval.defaultK')"><el-input-number v-model="experimentForm.defaultTopK" :min="1" :max="20" /></el-form-item></div>
     </el-form>
-    <template #footer><el-button @click="experimentDialogVisible = false">取消</el-button><el-button type="primary" @click="saveExperiment">保存</el-button></template>
+    <template #footer><el-button @click="experimentDialogVisible = false">{{ t('admin.cancel') }}</el-button><el-button type="primary" @click="saveExperiment">{{ t('admin.eval.save') }}</el-button></template>
   </el-dialog>
 
-  <el-dialog v-model="caseDialogVisible" :title="editingCaseId ? '编辑测试用例' : '新建测试用例'" width="900px" destroy-on-close>
+  <el-dialog v-model="caseDialogVisible" :title="editingCaseId ? t('admin.eval.caseEditTitle') : t('admin.eval.caseNewTitle')" width="min(94vw, 900px)" destroy-on-close>
     <el-form label-position="top">
-      <div class="form-inline"><el-form-item label="用例编号" required><el-input v-model="caseForm.caseKey" placeholder="attendance-late-rule" /></el-form-item><el-form-item label="检索模式"><el-select v-model="caseForm.mode"><el-option v-for="mode in retrievalModes" :key="mode.value" :label="modeLabel(mode.value)" :value="mode.value" /></el-select><div class="field-help">{{ modeDescription(caseForm.mode) }}</div></el-form-item><el-form-item label="topK"><el-input-number v-model="caseForm.topK" :min="1" :max="20" /></el-form-item></div>
-      <el-form-item label="问题" required><el-input v-model="caseForm.query" type="textarea" :rows="2" /></el-form-item>
-      <div class="form-inline two"><el-form-item label="期望任务类型（分号分隔）"><el-input v-model="caseForm.expectedTaskTypes" placeholder="knowledge_query;summarize;translate" /><div class="field-help">选填，重复类型请重复填写；填写后启用多意图评分。</div></el-form-item><el-form-item label="期望依赖（分号分隔）"><el-input v-model="caseForm.expectedDependencies" placeholder="t1->t2;t2->t3" /><div class="field-help">留空表示任务之间无依赖。评估不执行记忆写入或外部业务调用。</div></el-form-item></div>
-      <el-form-item label="参考答案"><el-input v-model="caseForm.referenceAnswer" type="textarea" :rows="2" placeholder="供 LLM Judge 对照的人工确认结论" /></el-form-item>
-      <div class="form-inline two"><el-form-item label="关键答案词（分号分隔）"><el-input v-model="caseForm.answerTerms" placeholder="30 分钟;补卡说明" /></el-form-item><el-form-item label="期望文档标题（分号分隔）"><el-input v-model="caseForm.documentTitles" placeholder="考勤制度" /></el-form-item></div>
-      <div class="form-inline three"><el-form-item label="是否应拒答"><el-switch v-model="caseForm.refusal" active-text="是" inactive-text="否" /></el-form-item><el-form-item><template #label><span class="field-label">是否 Direct<el-tooltip content="Direct 表示无需知识库检索的直接对话，例如“你好”“谢谢”。选“是”用于检验系统是否正确跳过 RAG 检索。" placement="top"><el-icon class="field-help-icon"><WarningFilled /></el-icon></el-tooltip></span></template><el-switch v-model="caseForm.direct" active-text="是" inactive-text="否" /><div class="field-help">问候等无需检索的问题选“是”。</div></el-form-item><el-form-item><template #label><span class="field-label">是否启用<el-tooltip content="启用的用例会同步到 Langfuse Dataset，并参与后续实验运行；停用后不会进入新一轮评估，但会保留历史运行记录。" placement="top"><el-icon class="field-help-icon"><WarningFilled /></el-icon></el-tooltip></span></template><el-switch v-model="caseForm.enabled" active-text="启用" inactive-text="停用" /><div class="field-help">停用可暂时排除用例，历史结果仍保留。</div></el-form-item></div>
-      <div class="form-inline three"><el-form-item><template #label><span class="field-label">分类<el-tooltip content="用于按业务或能力类型筛选评估结果，不参与评分；它不同于风险等级。可填写 policy、unanswerable、routing 等自定义值。" placement="top"><el-icon class="field-help-icon"><WarningFilled /></el-icon></el-tooltip></span></template><el-input v-model="caseForm.category" placeholder="例如：policy、unanswerable、routing" /><div class="field-help">仅用于组织和筛选，不参与评分。</div></el-form-item><el-form-item label="风险等级"><el-select v-model="caseForm.risk"><el-option label="低风险" value="low" /><el-option label="中风险" value="medium" /><el-option label="高风险" value="high" /></el-select></el-form-item><el-form-item><template #label><span class="field-label">标签（分号分隔）<el-tooltip content="标签用于补充多个可交叉筛选的具体特征，例如“考勤;制度;高频问题”。不参与评分，可按需要自由填写。" placement="top"><el-icon class="field-help-icon"><WarningFilled /></el-icon></el-tooltip></span></template><el-input v-model="caseForm.tags" placeholder="例如：考勤;制度;高频问题" /><div class="field-help">多个标签用分号分隔，仅用于筛选。</div></el-form-item></div>
-      <el-form-item label="备注"><el-input v-model="caseForm.remark" maxlength="2000" /></el-form-item>
+      <div class="form-inline"><el-form-item :label="t('admin.eval.caseId')" required><el-input v-model="caseForm.caseKey" placeholder="attendance-late-rule" /></el-form-item><el-form-item :label="t('admin.eval.retrievalMode')"><el-select v-model="caseForm.mode"><el-option v-for="mode in retrievalModes" :key="mode.value" :label="modeLabel(mode.value)" :value="mode.value" /></el-select><div class="field-help">{{ modeDescription(caseForm.mode) }}</div></el-form-item><el-form-item label="topK"><el-input-number v-model="caseForm.topK" :min="1" :max="20" /></el-form-item></div>
+      <el-form-item :label="t('admin.eval.question')" required><el-input v-model="caseForm.query" type="textarea" :rows="2" /></el-form-item>
+      <div class="form-inline two"><el-form-item :label="t('admin.eval.taskTypes')"><el-input v-model="caseForm.expectedTaskTypes" placeholder="knowledge_query;summarize;translate" /><div class="field-help">{{ t('admin.eval.tasksHint') }}</div></el-form-item><el-form-item :label="t('admin.eval.dependencies')"><el-input v-model="caseForm.expectedDependencies" placeholder="t1->t2;t2->t3" /><div class="field-help">{{ t('admin.eval.dependenciesHint') }}</div></el-form-item></div>
+      <el-form-item :label="t('admin.eval.reference')"><el-input v-model="caseForm.referenceAnswer" type="textarea" :rows="2" :placeholder="t('admin.eval.referenceHint')" /></el-form-item>
+      <div class="form-inline two"><el-form-item :label="t('admin.eval.terms')"><el-input v-model="caseForm.answerTerms" :placeholder="t('admin.eval.termsExample')" /></el-form-item><el-form-item :label="t('admin.eval.documents')"><el-input v-model="caseForm.documentTitles" :placeholder="t('admin.eval.documentExample')" /></el-form-item></div>
+      <div class="form-inline three"><el-form-item :label="t('admin.eval.refuse')"><el-switch v-model="caseForm.refusal" :active-text="t('admin.yes')" :inactive-text="t('admin.no')" /></el-form-item><el-form-item><template #label><span class="field-label">{{ t('admin.eval.direct') }}<el-tooltip :content="t('admin.eval.directHelp')" placement="top"><el-icon class="field-help-icon"><WarningFilled /></el-icon></el-tooltip></span></template><el-switch v-model="caseForm.direct" :active-text="t('admin.yes')" :inactive-text="t('admin.no')" /><div class="field-help">{{ t('admin.eval.directHint') }}</div></el-form-item><el-form-item><template #label><span class="field-label">{{ t('admin.eval.enable') }}<el-tooltip :content="t('admin.eval.enableHelp')" placement="top"><el-icon class="field-help-icon"><WarningFilled /></el-icon></el-tooltip></span></template><el-switch v-model="caseForm.enabled" :active-text="t('admin.eval.active')" :inactive-text="t('admin.eval.disable')" /><div class="field-help">{{ t('admin.eval.disableHint') }}</div></el-form-item></div>
+      <div class="form-inline three"><el-form-item><template #label><span class="field-label">{{ t('admin.eval.category') }}<el-tooltip :content="t('admin.eval.categoryHelp')" placement="top"><el-icon class="field-help-icon"><WarningFilled /></el-icon></el-tooltip></span></template><el-input v-model="caseForm.category" :placeholder="t('admin.eval.categoryExample')" /><div class="field-help">{{ t('admin.eval.categoryHint') }}</div></el-form-item><el-form-item :label="t('admin.log.riskLevel')"><el-select v-model="caseForm.risk"><el-option :label="t('admin.eval.low')" value="low" /><el-option :label="t('admin.eval.medium')" value="medium" /><el-option :label="t('admin.eval.high')" value="high" /></el-select></el-form-item><el-form-item><template #label><span class="field-label">{{ t('admin.eval.tags') }}<el-tooltip :content="t('admin.eval.tagsHelp')" placement="top"><el-icon class="field-help-icon"><WarningFilled /></el-icon></el-tooltip></span></template><el-input v-model="caseForm.tags" :placeholder="t('admin.eval.tagsExample')" /><div class="field-help">{{ t('admin.eval.tagsHint') }}</div></el-form-item></div>
+      <el-form-item :label="t('admin.eval.notes')"><el-input v-model="caseForm.remark" maxlength="2000" /></el-form-item>
     </el-form>
-    <template #footer><el-button @click="caseDialogVisible = false">取消</el-button><el-button type="primary" @click="saveCase">保存</el-button></template>
+    <template #footer><el-button @click="caseDialogVisible = false">{{ t('admin.cancel') }}</el-button><el-button type="primary" @click="saveCase">{{ t('admin.eval.save') }}</el-button></template>
   </el-dialog>
 
-  <el-dialog v-model="importPreviewVisible" title="Excel 导入预览" width="760px" destroy-on-close>
-    <el-alert v-if="importPreview?.errorCount" type="error" :closable="false" show-icon :title="`发现 ${importPreview.errorCount} 行错误，请修复后重新上传。`" />
-    <el-alert v-else type="success" :closable="false" show-icon :title="`校验通过，准备导入 ${importPreview?.validCount ?? 0} 条测试用例。`" />
-    <el-table :data="importPreview?.errors || []" max-height="260" class="import-error-table"><el-table-column prop="row" label="行号" width="80" /><el-table-column prop="message" label="错误说明" /></el-table>
-    <template #footer><el-button @click="importPreviewVisible = false">取消</el-button><el-button type="primary" :disabled="Boolean(importPreview?.errorCount)" :loading="importing" @click="confirmImport">确认导入</el-button></template>
+  <el-dialog v-model="importPreviewVisible" :title="t('admin.eval.preview')" width="min(94vw, 760px)" destroy-on-close>
+    <el-alert v-if="importPreview?.errorCount" type="error" :closable="false" show-icon :title="t('admin.eval.rowErrors', { count: formatNumber(importPreview.errorCount) })" />
+    <el-alert v-else type="success" :closable="false" show-icon :title="t('admin.eval.previewSuccess', { count: formatNumber(importPreview?.validCount ?? 0) })" />
+    <el-table :data="importPreview?.errors || []" max-height="260" class="import-error-table"><el-table-column prop="row" :label="t('admin.eval.row')" width="80" /><el-table-column prop="message" :label="t('admin.eval.error')" /></el-table>
+    <template #footer><el-button @click="importPreviewVisible = false">{{ t('admin.cancel') }}</el-button><el-button type="primary" :disabled="Boolean(importPreview?.errorCount)" :loading="importing" @click="confirmImport">{{ t('admin.eval.confirmImport') }}</el-button></template>
   </el-dialog>
 
-  <el-dialog v-model="runDetailVisible" title="评估运行详情" width="900px" destroy-on-close>
+  <el-dialog v-model="runDetailVisible" :title="t('admin.eval.runDetail')" width="min(94vw, 900px)" destroy-on-close>
     <template v-if="runDetail">
       <div class="run-detail-summary">
         <el-tag :type="statusType(runDetail.run.status)">{{ statusLabel(runDetail.run.status) }}</el-tag>
-        <span>测试集版本 v{{ runDetail.run.sourceRevision }}</span>
-        <span>Judge：{{ runDetail.run.judgeModel || 'disabled' }}</span>
-        <el-link v-if="runDetail.run.langfuseRunUrl" type="primary" :href="runDetail.run.langfuseRunUrl" target="_blank">打开 Langfuse Dataset Run</el-link>
+        <span>{{ t('admin.eval.version', { version: runDetail.run.sourceRevision }) }}</span>
+        <span>{{ t('admin.eval.judgeModel', { model: runDetail.run.judgeModel && runDetail.run.judgeModel !== 'disabled' ? runDetail.run.judgeModel : t('admin.disabled') }) }}</span>
+        <el-link v-if="runDetail.run.langfuseRunUrl" type="primary" :href="runDetail.run.langfuseRunUrl" target="_blank">{{ t('admin.eval.openLangfuseDatasetRun') }}</el-link>
       </div>
       <details v-if="judgeStats?.cases" class="score-coverage">
         <summary>
-          LLM Judge 运行情况 · {{ judgeStats.cases }} 题
-          <span :class="{ 'score-error': judgeStats.incomplete }"> · {{ judgeStats.incomplete }} 题评分不完整</span>
+          {{ t('admin.eval.judgeStatus', { count: formatNumber(judgeStats.cases) }) }}
+          <span :class="{ 'score-error': judgeStats.incomplete }"> · {{ t('admin.eval.partial', { count: formatNumber(judgeStats.incomplete) }) }}</span>
         </summary>
         <div class="judge-stats">
-          <span>模型请求 {{ judgeStats.requests }} 次</span>
-          <span>其中重试 {{ judgeStats.retries }} 次</span>
-          <span>重试后补齐 {{ judgeStats.recovered }} 题</span>
-          <span>限流 {{ judgeStats.rateLimited }} 次</span>
-          <span>超时 {{ judgeStats.timeouts }} 次</span>
-          <span>格式异常或漏评 {{ judgeStats.invalidResponses }} 次</span>
-          <span>熔断拦截 {{ judgeStats.circuitSkipped }} 次</span>
+          <span>{{ t('admin.eval.modelRequests', { count: formatNumber(judgeStats.requests) }) }}</span>
+          <span>{{ t('admin.eval.retries', { count: formatNumber(judgeStats.retries) }) }}</span>
+          <span>{{ t('admin.eval.recovered', { count: formatNumber(judgeStats.recovered) }) }}</span>
+          <span>{{ t('admin.eval.limited', { count: formatNumber(judgeStats.rateLimited) }) }}</span>
+          <span>{{ t('admin.eval.timeout', { count: formatNumber(judgeStats.timeouts) }) }}</span>
+          <span>{{ t('admin.eval.invalid', { count: formatNumber(judgeStats.invalidResponses) }) }}</span>
+          <span>{{ t('admin.eval.circuit', { count: formatNumber(judgeStats.circuitSkipped) }) }}</span>
         </div>
       </details>
       <details v-if="coverageRows.length" class="score-coverage" open>
-        <summary>指标均分与样本数</summary>
+        <summary>{{ t('admin.eval.averages') }}</summary>
         <el-table :data="coverageRows" size="small" max-height="300">
-          <el-table-column label="指标" min-width="145">
+          <el-table-column :label="t('admin.eval.metric')" min-width="145">
             <template #default="{ row }">{{ scoreLabel(row.name) }}</template>
           </el-table-column>
-          <el-table-column label="均分" min-width="90">
-            <template #default="{ row }">{{ row.applicable ? formatScore(row.average) : '不适用' }}</template>
+          <el-table-column :label="t('admin.eval.mean')" min-width="90">
+            <template #default="{ row }">{{ row.applicable ? formatScore(row.average) : t('admin.eval.na') }}</template>
           </el-table-column>
-          <el-table-column label="有效 / 适用" min-width="110">
-            <template #default="{ row }">{{ row.valid }} / {{ row.applicable }}</template>
+          <el-table-column :label="t('admin.eval.valid')" min-width="110">
+            <template #default="{ row }">{{ formatNumber(row.valid) }} / {{ formatNumber(row.applicable) }}</template>
           </el-table-column>
-          <el-table-column label="缺失" width="80">
-            <template #default="{ row }"><span :class="{ 'score-error': row.failed }">{{ row.failed }}</span></template>
+          <el-table-column :label="t('admin.eval.missing')" width="80">
+            <template #default="{ row }"><span :class="{ 'score-error': row.failed }">{{ formatNumber(row.failed) }}</span></template>
           </el-table-column>
-          <el-table-column label="不适用" prop="skipped" width="90" />
+          <el-table-column :label="t('admin.eval.na')" prop="skipped" :formatter="row => formatNumber(row.skipped)" width="90" />
         </el-table>
       </details>
       <el-table :data="runDetail.items" max-height="400">
-        <el-table-column label="用例" min-width="140">
+        <el-table-column :label="t('admin.eval.case')" min-width="140">
           <template #default="{ row }">{{ row.caseSnapshot?.caseKey || '-' }}</template>
         </el-table-column>
-        <el-table-column label="问题" min-width="190" show-overflow-tooltip>
+        <el-table-column :label="t('admin.eval.question')" min-width="190" show-overflow-tooltip>
           <template #default="{ row }">{{ row.caseSnapshot?.input?.query }}</template>
         </el-table-column>
-        <el-table-column label="评分" min-width="300">
+        <el-table-column :label="t('admin.eval.score')" min-width="300">
           <template #default="{ row }">
-            <div v-if="row.errorMessage" class="score-error">{{ localizeFailure(row.errorMessage) }}</div>
+            <div v-if="row.errorMessage" class="score-error">{{ row.errorMessage }}</div>
             <el-tooltip v-for="score in row.scores" :key="score.name" :content="scoreDescription(score.name)" placement="top">
               <el-tag size="small" class="score-tag">{{ scoreLabel(score.name) }}: {{ formatScore(score.value) }}</el-tag>
             </el-tooltip>
@@ -981,7 +985,7 @@ onBeforeUnmount(() => {
         </el-table-column>
         <el-table-column label="Trace" width="80">
           <template #default="{ row }">
-            <el-link v-if="row.langfuseTraceUrl" :href="row.langfuseTraceUrl" target="_blank" type="primary">查看</el-link>
+            <el-link v-if="row.langfuseTraceUrl" :href="row.langfuseTraceUrl" target="_blank" type="primary">{{ t('admin.eval.view') }}</el-link>
             <span v-else>-</span>
           </template>
         </el-table-column>
@@ -1097,4 +1101,21 @@ onBeforeUnmount(() => {
 .case-actions { display: inline-flex; align-items: center; gap: 2px; }
 @media (max-width: 1120px) { .evaluation-sidebar { width: 230px !important; }.evaluation-main { padding: 20px; }.evaluation-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }.evaluation-hero { flex-direction: column; }.evaluation-hero-actions { justify-content: flex-start; } }
 @media (max-width: 760px) { .evaluation-sidebar { display: none; }.evaluation-main { padding: 14px; }.evaluation-summary-grid, .score-type-grid { grid-template-columns: 1fr; }.table-toolbar, .score-guide { align-items: flex-start; flex-direction: column; }.score-guide-items { justify-content: flex-start; }.form-inline, .form-inline.three { grid-template-columns: 1fr; }.evaluation-content-card { padding: 2px 12px 16px; }.evaluation-table-footer { align-items: flex-start; flex-direction: column; }.evaluation-table-footer .el-pagination { margin-left: 0; } }
+.evaluation-hero-title, .evaluation-hero-title > div, .evaluation-main, .evaluation-content-card { min-width: 0; }
+.title-line, .toolbar-actions { flex-wrap: wrap; }
+.title-line h2, .evaluation-hero small, .evaluation-hero p, .score-type-card small { overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .evaluation-workspace { flex-direction: column; overflow: auto; }
+  .evaluation-workspace .evaluation-sidebar { display: block; width: 100% !important; max-height: 30vh; padding: 12px; }
+  .evaluation-main { flex-shrink: 0; width: 100%; }
+  .evaluation-hero { padding: 14px; gap: 14px; }
+  .evaluation-hero-title { max-width: 100%; }
+  .title-line h2, .score-metric strong, .score-metric small { white-space: normal; }
+  .score-metric-list, .form-inline.two { grid-template-columns: minmax(0, 1fr); }
+  .toolbar-actions .el-button, .evaluation-hero-actions .el-button { margin-left: 0; white-space: normal; height: auto; }
+  .evaluation-table-footer { overflow-x: auto; max-width: 100%; }
+  .table-toolbar > div, .toolbar-actions, .evaluation-table { max-width: 100%; min-width: 0; }
+  .score-coverage, .run-detail-summary, .score-guide-heading { overflow-wrap: anywhere; }
+  .form-inline :deep(.el-form-item__label) { height: auto; line-height: 1.4; }
+}
 </style>

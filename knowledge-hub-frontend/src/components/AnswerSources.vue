@@ -6,6 +6,7 @@ const enqueue = createQueue(4);
 </script>
 
 <script setup>
+import { t, formatDate, formatNumber } from '../i18n';
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, watch } from 'vue';
 import { BookOpen, ChevronDown, Code2, FileText, LocateFixed, RefreshCw } from '@lucide/vue';
 import AnswerText from './AnswerText.vue';
@@ -20,7 +21,7 @@ const host = ref(null);
 const target = ref(null);
 const count = ref(0);
 const markers = ref([]);
-const assessment = ref('');
+const assessment = ref(null);
 const rows = shallowRef([]);
 const detail = shallowRef(null);
 const busy = ref(false);
@@ -36,23 +37,23 @@ const mentioned = computed(() => new Set(answerRows(props.text)
   .flatMap(row => row.parts.map(part => part.marker).filter(Boolean))));
 
 function assessmentLabel(result) {
-  if (result.insufficientEvidence === true) return '证据不足';
-  const level = { high: '高', medium: '中', low: '低' }[result.confidence];
-  return level ? '回答置信度 · ' + level : '';
+  if (result.insufficientEvidence === true) return t('content.source.insufficient');
+  const level = { high: t('content.source.high'), medium: t('content.source.medium'), low: t('content.source.low') }[result.confidence];
+  return level ? t('content.source.confidence', { level }) : '';
 }
 
 function locationLabel(source) {
   if (source.kind === 'code') {
-    const range = source.startLine && source.endLine ? '第 ' + source.startLine + '–' + source.endLine + ' 行' : '';
+    const range = source.startLine && source.endLine ? t('content.source.lines', { start: source.startLine, end: source.endLine }) : '';
     return [source.relativePath, range].filter(Boolean).join(' · ');
   }
-  return [source.headingPath, source.pageNumber > 0 ? '第 ' + source.pageNumber + ' 页' : ''].filter(Boolean).join(' · ');
+  return [source.headingPath, source.pageNumber > 0 ? t('content.source.page', { page: formatNumber(source.pageNumber) }) : ''].filter(Boolean).join(' · ');
 }
 
 function versionLabel(source) {
   const date = source.updatedAt && new Date(source.updatedAt);
-  const updated = date && Number.isFinite(date.getTime()) ? '更新于 ' + date.toLocaleDateString('zh-CN') : '';
-  const revision = source.sourceRevision != null ? '索引版本 ' + source.sourceRevision : '';
+  const updated = date && Number.isFinite(date.getTime()) ? t('content.source.updated', { date: formatDate(date, { year: 'numeric', month: 'numeric', day: 'numeric' }) }) : '';
+  const revision = source.sourceRevision != null ? t('content.source.revision', { revision: source.sourceRevision }) : '';
   return [source.repositoryName, revision, source.commitSha?.slice(0, 8), updated].filter(Boolean).join(' · ');
 }
 
@@ -72,7 +73,7 @@ function clearSources() {
   markers.value = [];
   rows.value = [];
   detail.value = null;
-  assessment.value = '';
+  assessment.value = null;
   error.value = false;
   busy.value = false;
 }
@@ -94,7 +95,7 @@ async function load(mode = 'summary', selected) {
         cache: 'no-store',
       });
       if ([401, 403, 404].includes(response.status)) return { restricted: true };
-      if (!response.ok) throw new Error('来源暂不可用');
+      if (!response.ok) throw new Error(t('content.source.unavailable'));
       return response.json();
     });
     if (signal.aborted) return;
@@ -103,7 +104,7 @@ async function load(mode = 'summary', selected) {
       emit('restricted', props.recordId);
       return;
     }
-    if (!Array.isArray(result?.sources)) throw new Error('来源格式无效');
+    if (!Array.isArray(result?.sources)) throw new Error(t('content.source.invalid'));
     const available = result.sources;
     // 编号必须来自原记录且一一对应，绝不根据展示顺序补号。
     const frequencies = new Map();
@@ -112,7 +113,10 @@ async function load(mode = 'summary', selected) {
     }
     markers.value = [...frequencies.keys()].filter(marker => frequencies.get(marker) === 1);
     count.value = available.length;
-    assessment.value = assessmentLabel(result);
+    assessment.value = {
+      insufficientEvidence: result.insufficientEvidence,
+      confidence: result.confidence,
+    };
     if (mode === 'summary') {
       rows.value = [];
       return;
@@ -184,22 +188,22 @@ function revealMatch() {
     <div v-if="count || error" class="source-panel" :aria-busy="busy">
       <button v-if="count" type="button" class="source-toggle" :aria-expanded="expanded" :disabled="busy" @click="toggle">
         <BookOpen :size="15" />
-        <span>参考来源</span>
-        <span class="source-count">{{ count }}</span>
-        <span v-if="assessment" class="source-assessment">{{ assessment }}</span>
-        <RefreshCw v-if="busy" :size="14" aria-label="核验中" />
+        <span>{{ t('content.source.references') }}</span>
+        <span class="source-count">{{ formatNumber(count) }}</span>
+        <span v-if="assessment && assessmentLabel(assessment)" class="source-assessment">{{ assessmentLabel(assessment) }}</span>
+        <RefreshCw v-if="busy" :size="14" :aria-label="t('content.source.checking')" />
         <ChevronDown v-else :size="14" :class="{ rotated: expanded }" />
       </button>
       <button v-if="error" type="button" class="source-retry" @click="load()">
-        <RefreshCw :size="13" /> 来源暂不可用，重新核验
+        <RefreshCw :size="13" /> {{ t('content.source.retry') }}
       </button>
       <ol v-if="expanded" class="source-list">
         <li v-for="(item, i) in rows" :key="i">
           <div class="source-label">
             <component :is="item.kind === 'code' ? Code2 : FileText" :size="14" />
-            {{ item.kind === 'code' ? '代码' : '文档' }}
-            <span v-if="item.marker" class="source-cited">正文引用 [{{ item.marker }}]</span>
-            <span v-else>检索参考</span>
+            {{ item.kind === 'code' ? t('content.source.code') : t('content.source.document') }}
+            <span v-if="item.marker" class="source-cited">{{ t('content.source.cited', { marker: item.marker }) }}</span>
+            <span v-else>{{ t('content.source.retrieved') }}</span>
           </div>
           <strong>{{ item.title }}</strong>
           <div v-if="locationLabel(item)" class="source-meta">{{ locationLabel(item) }}</div>
@@ -207,7 +211,7 @@ function revealMatch() {
           <div v-if="item.content" class="source-preview">{{ item.content }}</div>
           <button type="button" class="source-open" :disabled="busy" @click="load('detail', item)">
             <LocateFixed :size="14" />
-            {{ !item.context?.match ? '查看片段' : item.kind === 'code' ? '定位代码行' : '定位原文段落' }}
+            {{ !item.context?.match ? t('content.source.snippet') : item.kind === 'code' ? t('content.source.locateCode') : t('content.source.locateText') }}
           </button>
         </li>
       </ol>
@@ -230,12 +234,12 @@ function revealMatch() {
       </template>
       <section class="source-detail">
         <div class="source-label">
-          <span v-if="detail.marker" class="source-cited">正文引用 [{{ detail.marker }}]</span>
-          <span v-else>检索参考</span>
-          <span>{{ detail.kind === 'code' ? '静态代码片段' : '文档片段' }}</span>
+          <span v-if="detail.marker" class="source-cited">{{ t('content.source.cited', { marker: detail.marker }) }}</span>
+          <span v-else>{{ t('content.source.retrieved') }}</span>
+          <span>{{ detail.kind === 'code' ? t('content.source.staticCode') : t('content.source.documentExcerpt') }}</span>
         </div>
         <div v-if="!detail.context?.match" class="source-fallback">
-          无法精确定位，以下为当前可查看的证据片段。
+          {{ t('content.source.fallback') }}
         </div>
         <pre v-if="detail.kind === 'code' && detail.context?.match && detail.startLine" ref="target" class="source-code"><code
           v-for="(line, index) in detail.context.match.split(/\r?\n/)" :key="index"
@@ -248,6 +252,7 @@ function revealMatch() {
 </template>
 
 <style scoped>
+.source-panel .source-toggle, .source-detail .source-label { flex-wrap: wrap; max-width: 100%; white-space: normal; }
 .answer-with-sources, .viewer-title { overflow-wrap: anywhere; }
 .source-panel {
   display: grid;

@@ -1,4 +1,5 @@
 <script setup>
+import { t, locale } from '../i18n';
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { requestJson } from '../lib/requests';
 
@@ -32,7 +33,7 @@ async function load() {
   const fail = (message) => {
     if (current !== task) return;
     dispose();
-    error.value = message || '卡片加载失败';
+    error.value = message || (() => t('content.card.loadFailed'));
   };
   try {
     const card = props.card;
@@ -59,7 +60,7 @@ async function load() {
       { name: 'knowledge-hub', version: '1.0.0' },
       { message: { text: {} } },
       {
-        hostContext: { theme: 'light', locale: 'zh-CN', displayMode: 'inline' },
+        hostContext: { theme: 'light', locale: locale.value, displayMode: 'inline' },
       },
     );
     task.bridge = bridge;
@@ -88,17 +89,20 @@ async function load() {
         clearTimeout(task.timer);
         ready.value = true;
       } catch {
-        fail('卡片数据传递失败');
+        fail(() => t('content.card.transferFailed'));
       }
     };
     await bridge.connect(new PostMessageTransport(child, child));
     if (current !== task) return;
-    task.timer = setTimeout(() => fail('卡片未完成 MCP Apps 初始化'), 12000);
+    task.timer = setTimeout(() => fail(() => t('content.card.timeout')), 12000);
     frame.value.srcdoc = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'">${data.html}`;
   } catch (err) {
     fail(err.message);
   }
 }
+watch(locale, (value) => {
+  current?.bridge?.setHostContext?.({ theme: 'light', locale: value, displayMode: 'inline' });
+});
 watch([host, () => props.card.ticket], ([element], _, cleanup) => {
   if (!element) return;
   let observer;
@@ -126,10 +130,10 @@ onBeforeUnmount(dispose);
   <section ref="host" class="app-card" :aria-label="card.toolName">
     <div v-if="!active" :style="{minHeight: height + 'px'}"></div>
     <div v-else-if="error" role="alert">
-      {{ error }} <button type="button" @click="load">重试加载</button>
+      {{ typeof error === 'function' ? error() : error }} <button type="button" @click="load">{{ t('content.card.retry') }}</button>
     </div>
     <template v-else>
-      <div v-if="!ready" role="status">正在加载交互卡片…</div>
+      <div v-if="!ready" role="status">{{ t('content.card.loading') }}</div>
       <iframe
         ref="frame"
         :key="card.ticket"
@@ -150,7 +154,7 @@ onBeforeUnmount(dispose);
             suggestion = '';
           "
         >
-          填入输入框
+          {{ t('content.card.insert') }}
         </button>
       </div>
     </template>

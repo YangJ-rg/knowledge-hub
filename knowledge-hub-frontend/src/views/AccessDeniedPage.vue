@@ -1,4 +1,5 @@
 <script setup>
+import { t } from '../i18n';
 import AppHeader from '../components/AppHeader.vue';
 
 function goHome() {
@@ -11,9 +12,9 @@ function goHome() {
     <AppHeader active="" />
     <main class="access-denied-card">
       <div class="access-denied-icon">403</div>
-      <h1>暂无访问权限</h1>
-      <p>当前账号未配置该模块权限，请联系系统管理员分配角色后再试。</p>
-      <el-button type="primary" @click="goHome">返回首页</el-button>
+      <h1>{{ t('core.denied') }}</h1>
+      <p>{{ t('core.deniedDetail') }}</p>
+      <el-button type="primary" @click="goHome">{{ t('core.backHome') }}</el-button>
     </main>
   </div>
 </template>

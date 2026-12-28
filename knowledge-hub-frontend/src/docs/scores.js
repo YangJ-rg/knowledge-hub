@@ -1,3 +1,5 @@
+import contentMessages from '../i18n/messages/content.js';
+
 export const scoreReferences = [
   score('vector-score', ['vectorScore', '向量相关度分数', '向量检索分数']),
   score('bm25-score', ['bm25Score', 'BM25 原始分数', 'BM25 相关度分数']),
@@ -43,4 +45,30 @@ export const scoreReferences = [
 
 function score(sectionId, aliases) {
   return { sectionId, aliases };
+}
+
+// Keep display names separate from the tokens used to recognize references.
+const metricKeys = new Map([
+  ['ops.latency_ms', 'latency'],
+  ['ops.used_retrieval', 'usedRetrieval'],
+  ['ops.retrieval_result_count', 'resultCount'],
+  ['behavior.evidence_state', 'evidenceState'],
+  ['quality.citation_presence', 'citationPresence'],
+  ['quality.citation_index_validity', 'citation-index-validity'],
+  ['user.feedback', 'userFeedback'],
+  ['quality.manual_review', 'manualReview'],
+  ['点赞点踩评分', 'userFeedback'],
+  ['人工复核评分', 'manualReview'],
+  ['记忆重要度', 'memoryImportance'],
+  ['记忆置信度', 'memoryConfidence'],
+  ['bm25 原始分数', 'rawBm25'],
+]);
+
+export function scoreName(sectionId, displayToken, t = (key) => contentMessages[key].zh) {
+  const specific = metricKeys.get(displayToken.trim().toLocaleLowerCase('en-US'));
+  if (specific) return t(`content.score.${specific}`);
+  const metricKey = `content.score.${sectionId}`;
+  if (contentMessages[metricKey]) return t(metricKey);
+  const headingKey = `content.section.scoring-system.${sectionId}`;
+  return contentMessages[headingKey] ? t(headingKey) : displayToken;
 }

@@ -1,4 +1,5 @@
 <script setup>
+import { t, formatNumber } from '../i18n';
 import { computed } from 'vue';
 import {
   Check,
@@ -9,6 +10,7 @@ import {
   WarningFilled,
 } from '@element-plus/icons-vue';
 import { getMcpFieldError } from '../lib/mcpInput';
+import { apiErrorMessage } from '../lib/apiError';
 
 const props = defineProps({ request: { type: Object, required: true } });
 const emit = defineEmits(['update-field', 'confirm', 'cancel']);
@@ -25,12 +27,12 @@ const fieldErrors = computed(() => Object.fromEntries(
 ));
 const hasErrors = computed(() => Object.values(fieldErrors.value).some(Boolean));
 const statusMeta = computed(() => ({
-  pending: { label: '等待确认', tone: 'pending', icon: InfoFilled },
-  executing: { label: '正在调用', tone: 'running', icon: Loading },
-  failed: { label: '调用失败', tone: 'danger', icon: WarningFilled },
-  cancelled: { label: '已取消', tone: 'muted', icon: Close },
-  expired: { label: '已过期', tone: 'warning', icon: WarningFilled },
-}[props.request.status] ?? { label: '等待确认', tone: 'pending', icon: InfoFilled }));
+  pending: { label: t('content.input.pending'), tone: 'pending', icon: InfoFilled },
+  executing: { label: t('content.input.running'), tone: 'running', icon: Loading },
+  failed: { label: t('content.input.failed'), tone: 'danger', icon: WarningFilled },
+  cancelled: { label: t('content.input.cancelled'), tone: 'muted', icon: Close },
+  expired: { label: t('content.input.expired'), tone: 'warning', icon: WarningFilled },
+}[props.request.status] ?? { label: t('content.input.pending'), tone: 'pending', icon: InfoFilled }));
 
 function fieldDescription(field) {
   return field.description && field.description !== field.label
@@ -44,8 +46,8 @@ function dateValueFormat(field) {
 
 function structuredPlaceholder(field) {
   return field.type === 'array'
-    ? '请输入 JSON 数组，例如 ["A", "B"]'
-    : '请输入 JSON 对象，例如 {"key": "value"}';
+    ? t('content.input.array')
+    : t('content.input.object');
 }
 
 </script>
@@ -61,9 +63,9 @@ function structuredPlaceholder(field) {
         <span class="mcp-input-tool-icon" aria-hidden="true"><el-icon><Tools /></el-icon></span>
         <div>
           <span class="mcp-input-eyebrow">
-            需要你的确认
+            {{ t('content.input.confirmation') }}
           </span>
-          <strong>完善工具调用参数</strong>
+          <strong>{{ t('content.input.parameters') }}</strong>
           <code>{{ request.service }} / {{ request.tool }}</code>
         </div>
       </div>
@@ -78,8 +80,7 @@ function structuredPlaceholder(field) {
     <div v-if="editable" class="mcp-input-guidance">
       <el-icon><InfoFilled /></el-icon>
       <span>
-        工具需要 {{ fields.length }} 个参数，已从问题中识别 {{ recoveredCount }} 个。
-        请核对后再继续，所有内容都可以修改。
+        {{ t('content.input.instructions', { total: formatNumber(fields.length), detected: formatNumber(recoveredCount) }) }}
       </span>
     </div>
 
@@ -98,7 +99,7 @@ function structuredPlaceholder(field) {
         <template #label>
           <span class="mcp-field-label">
             <span>{{ field.label }}</span>
-            <small>{{ field.required ? '必填' : '选填' }}</small>
+            <small>{{ field.required ? t('content.input.required') : t('content.input.optional') }}</small>
           </span>
         </template>
 
@@ -106,7 +107,7 @@ function structuredPlaceholder(field) {
           v-if="field.enum?.length"
           :model-value="request.values?.[field.name]"
           :disabled="request.status === 'executing'"
-          :placeholder="`请选择${field.label}`"
+          :placeholder="t('content.input.select', { name: field.label })"
           clearable
           @update:model-value="emit('update-field', field.name, $event)"
         >
@@ -121,12 +122,12 @@ function structuredPlaceholder(field) {
           v-else-if="field.type === 'boolean'"
           :model-value="request.values?.[field.name]"
           :disabled="request.status === 'executing'"
-          :placeholder="`请选择${field.label}`"
+          :placeholder="t('content.input.select', { name: field.label })"
           :clearable="!field.required"
           @update:model-value="emit('update-field', field.name, $event)"
         >
-          <el-option label="是" :value="true" />
-          <el-option label="否" :value="false" />
+          <el-option :label="t('content.input.yes')" :value="true" />
+          <el-option :label="t('content.input.no')" :value="false" />
         </el-select>
         <el-input-number
           v-else-if="field.type === 'number' || field.type === 'integer'"
@@ -144,7 +145,7 @@ function structuredPlaceholder(field) {
           :type="field.format === 'date-time' ? 'datetime' : 'date'"
           :value-format="dateValueFormat(field)"
           :disabled="request.status === 'executing'"
-          :placeholder="`请选择${field.label}`"
+          :placeholder="t('content.input.select', { name: field.label })"
           @update:model-value="emit('update-field', field.name, $event)"
         />
         <el-input
@@ -162,29 +163,30 @@ function structuredPlaceholder(field) {
           :disabled="request.status === 'executing'"
           :maxlength="field.maxLength"
           :minlength="field.minLength"
-          :placeholder="`请输入${field.label}`"
+          :placeholder="t('content.input.enter', { name: field.label })"
           @update:model-value="emit('update-field', field.name, $event)"
         />
 
         <div v-if="fieldDescription(field) || field.extracted" class="mcp-field-meta">
           <span v-if="fieldDescription(field)">{{ fieldDescription(field) }}</span>
           <span v-if="field.extracted" class="mcp-field-recovered">
-            <el-icon><Check /></el-icon> 已自动识别
+            <el-icon><Check /></el-icon> {{ t('content.input.recognized') }}
           </span>
         </div>
       </el-form-item>
     </el-form>
 
     <div v-if="request.error" class="mcp-input-error" role="alert">
-      <el-icon><WarningFilled /></el-icon><span>{{ request.error }}</span>
+      <el-icon><WarningFilled /></el-icon>
+      <span>{{ apiErrorMessage(request.error, t('content.ask.callFailed')) }}</span>
     </div>
 
     <footer v-if="editable" class="mcp-input-actions">
-      <span>{{ requiredFields.length }} 项必填</span>
+      <span>{{ t('content.input.requiredCount', { count: formatNumber(requiredFields.length) }) }}</span>
       <div>
-        <el-button @click="emit('cancel')"><el-icon><Close /></el-icon>取消</el-button>
+        <el-button @click="emit('cancel')"><el-icon><Close /></el-icon>{{ t('content.input.cancel') }}</el-button>
         <el-button type="primary" :disabled="hasErrors" @click="emit('confirm')">
-          <el-icon><Check /></el-icon>确认并继续
+          <el-icon><Check /></el-icon>{{ t('content.input.continue') }}
         </el-button>
       </div>
     </footer>
@@ -338,5 +340,10 @@ function structuredPlaceholder(field) {
   .mcp-input-actions > div { display: grid; grid-template-columns: 1fr 1fr; }
   .mcp-input-actions :deep(.el-button) { width: 100%; }
   .mcp-input-error { margin-right: 15px; margin-left: 15px; }
+}
+@media (max-width: 600px) {
+  .mcp-input-card { min-width: 0; overflow-wrap: anywhere; }
+  .mcp-input-card header, .mcp-input-card footer, .mcp-input-card footer > div { flex-wrap: wrap; gap: 8px; }
+  .mcp-input-card .el-button { white-space: normal; height: auto; min-height: 32px; }
 }
 </style>
