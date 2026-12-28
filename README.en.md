@@ -1,0 +1,55 @@
+# Knowledge Hub
+
+[简体中文](README.md) · [English](README.en.md)
+
+Upload a travel policy in Excel, ask Knowledge Hub about the nightly lodging limit in Shanghai, and expand the source to check the amount and unit.
+
+**[Download the Excel sample](examples/travel-policy.xlsx)** · [Four-step tutorial](#excel) · [Question and expected answer](examples/travel-policy.md)
+
+**The screenshot shows the RC1 Chinese UI.** The running RC1 application parsed the synthetic workbook, retrieved the evidence, and displayed the source. A local mock endpoint supplied embeddings, intent planning, and answers. The run covered this Chinese demo workflow.
+
+<a name="citation"></a>
+
+[![RC1 Chinese UI. What is the lodging limit in Shanghai in yuan per person per night? The answer is 580 yuan per person per night with medium confidence. The expanded travel-policy source shows the header, Shanghai 580, and View excerpt.](docs/images/excel-citation.png)](docs/images/excel-citation.png)
+
+RC1 Chinese UI · Mock answer · Source expanded, excerpt drawer closed.
+
+<a name="excel"></a>
+
+## Check a lodging limit in a travel policy
+
+Follow the [public-image installation guide](deploy/public/registry/README.md) (in Chinese) to set up the application and configure the embedding and answer models. All spending limits in this workbook are fictional.
+
+### 01 Upload the workbook
+
+In **知识管理 → 我的文档** (Knowledge management → My documents), select **文件上传** (Upload file) and choose [travel-policy.xlsx](examples/travel-policy.xlsx). Keep the Markdown file for comparison. Upload only the workbook.
+
+[![RC1 Chinese UI. My documents lists travel-policy.xlsx as an XLSX draft.](docs/images/excel-upload.png)](docs/images/excel-upload.png)
+
+### 02 Review and publish
+
+An administrator approves the document in **审核工作台** (Review desk). The uploader then publishes it manually in **我的文档** (My documents). Confirm publication and wait for parsing and indexing. If a draft preview returns HTTP 404 or keeps loading, check its publication status first.
+
+[![RC1 Chinese UI. My documents shows travel-policy.xlsx as published, with a View details link in the build history column.](docs/images/excel-publish.png)](docs/images/excel-publish.png)
+
+### 03 Ask a question
+
+Open **AI智能问答** (AI Q&A). Under **知识范围** (Knowledge scope), select **文档** (Documents), then enter and send the question below. This control sets the search scope for documents.
+
+> 上海的住宿费上限是多少元每人每晚？请给出依据。
+
+The question asks “What is the lodging limit in Shanghai in yuan per person per night? Please cite the source.”
+
+[![RC1 Chinese UI before sending. Documents is selected under Knowledge scope. The Chinese question asks for the Shanghai lodging limit per person per night and supporting evidence.](docs/images/excel-question.png)](docs/images/excel-question.png)
+
+The workbook `travel-policy.xlsx` was the only source. The mock endpoint extracted 580 from the retrieved evidence and answered **580 yuan per person per night**.
+
+### 04 Check the source
+
+Expand **参考来源 1** (Source 1) and compare the [source card in the first image](#citation). Its title is `travel-policy` and the answer confidence is 中 (medium). Select **查看片段** (View excerpt) to see this message.
+
+> 无法精确定位，以下为当前可查看的证据片段。
+
+The app could not pinpoint the exact location and is showing the available evidence. The excerpt contains **the header and three city rows**. Read the heading **住宿费上限（元/人/晚）** (lodging limit in yuan per person per night), then find **上海** (Shanghai) and **580**.
+
+To check individual cells, open the [original workbook](examples/travel-policy.xlsx) manually and select the **差旅政策** sheet. Read the unit in B1, the city in A2, and the amount in B2.
