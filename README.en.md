@@ -53,3 +53,13 @@ Expand **参考来源 1** (Source 1) and compare the [source card in the first i
 The app could not pinpoint the exact location and is showing the available evidence. The excerpt contains **the header and three city rows**. Read the heading **住宿费上限（元/人/晚）** (lodging limit in yuan per person per night), then find **上海** (Shanghai) and **580**.
 
 To check individual cells, open the [original workbook](examples/travel-policy.xlsx) manually and select the **差旅政策** sheet. Read the unit in B1, the city in A2, and the amount in B2.
+
+## Quick Docker deployment
+
+### RC2 standalone deployment package (pending release)
+
+`deploy-v1.0.0-rc.2.tar.gz` and its companion `.sha256` checksum file are pending release. Once published, get both files from [GitHub Releases](https://github.com/YangJ-rg/knowledge-hub/releases), verify the archive, and follow the installation guide included in it. The RC2 installer fetches the `frontend-1.0.0-rc.2` and `backend-1.0.0-rc.1` images by pinned digest.
+
+### RC1 installation from the source checkout
+
+For the current source checkout, see the [RC1 public-image installation guide](deploy/public/registry/README.md) (in Chinese).

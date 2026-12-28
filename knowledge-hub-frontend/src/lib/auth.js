@@ -97,7 +97,7 @@ export function installAuthFetchInterceptor() {
   if (globalThis.__khAuthFetchInstalled) return;
   queryFetch = createQueryFetch(globalThis.fetch.bind(globalThis));
   const originalFetch = queryFetch.request;
-  globalThis.fetch = async (input, init = {}) => {
+  globalThis.fetch = async (input, { handleAuthErrorsLocally = false, ...init } = {}) => {
     const session = getAuthSession();
     const url = typeof input === 'string' ? input : input?.url || '';
     if (!session?.accessToken || url.startsWith('/api/auth/')) {
@@ -120,13 +120,16 @@ export function installAuthFetchInterceptor() {
       }
       if (response.status === 401) {
         clearAuthSession();
-        if (!window.location.hash.includes('/login')) window.location.hash = '/login';
+        if (!handleAuthErrorsLocally && !window.location.hash.includes('/login')) {
+          window.location.hash = '/login';
+        }
       }
     }
     // /rbac/me 是权限初始化接口，刷新期间的瞬时 403/网络异常不能直接把
     // 当前页面导航到 access-denied；由 App 的权限加载器负责重试和决策。
     if (
       response.status === 403 &&
+      !handleAuthErrorsLocally &&
       !url.startsWith('/api/auth/') &&
       !url.includes('/api/rbac/me')
     ) {

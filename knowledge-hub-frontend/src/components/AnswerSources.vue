@@ -20,7 +20,7 @@ const emit = defineEmits(['restricted']);
 const host = ref(null);
 const target = ref(null);
 const count = ref(0);
-const markers = ref([]);
+const authorizedMarkers = ref([]);
 const assessment = ref(null);
 const rows = shallowRef([]);
 const detail = shallowRef(null);
@@ -35,6 +35,8 @@ let observer;
 
 const mentioned = computed(() => new Set(answerRows(props.text)
   .flatMap(row => row.parts.map(part => part.marker).filter(Boolean))));
+
+const markers = computed(() => authorizedMarkers.value.filter(marker => mentioned.value.has(marker)));
 
 function assessmentLabel(result) {
   if (result.insufficientEvidence === true) return t('content.source.insufficient');
@@ -70,7 +72,7 @@ function sameSource(a, b) {
 function clearSources() {
   controller?.abort();
   count.value = 0;
-  markers.value = [];
+  authorizedMarkers.value = [];
   rows.value = [];
   detail.value = null;
   assessment.value = null;
@@ -109,9 +111,9 @@ async function load(mode = 'summary', selected) {
     // 编号必须来自原记录且一一对应，绝不根据展示顺序补号。
     const frequencies = new Map();
     for (const { marker } of available) {
-      if (mentioned.value.has(marker)) frequencies.set(marker, (frequencies.get(marker) || 0) + 1);
+      if (marker) frequencies.set(marker, (frequencies.get(marker) || 0) + 1);
     }
-    markers.value = [...frequencies.keys()].filter(marker => frequencies.get(marker) === 1);
+    authorizedMarkers.value = [...frequencies.keys()].filter(marker => frequencies.get(marker) === 1);
     count.value = available.length;
     assessment.value = {
       insufficientEvidence: result.insufficientEvidence,
@@ -121,7 +123,7 @@ async function load(mode = 'summary', selected) {
       rows.value = [];
       return;
     }
-    const items = available.map(source => ({ ...source, marker: markers.value.includes(source.marker) ? source.marker : null }));
+    const items = available.map(source => ({ ...source, marker: authorizedMarkers.value.includes(source.marker) ? source.marker : null }));
     if (mode === 'list' || expanded.value) rows.value = items;
     if (mode === 'detail') {
       detail.value = items.find(item => typeof selected === 'string'
@@ -150,7 +152,7 @@ function deactivate() { active.value = false; }
 function blur() { focused.value = false; }
 function focus() { focused.value = !document.hidden; }
 
-watch([() => props.recordId, () => props.text, inView, active, focused], () => {
+watch([() => props.recordId, inView, active, focused], () => {
   clearSources();
   if (active.value && inView.value && focused.value) void load();
 }, { flush: 'sync' });
@@ -202,7 +204,7 @@ function revealMatch() {
           <div class="source-label">
             <component :is="item.kind === 'code' ? Code2 : FileText" :size="14" />
             {{ item.kind === 'code' ? t('content.source.code') : t('content.source.document') }}
-            <span v-if="item.marker" class="source-cited">{{ t('content.source.cited', { marker: item.marker }) }}</span>
+            <span v-if="markers.includes(item.marker)" class="source-cited">{{ t('content.source.cited', { marker: item.marker }) }}</span>
             <span v-else>{{ t('content.source.retrieved') }}</span>
           </div>
           <strong>{{ item.title }}</strong>
@@ -234,7 +236,7 @@ function revealMatch() {
       </template>
       <section class="source-detail">
         <div class="source-label">
-          <span v-if="detail.marker" class="source-cited">{{ t('content.source.cited', { marker: detail.marker }) }}</span>
+          <span v-if="markers.includes(detail.marker)" class="source-cited">{{ t('content.source.cited', { marker: detail.marker }) }}</span>
           <span v-else>{{ t('content.source.retrieved') }}</span>
           <span>{{ detail.kind === 'code' ? t('content.source.staticCode') : t('content.source.documentExcerpt') }}</span>
         </div>

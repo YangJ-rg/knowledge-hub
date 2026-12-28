@@ -1,7 +1,8 @@
 <script setup>
 import { t, formatDate, formatNumber } from '../i18n';
-import { useLatestRequest, createQueue } from '../lib/requests';
+import { useLatestRequest, createQueue, requestJson } from '../lib/requests';
 import { apiErrorMessage } from '../lib/apiError';
+import { clearAuthSession } from '../lib/auth';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
@@ -83,6 +84,25 @@ const retryingUploadTaskId = ref('');
 const deletingUploadTaskId = ref('');
 const previewVisible = ref(false);
 const previewLoading = ref(false);
+const previewErrorKey = ref('');
+const previewDocumentId = ref(null);
+let previewController;
+
+watch(previewVisible, (visible) => {
+  if (!visible) previewController?.abort();
+}, { flush: 'sync' });
+
+function signInForPreview() {
+  clearAuthSession();
+  window.location.hash = '/login';
+}
+
+function previewErrorMessageKey(status) {
+  if (status === 401) return 'content.manage.previewSignIn';
+  if (status === 403) return 'content.manage.previewForbidden';
+  if (status === 404) return 'content.manage.previewUnavailable';
+  return 'content.manage.previewRetryMessage';
+}
 const activeDocument = ref(null);
 const savingImageCorrection = ref(false);
 const imageOcrDraft = ref('');
@@ -1094,20 +1114,32 @@ function formatFileSize(value) {
   return `${formatNumber(bytes / 1024 / 1024, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} MB`;
 }
 
-async function openPreview(row) {
+function openPreview(row) {
+  previewDocumentId.value = row.id;
   previewVisible.value = true;
+  void loadPreview();
+}
+
+async function loadPreview() {
+  previewController?.abort();
+  previewController = new AbortController();
+  const { signal } = previewController;
   previewLoading.value = true;
+  previewErrorKey.value = '';
   activeDocument.value = null;
+  imageOcrDraft.value = '';
   try {
-    activeDocument.value = await fetchJson(
-      withUserContextUrl(`/api/documents/${row.id}`),
+    const doc = await requestJson(
+      withUserContextUrl(`/api/documents/${encodeURIComponent(previewDocumentId.value)}`),
+      { signal, cache: 'no-store', handleAuthErrorsLocally: true },
     );
-    imageOcrDraft.value =
-      activeDocument.value?.parseMeta?.imageAnalysis?.ocrText || '';
-  } catch (err) {
-    ElMessage.error(documentErrorMessage(err, t('content.manage.detailsFailed')));
+    if (signal.aborted) return;
+    activeDocument.value = doc;
+    imageOcrDraft.value = doc.parseMeta?.imageAnalysis?.ocrText || '';
+  } catch (error) {
+    if (!signal.aborted) previewErrorKey.value = previewErrorMessageKey(error?.status);
   } finally {
-    previewLoading.value = false;
+    if (!signal.aborted) previewLoading.value = false;
   }
 }
 
@@ -1565,6 +1597,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  previewController?.abort();
   window.removeEventListener('hashchange', handleDocumentHashChange);
   if (uploadTaskPollTimer) clearInterval(uploadTaskPollTimer);
   if (codeRepositoryPollTimer) clearInterval(codeRepositoryPollTimer);
@@ -2433,14 +2466,27 @@ onBeforeUnmount(() => {
           <strong>{{
             activeDocument ? getOriginalFileName(activeDocument) : t('content.manage.details')
           }}</strong>
-          <span>{{
+          <span v-if="activeDocument || previewLoading">{{
             activeDocument ? getFileTypeLabel(activeDocument) : t('content.manage.loading')
           }}</span>
         </div>
       </template>
 
-      <div v-loading="previewLoading" class="viewer-shell">
-        <div v-if="activeDocument" class="citation-anchor">
+      <div v-loading="previewLoading" class="viewer-shell" :aria-busy="previewLoading">
+        <div v-if="previewErrorKey" class="document-preview-error">
+          <p role="alert">{{ t(previewErrorKey) }}</p>
+          <el-button v-if="previewErrorKey === 'content.manage.previewSignIn'" @click="signInForPreview">
+            {{ t('content.manage.previewSignInAction') }}
+          </el-button>
+          <el-button
+            v-else-if="previewErrorKey === 'content.manage.previewRetryMessage'"
+            :disabled="previewLoading"
+            @click="loadPreview"
+          >
+            {{ t('content.manage.previewRetryAction') }}
+          </el-button>
+        </div>
+        <div v-else-if="activeDocument" class="citation-anchor">
           <div>
             <strong>{{ t('content.manage.information') }}</strong>
             <p>
@@ -2649,6 +2695,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.document-preview-error { overflow-wrap: anywhere; }
 .document-sidebar { overflow-wrap: anywhere; }
 .document-workspace .document-main, .document-table-card, .review-list-card, .code-repository-panel,
 .review-workbench, .code-repository-name-cell, .document-name-cell { min-width: 0; max-width: 100%; }

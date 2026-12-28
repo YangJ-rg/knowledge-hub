@@ -54,6 +54,12 @@ RC1 中文界面 · 模拟回答 · 已展开来源卡片，片段抽屉尚未�
 
 ## Docker 快速部署
 
+### RC2 独立部署包（待发布）
+
+`deploy-v1.0.0-rc.2.tar.gz` 和同名的 `.sha256` 校验文件尚未发布。发布后可在 [GitHub Releases](https://github.com/YangJ-rg/knowledge-hub/releases) 获取两份文件，校验后解包，按包内指南安装。RC2 安装器按固定摘要获取 `frontend-1.0.0-rc.2` 和 `backend-1.0.0-rc.1` 镜像。
+
+### RC1 从源码仓库安装
+
 在包含 `deploy/public/registry/prepare.py` 的[开源仓库](https://github.com/YangJ-rg/knowledge-hub)根目录，首次启动只需一条命令。
 
 ```sh

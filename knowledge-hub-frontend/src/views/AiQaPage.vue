@@ -257,8 +257,11 @@ const { messages, status, error, sendMessage, stop, clearError } = useChat({
   onData: (part) => {
     lastStreamActivity = Date.now();
     if (part.type === 'data-done') {
+      // The SDK commits this persistent part with the streamed assistant message.
+      // Mutating its message array in onData can race with that commit.
       stopMcpInputRecovery();
       stopAnswerDeliveryRecovery();
+      return;
     }
     if (part.type === 'data-pending-question') {
       activePendingQuestion.value = part.data;
@@ -284,11 +287,6 @@ const { messages, status, error, sendMessage, stop, clearError } = useChat({
       registerMcpInputRequest(part.data);
       bindMcpInputRequest(part.data);
       finishMcpInputPause();
-      return;
-    }
-    if (part.type === 'data-done') {
-      ensureCurrentAnswerText(part.data?.answer);
-      attachDataPartToCurrentAnswer(part);
       return;
     }
     if (part.type === 'data-mcp-call') {
@@ -1390,42 +1388,6 @@ function findCurrentAnswerMessageIndex() {
   return messages.value.findLastIndex((message) => message.role === 'assistant');
 }
 
-function ensureCurrentAnswerText(answer) {
-  const text = typeof answer === 'string' ? answer.trim() : '';
-  if (!text) return false;
-
-  const userIndex = messages.value.findIndex(
-    (message) => message.id === activeAnswerUserMessageId && message.role === 'user',
-  );
-  const assistantIndex = userIndex >= 0
-    ? findAssistantAfterUser(messages.value, userIndex)
-    : -1;
-  if (assistantIndex >= 0) {
-    const assistant = messages.value[assistantIndex];
-    if (getMessageText(assistant)) return true;
-    const parts = Array.isArray(assistant.parts) ? assistant.parts : [];
-    messages.value = messages.value.map((message, index) => (
-      index === assistantIndex
-        ? { ...assistant, content: text, parts: [...parts, { type: 'text', text }] }
-        : message
-    ));
-    return true;
-  }
-
-  const answerMessage = {
-    id: `stream-answer-${Date.now()}`,
-    role: 'assistant',
-    content: text,
-    parts: [{ type: 'text', text }],
-    createdAt: new Date().toISOString(),
-  };
-  const nextMessages = [...messages.value];
-  if (userIndex >= 0) nextMessages.splice(userIndex + 1, 0, answerMessage);
-  else nextMessages.push(answerMessage);
-  messages.value = nextMessages;
-  return true;
-}
-
 function finishMcpInputPause() {
   // 服务端在 data-mcp-input-request 后紧接着输出 data-done 与 finish。
   // 这里不能提前 abort：AI SDK 仍在串行处理同一条流的收尾，强制中断会让
@@ -2416,6 +2378,7 @@ onBeforeUnmount(() => {
                 <template v-if="message.content || !message.mcpInputRequests.length">
                   <AnswerSources
                     v-if="message.role === 'assistant' && message.isCompleted && message.evaluation?.qaRecordId && message.evaluation.hasSources !== false"
+                    :key="message.evaluation.qaRecordId"
                     :record-id="message.evaluation.qaRecordId"
                     :text="message.content"
                     @restricted="restrictedRecords.add($event)"
