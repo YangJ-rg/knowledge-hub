@@ -4,6 +4,8 @@
 
 上传一份差旅政策 Excel，向 Knowledge Hub 询问上海的住宿费上限，再展开来源核对金额和单位。
 
+[观看 30 秒演示](https://lbgcrm015.58wos.com.cn/MnrjIhGfEMSp/video/Knowledge-Hub-demo-30s.mp4)
+
 **[下载 Excel 示例](examples/travel-policy.xlsx)** · [四步教程](#excel) · [问题与预期答案](examples/travel-policy.md)
 
 **下图为 RC1 中文界面实图。** RC1 解析合成工作簿、检索证据并展示来源。本地模拟端提供向量、意图规划和回答。本次验证覆盖该中文演示流程。

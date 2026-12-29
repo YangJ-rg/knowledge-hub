@@ -4,6 +4,8 @@
 
 Upload a travel policy in Excel, ask Knowledge Hub about the nightly lodging limit in Shanghai, and expand the source to check the amount and unit.
 
+[Watch the 30-second demo](https://lbgcrm015.58wos.com.cn/MnrjIhGfEMSp/video/Knowledge-Hub-demo-30s.mp4)
+
 **[Download the Excel sample](examples/travel-policy.xlsx)** · [Four-step tutorial](#excel) · [Question and expected answer](examples/travel-policy.md)
 
 **The screenshot shows the RC1 Chinese UI.** The running RC1 application parsed the synthetic workbook, retrieved the evidence, and displayed the source. A local mock endpoint supplied embeddings, intent planning, and answers. The run covered this Chinese demo workflow.
