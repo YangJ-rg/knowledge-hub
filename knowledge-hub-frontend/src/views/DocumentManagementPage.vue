@@ -2,6 +2,7 @@
 import { t, formatDate, formatNumber } from '../i18n';
 import { useLatestRequest, createQueue, requestJson } from '../lib/requests';
 import { apiErrorMessage } from '../lib/apiError';
+import { downloadWorkbookOriginal, originalDownloadErrorKey } from '../lib/workbookOriginal';
 import { clearAuthSession } from '../lib/auth';
 import { computed, onBeforeUnmount, onMounted, nextTick, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -1326,20 +1327,32 @@ async function saveImageOcrCorrection() {
   }
 }
 
+const originalDownloads = ref({});
+
 async function downloadDocument(row) {
+  const id = String(row.id);
+  if (originalDownloads.value[id]?.busy) return;
+  originalDownloads.value[id] = { busy: true, error: '' };
   try {
-    const original =
-      getOriginalFile(row) ??
-      getOriginalFile(
-        await fetchJson(withUserContextUrl(`/api/documents/${row.id}`)),
-      );
-    if (!original?.url) {
-      ElMessage.warning(t('content.manage.noFile'));
+    const document = getOriginalFile(row) ? row : await fetchJson(
+      withUserContextUrl(`/api/documents/${encodeURIComponent(id)}`),
+      { handleAuthErrorsLocally: true },
+    );
+    const original = getOriginalFile(document);
+    if (getFileExtension(document) !== 'xlsx') {
+      if (!original?.url) {
+        originalDownloads.value[id].error = 'content.manage.originalUnavailable';
+        return;
+      }
+      window.open(original.url, '_blank', 'noopener,noreferrer');
       return;
     }
-    window.open(original.url, '_blank', 'noopener,noreferrer');
-  } catch (err) {
-    ElMessage.error(documentErrorMessage(err, t('content.manage.downloadFailed')));
+
+    await downloadWorkbookOriginal(id);
+  } catch (error) {
+    originalDownloads.value[id].error = originalDownloadErrorKey(error);
+  } finally {
+    originalDownloads.value[id].busy = false;
   }
 }
 
@@ -1711,14 +1724,23 @@ function localizeGeneratedOcrSection(doc) {
 
 function replaceOcrSection(content, ocrText) {
   const normalized = String(content ?? '');
-  const replacement = `## OCR 文本\n\n${ocrText || '未提取 OCR 文本'}`;
-  if (!normalized.includes('## OCR 文本')) {
-    return `${normalized.trim()}\n\n${replacement}`.trim();
+  const text = ocrText || '未提取 OCR 文本';
+  const section = /((?:^|\r?\n)## OCR 文本[ \t]*(\r?\n)\r?\n)[\s\S]*?(?=(?:\r?\n)+## |\s*$)/;
+  if (section.test(normalized)) {
+    // Reuse the original heading and line endings. The callback keeps dollar
+    // sequences in the OCR input from becoming replacement instructions.
+    return normalized.replace(section, (_, heading, newline) =>
+      heading + text.replace(/\r?\n/g, newline),
+    );
   }
-  return normalized.replace(
-    /## OCR 文本\s*\n\n[\s\S]*?(?=\n## |\s*$)/,
-    replacement,
-  );
+  const newline = normalized.match(/\r?\n/)?.[0] ?? '\n';
+  const separator = normalized.endsWith(newline + newline)
+    ? ''
+    : normalized.endsWith(newline)
+      ? newline
+      : normalized ? newline + newline : '';
+  return normalized + separator + '## OCR 文本' + newline + newline +
+    text.replace(/\r?\n/g, newline);
 }
 
 watch([page, pageSize], () => {
@@ -1883,7 +1905,7 @@ onBeforeUnmount(() => {
               <el-table-column :label="t('content.guide.status')" width="120"><template #default="{ row }"><el-tag :type="row.reviewStatus === 'approved' ? 'success' : row.reviewStatus === 'rejected' ? 'danger' : 'warning'" effect="light">{{ row.reviewStatus === 'approved' ? t('content.manage.approved') : row.reviewStatus === 'rejected' ? t('content.manage.rejected') : t('content.manage.pending') }}</el-tag></template></el-table-column>
               <el-table-column :label="t('content.manage.feedback')" min-width="230"><template #default="{ row }"><span class="review-comment-cell">{{ row.reviewComment || t('content.manage.noFeedback') }}</span></template></el-table-column>
               <el-table-column :label="t('content.manage.updated')" width="170"><template #default="{ row }">{{ formatDate(row.updatedAt) }}</template></el-table-column>
-              <el-table-column :label="t('content.manage.actions')" min-width="276"><template #default="{ row }"><div class="review-actions"><el-button type="primary" link @click="downloadDocument(row)"><el-icon><Download /></el-icon>{{ t('content.manage.original') }}</el-button><el-button type="success" link :disabled="row.reviewStatus === 'approved'" @click="reviewAsset('document', row, 'approved')">{{ t('content.manage.approve') }}</el-button><el-button type="danger" link :disabled="row.reviewStatus === 'rejected'" @click="reviewAsset('document', row, 'rejected')">{{ t('content.manage.reject') }}</el-button></div></template></el-table-column>
+              <el-table-column :label="t('content.manage.actions')" min-width="276"><template #default="{ row }"><div class="review-actions"><el-button type="primary" link :loading="originalDownloads[row.id]?.busy" @click="downloadDocument(row)"><el-icon><Download /></el-icon>{{ t('content.manage.original') }}</el-button><el-button type="success" link :disabled="row.reviewStatus === 'approved'" @click="reviewAsset('document', row, 'approved')">{{ t('content.manage.approve') }}</el-button><el-button type="danger" link :disabled="row.reviewStatus === 'rejected'" @click="reviewAsset('document', row, 'rejected')">{{ t('content.manage.reject') }}</el-button></div><p v-if="originalDownloads[row.id]?.error" role="alert">{{ t(originalDownloads[row.id].error) }}</p></template></el-table-column>
               <template #empty><el-empty :description="t('content.manage.noDocumentReviews')" :image-size="100" /></template>
             </el-table>
             <el-table v-else-if="pagedReviewRepositories.length" :data="pagedReviewRepositories" class="review-table" height="100%" stripe>
@@ -2147,6 +2169,8 @@ onBeforeUnmount(() => {
                   :row="row"
                   :owned="isOwnedByCurrentUser(row)"
                   @preview="openPreview(row)"
+                  :download-loading="originalDownloads[row.id]?.busy"
+                  :download-error="originalDownloads[row.id]?.error"
                   @download="downloadDocument(row)"
                   @publish="publishDocument(row)"
                   @resubmit="resubmitDocument(row)"
@@ -2255,6 +2279,8 @@ onBeforeUnmount(() => {
                   :row="row"
                   :owned="isOwnedByCurrentUser(row)"
                   @preview="openPreview(row)"
+                  :download-loading="originalDownloads[row.id]?.busy"
+                  :download-error="originalDownloads[row.id]?.error"
                   @download="downloadDocument(row)"
                   @publish="publishDocument(row)"
                   @resubmit="resubmitDocument(row)"
@@ -2660,7 +2686,8 @@ onBeforeUnmount(() => {
             <p>{{ t('content.manage.submitter') }} · {{ reviewDialog.row.submitterUsername || t('content.manage.deletedUser') }}</p>
             <p>{{ t('content.manage.reviewSubmittedAt') }} · {{ formatDate(reviewDialog.row.createdAt || reviewDialog.row.updatedAt) }}</p>
             <p v-if="reviewDialog.row.summary" class="mobile-review-object">{{ reviewDialog.row.summary }}</p>
-            <el-button @click="downloadDocument(reviewDialog.row)">{{ t('content.manage.original') }}</el-button>
+            <el-button :loading="originalDownloads[reviewDialog.row.id]?.busy" @click="downloadDocument(reviewDialog.row)">{{ t('content.manage.original') }}</el-button>
+            <p v-if="originalDownloads[reviewDialog.row.id]?.error" role="alert">{{ t(originalDownloads[reviewDialog.row.id].error) }}</p>
           </template>
           <p v-else class="mobile-review-object">{{ reviewDialog.row.remoteUrl || reviewDialog.row.rootPath || t('content.manage.local') }}</p>
           <div v-for="note in reviewNotes(reviewDialog.row)" :key="note.label">

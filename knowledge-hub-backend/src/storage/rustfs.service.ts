@@ -1,18 +1,21 @@
 import {
   CreateBucketCommand,
   HeadBucketCommand,
+  GetObjectCommand,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
 import {
   Injectable,
   Logger,
+  NotFoundException,
   OnModuleInit,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'crypto';
 import { extname } from 'path';
+import { Readable } from 'node:stream';
 import {
   RUSTFS_CONFIG_NAMESPACE,
   type RustfsConfig,
@@ -134,6 +137,10 @@ export class RustfsService implements OnModuleInit {
     bytes: Buffer | Uint8Array,
     options: UploadBytesOptions,
   ): Promise<string> {
+    return (await this.uploadObject(bytes, options)).url;
+  }
+
+  async uploadObject(bytes: Buffer | Uint8Array, options: UploadBytesOptions) {
     if (!this.isEnabled() || !this.client) {
       throw new ServiceUnavailableException(
         'RustFS 未启用或未配置，无法上传文件',
@@ -181,7 +188,27 @@ export class RustfsService implements OnModuleInit {
       `RustFS 上传成功: key=${key}, size=${body.length}, url=${url}`,
     );
 
-    return url;
+    return { key, url };
+  }
+
+  async readOriginalObject(key: string): Promise<Readable> {
+    if (!this.client || !this.isEnabled()) {
+      throw new ServiceUnavailableException('原文件存储暂不可用');
+    }
+    try {
+      const result = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
+      if (!(result.Body instanceof Readable)) {
+        throw new ServiceUnavailableException('原文件存储暂不可用');
+      }
+      return result.Body;
+    } catch (error) {
+      if (this.isNotFoundError(error)) throw new NotFoundException('原文件不可下载');
+      throw new ServiceUnavailableException('原文件存储暂不可用');
+    }
+  }
+
+  private isNotFoundError(error: unknown) {
+    return error instanceof Error && ['NoSuchKey', 'NotFound'].includes(error.name);
   }
 
   /**

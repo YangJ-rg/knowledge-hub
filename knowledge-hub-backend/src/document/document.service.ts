@@ -72,7 +72,11 @@ export class DocumentService {
    * 流程：生成雪花 ID → 写 Mongo 正文（拿 ObjectId）→ 写 Postgres 元数据
    * 若 Postgres 写入失败，回滚删除已写入的 Mongo 正文，避免脏数据
    */
-  async create(dto: CreateDocumentDto, upload?: { id: string; owner: string }) {
+  async create(
+    dto: CreateDocumentDto,
+    upload?: { id: string; owner: string },
+    originalObject?: { key: string; name: string },
+  ) {
     const id = nextSnowflakeId();
     const wordCount = this.countWords(dto.content);
     // 新建文档必须先进入待审核状态，不能通过请求体直接创建为已发布。
@@ -91,6 +95,7 @@ export class DocumentService {
       parseMeta: dto.parseMeta ?? {},
       parseBlocks: dto.parseBlocks ?? [],
       parseAssets: dto.parseAssets ?? [],
+      ...(originalObject ? { originalObject } : {}),
       version: 1,
       deleted: false,
     });
@@ -337,11 +342,60 @@ export class DocumentService {
       categoryName: this.getCategoryName(doc.categoryId),
       content: contentDoc?.content ?? '',
       parseProvider: contentDoc?.parseProvider ?? null,
-      parseMeta: contentDoc?.parseMeta ?? {},
+      parseMeta: this.previewParseMeta(contentDoc),
       parseBlocks: contentDoc?.parseBlocks ?? [],
       parseAssets: contentDoc?.parseAssets ?? [],
       originalFile: this.extractOriginalFile(contentDoc, doc.title),
     };
+  }
+
+  async downloadWorkbookOriginal(id: string, userId: string) {
+    const doc = await this.em.findOne(DocumentEntity, { where: { id, deleted: false } });
+    if (!doc) throw new NotFoundException('原文件不可下载');
+    await this.assertReadable(doc, userId);
+
+    const stored = await this.contentModel
+      .findOne({ _id: doc.contentId, documentId: doc.id, deleted: false })
+      .select({ originalObject: 1 })
+      .lean();
+    // parseMeta and parseAssets are editable. Only the upload service can
+    // establish the association used for a privileged object-store read.
+    const original = stored?.originalObject;
+    if (!original?.key || !original.name || getExtension(original.name) !== 'xlsx') {
+      throw new NotFoundException('原文件不可下载');
+    }
+    const sanitizedName = original.name.replace(/[\p{Cc}\p{Cf}\p{Cs}\/\\]/gu, '_');
+    const name = [...sanitizedName].slice(-180).join('');
+    const stream = await this.rustfs.readOriginalObject(original.key);
+    return { name: name || 'workbook.xlsx', stream };
+  }
+
+  private previewParseMeta(contentDoc: {
+    parseProvider?: unknown;
+    parseMeta?: unknown;
+    parseBlocks?: unknown;
+  } | null) {
+    const meta = contentDoc?.parseMeta;
+    if (contentDoc?.parseProvider !== 'image-ocr' || !this.isRecord(meta)) {
+      return meta ?? {};
+    }
+    const analysis = meta.imageAnalysis;
+    if (!this.isRecord(analysis) || typeof analysis.ocrText === 'string' ||
+        !Array.isArray(contentDoc.parseBlocks)) {
+      return meta;
+    }
+
+    // Old and newly parsed images keep OCR text in a structured block.
+    // Derive the editor field only in the authorized detail response.
+    const blocks = contentDoc.parseBlocks.filter((block: unknown) =>
+      this.isRecord(block) && block.layoutType === 'image-ocr-text',
+    );
+    if (blocks.length !== 1 || typeof blocks[0].content !== 'string') return meta;
+    const heading = /^## OCR 文本[ \t]*\r?\n\r?\n/.exec(blocks[0].content);
+    if (!heading) return meta;
+    const ocrText = blocks[0].content.slice(heading[0].length);
+    if (!ocrText.trim()) return meta;
+    return { ...meta, imageAnalysis: { ...analysis, ocrText } };
   }
 
   async findOwnPendingPreview(id: string, userId: string) {
@@ -1050,14 +1104,22 @@ export class DocumentService {
     await onSaving();
 
     let fileUrl: string | null = null;
+    let originalObject: { key: string; name: string } | undefined;
     if (this.rustfs.isEnabled()) {
       try {
-        fileUrl = await this.rustfs.uploadBytes(file.buffer, {
+        const options = {
           fileName: originalFilename,
           contentType: file.mimetype || 'application/octet-stream',
           prefix: 'documents',
           stableObjectId: upload?.stableObjectId,
-        });
+        };
+        if (extension === 'xlsx') {
+          const uploaded = await this.rustfs.uploadObject(file.buffer, options);
+          fileUrl = uploaded.url;
+          originalObject = { key: uploaded.key, name: originalFilename };
+        } else {
+          fileUrl = await this.rustfs.uploadBytes(file.buffer, options);
+        }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         this.logger.error(`原文件上传 RustFS 失败：${message}`);
@@ -1115,6 +1177,7 @@ export class DocumentService {
         status: DocumentStatus.Draft,
       },
       upload,
+      originalObject,
     );
 
     const previewLen = Math.min(200, parsedContent.length);

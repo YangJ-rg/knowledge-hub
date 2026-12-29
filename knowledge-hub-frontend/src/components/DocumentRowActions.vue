@@ -1,10 +1,12 @@
 <script setup>
-import { Delete, Download, House, More, Promotion, Refresh, View } from '@element-plus/icons-vue';
+import { Delete, Download, House, Loading, More, Promotion, Refresh, View } from '@element-plus/icons-vue';
 import { t } from '../i18n';
 
 defineProps({
   row: { type: Object, required: true },
   owned: { type: Boolean, required: true },
+  downloadLoading: Boolean,
+  downloadError: { type: String, default: '' },
 });
 defineEmits(['preview', 'download', 'publish', 'resubmit', 'make-public', 'delete']);
 </script>
@@ -34,9 +36,11 @@ defineEmits(['preview', 'download', 'publish', 'resubmit', 'make-public', 'delet
     <button
       type="button"
       :title="t('content.manage.download')"
+      :disabled="downloadLoading"
+      :aria-busy="downloadLoading"
       @click="$emit('download')"
     >
-      <el-icon><Download /></el-icon>
+      <el-icon :class="{ 'is-loading': downloadLoading }"><Loading v-if="downloadLoading" /><Download v-else /></el-icon>
     </button>
     <el-dropdown trigger="click">
       <button type="button" :title="t('content.manage.more')">
@@ -86,4 +90,9 @@ defineEmits(['preview', 'download', 'publish', 'resubmit', 'make-public', 'delet
       </template>
     </el-dropdown>
   </div>
+  <p v-if="downloadError" class="original-download-error" role="alert">{{ t(downloadError) }}</p>
 </template>
+
+<style scoped>
+.original-download-error { margin: 4px 0 0; color: var(--el-color-danger-dark-2); overflow-wrap: anywhere; }
+</style>

@@ -48,6 +48,10 @@ export class DocumentContent {
   @Prop({ type: [Object], default: [] })
   parseAssets: unknown[];
 
+  /** 上传服务写入的原件关联。创建和更新 DTO 不接收此字段。 */
+  @Prop({ type: Object, default: null })
+  originalObject?: { key: string; name: string } | null;
+
   /** 版本号 */
   @Prop({ type: Number, default: 1 })
   version: number;

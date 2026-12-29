@@ -22,7 +22,11 @@ import {
 } from '../lib/documentCategory';
 import { renderMarkdown as renderMarkdownPreview } from '../lib/markdownPreview';
 import { getCurrentUserContext, withUserContextUrl } from '../lib/userContext';
+import { downloadWorkbookOriginal, originalDownloadErrorKey } from '../lib/workbookOriginal';
 import AppHeader from '../components/AppHeader.vue';
+
+const originalDownloadStates = ref({});
+const activeOriginalDownload = computed(() => originalDownloadStates.value[activeDocument.value?.id]);
 
 const searchTabs = computed(() => [
   { key: 'history', label: t('content.search.history'), icon: Clock },
@@ -210,13 +214,31 @@ async function openDocument(row) {
   }
 }
 
-function openOriginalFile() {
-  const original = getOriginalFile(activeDocument.value);
-  if (!original?.url) {
-    ElMessage.warning(t('content.search.missingFile'));
+async function openOriginalFile() {
+  const doc = activeDocument.value;
+  if (!doc?.id) return;
+  const original = getOriginalFile(doc);
+  const extension = String(original?.extension || original?.name || doc.title || '')
+    .split('.').pop()?.toLowerCase();
+
+  if (extension !== 'xlsx') {
+    if (!original?.url) {
+      ElMessage.warning(t('content.search.missingFile'));
+      return;
+    }
+    window.open(original.url, '_blank', 'noopener,noreferrer');
     return;
   }
-  window.open(original.url, '_blank', 'noopener,noreferrer');
+
+  if (originalDownloadStates.value[doc.id]?.busy) return;
+  originalDownloadStates.value[doc.id] = { busy: true, error: '' };
+  try {
+    await downloadWorkbookOriginal(doc.id);
+  } catch (error) {
+    originalDownloadStates.value[doc.id].error = originalDownloadErrorKey(error);
+  } finally {
+    originalDownloadStates.value[doc.id].busy = false;
+  }
 }
 
 async function loadCategories() {
@@ -643,10 +665,11 @@ onMounted(() => {
       <template #header>
         <div class="smart-preview-header">
           <strong>{{ activeDocument ? getOriginalFileName(activeDocument) : t('content.manage.details') }}</strong>
-          <el-button type="primary" plain @click="openOriginalFile">{{ t('content.search.open') }}</el-button>
+          <el-button type="primary" plain :disabled="!activeDocument" :loading="activeOriginalDownload?.busy" @click="openOriginalFile">{{ t('content.search.open') }}</el-button>
         </div>
       </template>
       <div v-loading="previewLoading" class="smart-preview-content">
+        <p v-if="activeOriginalDownload?.error" role="alert">{{ t(activeOriginalDownload.error) }}</p>
         <section v-if="getOriginalImageUrl(activeDocument)" class="smart-image-preview">
           <img :src="getOriginalImageUrl(activeDocument)" :alt="getOriginalFileName(activeDocument)" />
         </section>

@@ -2,6 +2,7 @@ import {
   Controller,
   Get,
   Header,
+  StreamableFile,
   Post,
   Put,
   Body,
@@ -275,6 +276,31 @@ export class DocumentController {
       id,
       resolveRequestUserId(user, undefined, { required: true })!,
     );
+  }
+
+  /** 经当前用户文档读权限校验后下载 Excel 原件。 */
+  @Get(':id/workbook-original')
+  @Header('Cache-Control', 'private, no-store')
+  @Header('X-Content-Type-Options', 'nosniff')
+  @RequirePermission(
+    RBAC_PERMISSIONS.DOCUMENT_READ,
+    RBAC_PERMISSIONS.DOCUMENT_READ_ALL,
+  )
+  async downloadWorkbookOriginal(
+    @Param('id') id: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    const { name, stream } = await this.documentService.downloadWorkbookOriginal(
+      id,
+      resolveRequestUserId(user, undefined, { required: true })!,
+    );
+    const encodedName = encodeURIComponent(name).replace(/[!'()*]/g, (char) =>
+      `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+    );
+    return new StreamableFile(stream, {
+      type: 'application/octet-stream',
+      disposition: `attachment; filename="workbook.xlsx"; filename*=UTF-8''${encodedName}`,
+    });
   }
 
   /** 查询文档详情（含正文） */
