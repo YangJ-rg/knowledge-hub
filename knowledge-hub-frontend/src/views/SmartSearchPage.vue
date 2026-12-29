@@ -1,5 +1,6 @@
 <script setup>
 import { t, formatDate, formatNumber } from '../i18n';
+import { clearAuthSession } from '../lib/auth';
 import { useLatestRequest, requestJson as fetchJson } from '../lib/requests';
 import { computed, onMounted, ref, watch } from 'vue';
 import { Flame } from '@lucide/vue';
@@ -23,6 +24,7 @@ import {
 import { renderMarkdown as renderMarkdownPreview } from '../lib/markdownPreview';
 import { getCurrentUserContext, withUserContextUrl } from '../lib/userContext';
 import { downloadWorkbookOriginal, originalDownloadErrorKey } from '../lib/workbookOriginal';
+import { isPngOriginal, usePngOriginal } from '../lib/pngOriginal';
 import AppHeader from '../components/AppHeader.vue';
 
 const originalDownloadStates = ref({});
@@ -82,6 +84,15 @@ const elapsedSeconds = ref(0);
 const previewVisible = ref(false);
 const previewLoading = ref(false);
 const activeDocument = ref(null);
+const {
+  enabled: pngPreviewEnabled,
+  url: pngPreviewUrl,
+  loading: pngPreviewLoading,
+  errorKey: pngPreviewError,
+  resolveImage: resolvePngImage,
+  retry: retryPngPreview,
+  download: openPngOriginal,
+} = usePngOriginal(activeDocument, previewVisible);
 const searchHistory = ref(loadSearchHistory());
 const user = getCurrentUserContext();
 
@@ -121,6 +132,7 @@ const activeDocumentMarkdownHtml = computed(() => {
   return renderMarkdownPreview(
     activeDocument.value?.content || t('content.search.emptyBody'),
     activeDocument.value?.parseAssets ?? [],
+    resolvePngImage,
   );
 });
 
@@ -198,9 +210,9 @@ function resetFilters() {
 
 async function openDocument(row) {
   const signal = latestDetail();
-  previewVisible.value = true;
-  previewLoading.value = true;
   activeDocument.value = null;
+  previewLoading.value = true;
+  previewVisible.value = true;
   try {
     const detail =
       row.document && typeof row.document.content === 'string'
@@ -214,9 +226,18 @@ async function openDocument(row) {
   }
 }
 
+function signInForPreview() {
+  clearAuthSession();
+  window.location.hash = '/login';
+}
+
 async function openOriginalFile() {
   const doc = activeDocument.value;
   if (!doc?.id) return;
+  if (isPngOriginal(doc)) {
+    openPngOriginal();
+    return;
+  }
   const original = getOriginalFile(doc);
   const extension = String(original?.extension || original?.name || doc.title || '')
     .split('.').pop()?.toLowerCase();
@@ -396,6 +417,7 @@ function getPermissionLabel(row) {
 }
 
 function getOriginalImageUrl(row) {
+  if (isPngOriginal(row)) return pngPreviewUrl.value;
   const original = getOriginalFile(row);
   if (!original?.url) return '';
   const extension = String(original.extension || original.name || '')
@@ -665,13 +687,31 @@ onMounted(() => {
       <template #header>
         <div class="smart-preview-header">
           <strong>{{ activeDocument ? getOriginalFileName(activeDocument) : t('content.manage.details') }}</strong>
-          <el-button type="primary" plain :disabled="!activeDocument" :loading="activeOriginalDownload?.busy" @click="openOriginalFile">{{ t('content.search.open') }}</el-button>
+          <el-button type="primary" plain :disabled="!activeDocument || pngPreviewLoading" :loading="activeOriginalDownload?.busy || pngPreviewLoading" @click="openOriginalFile">{{ t('content.search.open') }}</el-button>
         </div>
       </template>
       <div v-loading="previewLoading" class="smart-preview-content">
         <p v-if="activeOriginalDownload?.error" role="alert">{{ t(activeOriginalDownload.error) }}</p>
-        <section v-if="getOriginalImageUrl(activeDocument)" class="smart-image-preview">
-          <img :src="getOriginalImageUrl(activeDocument)" :alt="getOriginalFileName(activeDocument)" />
+        <section
+          v-if="pngPreviewEnabled || getOriginalImageUrl(activeDocument)"
+          class="smart-image-preview"
+          :aria-busy="pngPreviewLoading"
+        >
+          <img
+            v-if="getOriginalImageUrl(activeDocument)"
+            :src="getOriginalImageUrl(activeDocument)"
+            :alt="getOriginalFileName(activeDocument)"
+          />
+          <p v-else-if="pngPreviewLoading" role="status">{{ t('content.manage.pngOriginalLoading') }}</p>
+          <template v-else-if="pngPreviewError">
+            <p role="alert">{{ t(pngPreviewError) }}</p>
+            <el-button v-if="pngPreviewError === 'content.manage.pngOriginalSignIn'" @click="signInForPreview">
+              {{ t('content.manage.previewSignInAction') }}
+            </el-button>
+            <el-button v-else-if="pngPreviewError === 'content.manage.pngOriginalFailed'" @click="retryPngPreview">
+              {{ t('content.manage.pngOriginalRetry') }}
+            </el-button>
+          </template>
         </section>
         <article class="smart-markdown-body" v-html="activeDocumentMarkdownHtml" />
       </div>

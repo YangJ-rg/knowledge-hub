@@ -1,4 +1,5 @@
-import { Module } from '@nestjs/common';
+import { MiddlewareConsumer, Module, NestModule, RequestMethod } from '@nestjs/common';
+import type { NextFunction, Request, Response } from 'express';
 import { MongooseModule } from '@nestjs/mongoose';
 import { DocumentService } from './document.service';
 import { DocumentController } from './document.controller';
@@ -33,4 +34,15 @@ import { DocumentClassificationService } from './classification/document-classif
   ],
   exports: [DocumentService],
 })
-export class DocumentModule {}
+export class DocumentModule implements NestModule {
+  configure(consumer: MiddlewareConsumer) {
+    consumer
+      .apply((_req: Request, res: Response, next: NextFunction) => {
+        // Middleware runs before authentication guards, including for errors.
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        next();
+      })
+      .forRoutes({ path: 'documents/:id/png-original', method: RequestMethod.GET });
+  }
+}

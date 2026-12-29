@@ -350,8 +350,18 @@ export class DocumentService {
   }
 
   async downloadWorkbookOriginal(id: string, userId: string) {
+    return this.readBoundOriginal(id, userId, 'xlsx');
+  }
+
+  async readPngOriginal(id: string, userId: string) {
+    return this.readBoundOriginal(id, userId, 'png');
+  }
+
+  private async readBoundOriginal(id: string, userId: string, extension: 'xlsx' | 'png') {
     const doc = await this.em.findOne(DocumentEntity, { where: { id, deleted: false } });
-    if (!doc) throw new NotFoundException('原文件不可下载');
+    if (!doc || (extension === 'png' && doc.status !== DocumentStatus.Published)) {
+      throw new NotFoundException('原文件不可下载');
+    }
     await this.assertReadable(doc, userId);
 
     const stored = await this.contentModel
@@ -361,13 +371,13 @@ export class DocumentService {
     // parseMeta and parseAssets are editable. Only the upload service can
     // establish the association used for a privileged object-store read.
     const original = stored?.originalObject;
-    if (!original?.key || !original.name || getExtension(original.name) !== 'xlsx') {
+    if (!original?.key || !original.name || getExtension(original.name) !== extension) {
       throw new NotFoundException('原文件不可下载');
     }
     const sanitizedName = original.name.replace(/[\p{Cc}\p{Cf}\p{Cs}\/\\]/gu, '_');
     const name = [...sanitizedName].slice(-180).join('');
     const stream = await this.rustfs.readOriginalObject(original.key);
-    return { name: name || 'workbook.xlsx', stream };
+    return { name: name || `original.${extension}`, stream };
   }
 
   private previewParseMeta(contentDoc: {
@@ -1113,7 +1123,9 @@ export class DocumentService {
           prefix: 'documents',
           stableObjectId: upload?.stableObjectId,
         };
-        if (extension === 'xlsx') {
+        const isPng = extension === 'png' &&
+          file.buffer.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'));
+        if (extension === 'xlsx' || isPng) {
           const uploaded = await this.rustfs.uploadObject(file.buffer, options);
           fileUrl = uploaded.url;
           originalObject = { key: uploaded.key, name: originalFilename };

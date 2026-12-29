@@ -3,6 +3,7 @@ import { t, formatDate, formatNumber } from '../i18n';
 import { useLatestRequest, createQueue, requestJson } from '../lib/requests';
 import { apiErrorMessage } from '../lib/apiError';
 import { downloadWorkbookOriginal, originalDownloadErrorKey } from '../lib/workbookOriginal';
+import { downloadPngOriginal, isPngOriginal, usePngOriginal } from '../lib/pngOriginal';
 import { clearAuthSession } from '../lib/auth';
 import { computed, onBeforeUnmount, onMounted, nextTick, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -123,6 +124,14 @@ function previewErrorMessageKey(status) {
   return 'content.manage.previewRetryMessage';
 }
 const activeDocument = ref(null);
+const {
+  enabled: pngPreviewEnabled,
+  url: pngPreviewUrl,
+  loading: pngPreviewLoading,
+  errorKey: pngPreviewError,
+  resolveImage: resolvePngImage,
+  retry: retryPngPreview,
+} = usePngOriginal(activeDocument, previewVisible, pendingPreview);
 const savingImageCorrection = ref(false);
 const imageOcrDraft = ref('');
 const user = getCurrentUserContext();
@@ -215,6 +224,7 @@ const activeDocumentMarkdownHtml = computed(() => {
   return renderMarkdownPreview(
     localizeGeneratedOcrSection(activeDocument.value),
     activeDocument.value?.parseAssets ?? [],
+    resolvePngImage,
   );
 });
 const activeImageAnalysis = computed(() => {
@@ -1233,6 +1243,7 @@ function formatFileSize(value) {
 }
 
 function openPreview(row) {
+  activeDocument.value = null;
   previewDocumentId.value = row.id;
   pendingPreview.value = activeScope.value === 'mine' && Boolean(user.id) &&
     isOwnedByCurrentUser(row) && row.status === 0 && row.reviewStatus === 'pending';
@@ -1339,6 +1350,10 @@ async function downloadDocument(row) {
       { handleAuthErrorsLocally: true },
     );
     const original = getOriginalFile(document);
+    if (isPngOriginal(document)) {
+      await downloadPngOriginal(id);
+      return;
+    }
     if (getFileExtension(document) !== 'xlsx') {
       if (!original?.url) {
         originalDownloads.value[id].error = 'content.manage.originalUnavailable';
@@ -1628,6 +1643,7 @@ function isOwnedByCurrentUser(row) {
 }
 
 function getOriginalImageUrl(row) {
+  if (isPngOriginal(row)) return pngPreviewUrl.value;
   const original = getOriginalFile(row);
   if (!original?.url) return '';
   const extension = String(original.extension || original.name || '')
@@ -2758,13 +2774,25 @@ onBeforeUnmount(() => {
 
         <div class="document-viewer">
           <section
-            v-if="getOriginalImageUrl(activeDocument)"
+            v-if="pngPreviewEnabled || getOriginalImageUrl(activeDocument)"
             class="document-image-preview"
+            :aria-busy="pngPreviewLoading"
           >
             <img
+              v-if="getOriginalImageUrl(activeDocument)"
               :src="getOriginalImageUrl(activeDocument)"
               :alt="getOriginalFileName(activeDocument)"
             />
+            <p v-else-if="pngPreviewLoading" role="status">{{ t('content.manage.pngOriginalLoading') }}</p>
+            <template v-else-if="pngPreviewError">
+              <p role="alert">{{ t(pngPreviewError) }}</p>
+              <el-button v-if="pngPreviewError === 'content.manage.pngOriginalSignIn'" @click="signInForPreview">
+                {{ t('content.manage.previewSignInAction') }}
+              </el-button>
+              <el-button v-else-if="pngPreviewError === 'content.manage.pngOriginalFailed'" @click="retryPngPreview">
+                {{ t('content.manage.pngOriginalRetry') }}
+              </el-button>
+            </template>
           </section>
           <section
             v-if="hasImageAnalysis(activeDocument)"

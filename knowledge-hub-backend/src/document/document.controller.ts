@@ -303,6 +303,28 @@ export class DocumentController {
     });
   }
 
+  @Get(':id/png-original')
+  @RequirePermission(
+    RBAC_PERMISSIONS.DOCUMENT_READ,
+    RBAC_PERMISSIONS.DOCUMENT_READ_ALL,
+  )
+  async readPngOriginal(
+    @Param('id') id: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    const { name, stream } = await this.documentService.readPngOriginal(
+      id,
+      resolveRequestUserId(user, undefined, { required: true })!,
+    );
+    const encodedName = encodeURIComponent(name).replace(/[!'()*]/g, (char) =>
+      `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+    );
+    return new StreamableFile(stream, {
+      type: 'image/png',
+      disposition: `inline; filename="original.png"; filename*=UTF-8''${encodedName}`,
+    });
+  }
+
   /** 查询文档详情（含正文） */
   @Get(':id')
   @RequirePermission(

@@ -1,5 +1,5 @@
 import { t } from '../i18n';
-export function renderMarkdown(markdown, assets = []) {
+export function renderMarkdown(markdown, assets = [], resolveImage) {
   const lines = String(markdown ?? '')
     .replace(/\r\n/g, '\n')
     .split('\n');
@@ -15,7 +15,7 @@ export function renderMarkdown(markdown, assets = []) {
 
   const flushParagraph = () => {
     if (!paragraph.length) return;
-    html.push(`<p>${renderInlineMarkdown(paragraph.join(' '), assets)}</p>`);
+    html.push(`<p>${renderInlineMarkdown(paragraph.join(' '), assets, resolveImage)}</p>`);
     paragraph = [];
   };
   const flushList = () => {
@@ -23,7 +23,7 @@ export function renderMarkdown(markdown, assets = []) {
     const tag = listType === 'ol' ? 'ol' : 'ul';
     html.push(
       `<${tag}>${listItems
-        .map((item) => `<li>${renderInlineMarkdown(item, assets)}</li>`)
+        .map((item) => `<li>${renderInlineMarkdown(item, assets, resolveImage)}</li>`)
         .join('')}</${tag}>`,
     );
     listItems = [];
@@ -33,7 +33,7 @@ export function renderMarkdown(markdown, assets = []) {
     if (!quoteLines.length) return;
     html.push(
       `<blockquote>${quoteLines
-        .map((line) => `<p>${renderInlineMarkdown(line, assets)}</p>`)
+        .map((line) => `<p>${renderInlineMarkdown(line, assets, resolveImage)}</p>`)
         .join('')}</blockquote>`,
     );
     quoteLines = [];
@@ -94,7 +94,7 @@ export function renderMarkdown(markdown, assets = []) {
     if (heading) {
       flushBlocks();
       const level = heading[1].length;
-      html.push(`<h${level}>${renderInlineMarkdown(heading[2], assets)}</h${level}>`);
+      html.push(`<h${level}>${renderInlineMarkdown(heading[2], assets, resolveImage)}</h${level}>`);
       continue;
     }
 
@@ -106,7 +106,7 @@ export function renderMarkdown(markdown, assets = []) {
 
     if (/^!\[[^\]]*\]\([^)]+\)$/.test(trimmed)) {
       flushBlocks();
-      html.push(renderInlineMarkdown(trimmed, assets));
+      html.push(renderInlineMarkdown(trimmed, assets, resolveImage));
       continue;
     }
 
@@ -253,7 +253,7 @@ function sanitizeTableAttributeValue(name, value) {
   return null;
 }
 
-function renderInlineMarkdown(text, assets) {
+function renderInlineMarkdown(text, assets, resolveImage) {
   const placeholders = [];
   const reserveHtml = (html) => {
     const key = `%%MDHTML${placeholders.length}%%`;
@@ -263,7 +263,7 @@ function renderInlineMarkdown(text, assets) {
 
   const rendered = restoreSafeInlineHtml(escapeHtml(text))
     .replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_match, alt, url) =>
-      reserveHtml(renderMarkdownImage(alt, url, assets)),
+      reserveHtml(renderMarkdownImage(alt, url, assets, resolveImage)),
     )
     .replace(/`([^`]+)`/g, (_match, code) => reserveHtml(`<code>${code}</code>`))
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_match, label, url) =>
@@ -282,8 +282,14 @@ function renderInlineMarkdown(text, assets) {
   );
 }
 
-function renderMarkdownImage(alt, url, assets) {
-  const source = normalizeMarkdownAssetUrl(url, assets);
+function renderMarkdownImage(alt, url, assets, resolveImage) {
+  const rawUrl = cleanMarkdownUrl(decodeHtmlEntities(String(url ?? '').trim()));
+  const resolved = resolveImage?.(decodeHtmlEntities(alt), rawUrl);
+  if (resolved === '') return '';
+  // Only the caller's resolver can provide blob URLs created by the application.
+  const source = resolved === undefined
+    ? normalizeMarkdownAssetUrl(url, assets)
+    : escapeAttribute(resolved);
   if (!source) return escapeHtml(alt || t('content.guide.image'));
   const safeAlt = escapeAttribute(decodeHtmlEntities(String(alt ?? '')));
   return `<figure class="smart-markdown-image"><img src="${source}" alt="${safeAlt}" loading="lazy" referrerpolicy="no-referrer" /><figcaption>${safeAlt || t('content.guide.image')}</figcaption></figure>`;
