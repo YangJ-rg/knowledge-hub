@@ -1,3 +1,5 @@
+import type { EntityManager } from 'typeorm';
+import { DocumentStatus } from '../document/entities/document.entity';
 import { period } from './graph-analysis';
 import type { ManagedTransaction } from 'neo4j-driver';
 type ExtractionReport = {
@@ -141,7 +143,11 @@ export class GraphSyncService {
       const failedDocumentIds: string[] = [];
       for (const documentId of documentIds) {
         try {
-          await this.deleteDocumentGraph(documentId, pipelineRunId, retryCount);
+          await this.buildStatusService.withKgDocumentLock(documentId, async (manager) => {
+            const current = await this.documentBuildService.loadDocumentById(documentId, manager);
+            if (current?.status === DocumentStatus.Published) return;
+            await this.deleteDocumentGraph(documentId, pipelineRunId, retryCount, true, manager);
+          });
         } catch (error) {
           const message =
             error instanceof Error ? error.message : String(error);
@@ -167,7 +173,11 @@ export class GraphSyncService {
     const failedDocumentIds: string[] = [];
     for (const documentId of documentIds) {
       try {
-        await this.syncDocumentGraph(documentId, pipelineRunId, retryCount);
+        // Load the source only after obtaining the cross-process lock. An
+        // older delivery cannot overwrite a newer graph with a stale snapshot.
+        await this.buildStatusService.withKgDocumentLock(documentId, (manager) =>
+          this.syncDocumentGraph(documentId, manager, pipelineRunId, retryCount),
+        );
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         this.logger.error(`KG 同步失败：documentId=${documentId}, ${message}`);
@@ -187,6 +197,7 @@ export class GraphSyncService {
     pipelineRunId?: string,
     retryCount = 0,
     recordStatus = true,
+    manager?: EntityManager,
   ) {
     const statusId = recordStatus
       ? await this.buildStatusService.start({
@@ -195,13 +206,13 @@ export class GraphSyncService {
           action: 'delete',
           pipelineRunId,
           buildId: randomUUID(),
-        })
+        }, manager)
       : null;
 
     try {
       await this.deleteDocumentGraphNodes(documentId);
       if (statusId) {
-        await this.buildStatusService.markSuccess({ id: statusId, retryCount });
+        await this.buildStatusService.markSuccess({ id: statusId, retryCount }, manager);
       }
     } catch (error) {
       if (statusId) {
@@ -242,24 +253,25 @@ export class GraphSyncService {
 
   private async syncDocumentGraph(
     documentId: string,
+    manager: EntityManager,
     pipelineRunId?: string,
     retryCount = 0,
   ) {
     const sourceDoc =
-      await this.documentBuildService.loadDocumentById(documentId);
-    if (!sourceDoc) {
-      this.logger.warn(`KG 同步跳过，文档不存在：documentId=${documentId}`);
+      await this.documentBuildService.loadDocumentById(documentId, manager);
+    if (!sourceDoc || sourceDoc.status !== DocumentStatus.Published) {
+      this.logger.warn(`KG 同步跳过，文档不存在或未发布：documentId=${documentId}`);
       const statusId = await this.buildStatusService.start({
         documentId,
         target: 'kg',
         pipelineRunId,
         buildId: randomUUID(),
-      });
+      }, manager);
       await this.buildStatusService.markSkipped({
         id: statusId,
         retryCount,
-        errorMessage: '文档不存在或已删除',
-      });
+        errorMessage: '文档不存在、已删除或未发布',
+      }, manager);
       return;
     }
 
@@ -271,6 +283,8 @@ export class GraphSyncService {
         documentId,
         'kg',
         buildFingerprint,
+        'index',
+        manager,
       );
     if (
       successfulKgBuild &&
@@ -287,12 +301,12 @@ export class GraphSyncService {
         buildId: randomUUID(),
         contentVersion: sourceDoc.contentVersion,
         buildFingerprint,
-      });
+      }, manager);
       await this.buildStatusService.markSkipped({
         id: statusId,
         retryCount,
         errorMessage: '相同 fingerprint 已成功构建',
-      });
+      }, manager);
       this.logger.log(
         `KG 同步跳过：documentId=${documentId}, contentVersion=${sourceDoc.contentVersion ?? 'n/a'}, fingerprint=${buildFingerprint}`,
       );
@@ -310,12 +324,12 @@ export class GraphSyncService {
         buildId: randomUUID(),
         contentVersion: sourceDoc.contentVersion,
         buildFingerprint,
-      });
+      }, manager);
       await this.buildStatusService.markSkipped({
         id: statusId,
         retryCount,
         errorMessage: '构建产物为空',
-      });
+      }, manager);
       return;
     }
 
@@ -336,7 +350,7 @@ export class GraphSyncService {
       buildId,
       contentVersion,
       buildFingerprint,
-    });
+    }, manager);
 
     let entities: GraphEntity[] = [];
     let relations: GraphRelation[] = [];
@@ -500,6 +514,7 @@ export class GraphSyncService {
               c.headingPath = $headingPath,
               c.blockType = $blockType,
               c.layoutType = $layoutType,
+              c.workbookTableStart = $workbookTableStart,
               c.textLevel = $textLevel,
               c.pageNumber = $pageNumber,
               c.pageIndex = $pageIndex,
@@ -539,6 +554,7 @@ export class GraphSyncService {
               headingPath: chunk.headingPath ?? null,
               blockType: chunk.blockType ?? 'text',
               layoutType: chunk.layoutType ?? null,
+              workbookTableStart: chunk.workbookTableStart ?? null,
               textLevel: chunk.textLevel ?? null,
               pageNumber: chunk.pageNumber ?? null,
               pageIndex: chunk.pageIndex ?? null,
@@ -614,7 +630,7 @@ export class GraphSyncService {
         chunkCount: chunks.length,
         blockCount: blocks.length,
         retryCount,
-      });
+      }, manager);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       await this.buildStatusService.markFailed({
@@ -623,7 +639,7 @@ export class GraphSyncService {
         blockCount: blocks.length,
         retryCount,
         errorMessage: message,
-      });
+      }, manager);
       throw error;
     }
 

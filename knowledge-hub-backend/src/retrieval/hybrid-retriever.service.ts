@@ -186,6 +186,7 @@ export class HybridRetrieverService {
       pageIndex: hit.pageIndex,
       bbox: hit.bbox,
       layoutType: hit.layoutType,
+      workbookTableStart: hit.workbookTableStart,
       headingPath: hit.headingPath,
       buildFingerprint: hit.buildFingerprint,
       contentHash: hit.contentHash,

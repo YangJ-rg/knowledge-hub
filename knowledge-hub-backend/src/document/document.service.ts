@@ -1,3 +1,4 @@
+import type { WorkbookTable } from './parser/types/parse-result';
 import {
   Injectable,
   NotFoundException,
@@ -76,6 +77,7 @@ export class DocumentService {
     dto: CreateDocumentDto,
     upload?: { id: string; owner: string },
     originalObject?: { key: string; name: string },
+    workbookTables?: WorkbookTable[],
   ) {
     const id = nextSnowflakeId();
     const wordCount = this.countWords(dto.content);
@@ -96,6 +98,7 @@ export class DocumentService {
       parseBlocks: dto.parseBlocks ?? [],
       parseAssets: dto.parseAssets ?? [],
       ...(originalObject ? { originalObject } : {}),
+      ...(workbookTables?.length ? { workbookTables } : {}),
       version: 1,
       deleted: false,
     });
@@ -462,6 +465,7 @@ export class DocumentService {
       const contentSummary =
         dto.summary ?? this.buildContentSummary(dto.content);
       contentSet.content = dto.content;
+      contentSet.workbookTables = [];
       contentSet.contentLength = dto.content.length;
       contentSet.contentSummary = contentSummary;
       shouldIncrementContentVersion = true;
@@ -1190,6 +1194,7 @@ export class DocumentService {
       },
       upload,
       originalObject,
+      parseResult.workbookTables,
     );
 
     const previewLen = Math.min(200, parsedContent.length);

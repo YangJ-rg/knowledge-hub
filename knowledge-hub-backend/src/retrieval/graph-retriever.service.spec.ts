@@ -34,7 +34,12 @@ describe('GraphRetrieverService', () => {
       ensureConnected: jest.fn().mockResolvedValue(true),
       executeRead: jest.fn((work) => work(tx)),
     };
-    const service = new GraphRetrieverService(neo4j as never);
+    const em = { find: jest.fn().mockResolvedValue([{ id: 'doc-1' }]) };
+    const authorization = {
+      resolveRetrievalContext: jest.fn().mockResolvedValue({}),
+      canAccessDocument: jest.fn().mockReturnValue(true),
+    };
+    const service = new GraphRetrieverService(neo4j as never, em as never, authorization as never);
 
     const results = await service.retrieve('张三 关系', { topK: 5 });
 

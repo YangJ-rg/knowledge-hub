@@ -39,6 +39,7 @@ export interface QaSource {
   documentId?: string;
   chunkId?: string;
   headingPath?: string;
+  workbook?: { sheet?: string; range?: string };
   pageNumber?: number;
   updatedAt?: string;
   repositoryId?: string;
@@ -82,14 +83,20 @@ function answerEvidence(answer: string) {
  * 检索片段可能附带分块时合成的标题路径和父块。只展示今天仍能在正文中
  * 找到的文字。同一段出现多次时保留片段但不声称定位成功。
  */
-function locate(citation: AnswerCitation, content: string) {
+function citationFragment(citation: AnswerCitation) {
   let fragment = citation.content
     .replace(/\r\n/g, '\n')
     .split('\n\n[父块上下文]\n')[0]
     .trim();
-  const prefix = (citation.headingPath ?? '') + '\n\n';
-  if (fragment.startsWith(prefix))
+  const headingPath = citation.headingPath?.trim();
+  const prefix = headingPath ? `${headingPath}\n\n` : '';
+  if (prefix && fragment.startsWith(prefix))
     fragment = fragment.slice(prefix.length).trim();
+  return fragment;
+}
+
+function locate(citation: AnswerCitation, content: string) {
+  const fragment = citationFragment(citation);
   if (!fragment) return;
   const start = content.indexOf(fragment);
   if (start < 0) {
@@ -281,7 +288,7 @@ export class QaSourcesService {
         documentId: { $in: selected.map((c) => c.documentId) },
         deleted: false,
       })
-      .select('documentId content')
+      .select('documentId content workbookTables originalObject parseMeta.originalFile.extension')
       .lean();
     const result: QaSource[] = [];
     for (const citation of selected) {
@@ -291,18 +298,49 @@ export class QaSourcesService {
         (row) => row.documentId === doc.id && String(row._id) === doc.contentId,
       );
       if (!body?.content) continue;
-      const located = locate(citation, body.content.replace(/\r\n/g, '\n'));
+      // Only the upload parser can establish a workbook table location. A
+      // current body and its stored map must corroborate the retrieved pointer.
+      const unchanged = doc.updatedAt <= record.createdAt;
+      const table = unchanged && body.workbookTables?.find(
+        (entry) => entry.startOffset === citation.workbookTableStart,
+      );
+      const tableText = table ? body.content.slice(table.startOffset, table.endOffset) : '';
+      const fragment = citationFragment(citation);
+      const start = tableText && fragment ? tableText.indexOf(fragment) : -1;
+      const exact = start === 0 && fragment === tableText;
+      const verifiedTable = table && start >= 0 ? table : undefined;
+      const located = verifiedTable
+        ? {
+            partial: false,
+            content: fragment.slice(0, 4000),
+            ...(exact ? {
+              context: {
+                before: body.content.slice(Math.max(0, verifiedTable.startOffset - 500), verifiedTable.startOffset),
+                match: fragment.slice(0, 4000),
+                after: body.content.slice(verifiedTable.startOffset + Math.min(fragment.length, 4000),
+                  verifiedTable.startOffset + Math.min(fragment.length, 4000) + 500),
+              },
+            } : {}),
+          }
+        : locate(citation, body.content.replace(/\r\n/g, '\n'));
       if (!located) continue;
+      const originalMeta = body.parseMeta?.originalFile as { extension?: unknown } | undefined;
+      const isWorkbook = Boolean(body.workbookTables?.length) ||
+        /\.xlsx$/i.test(body.originalObject?.name ?? '') || originalMeta?.extension === 'xlsx';
       const { partial, ...excerpt } = located;
       if (!markers.size && !excerpt.content.includes(text)) continue;
       // 文档可能重新发布，旧页码和旧标题路径不能指向更新后的版本。
-      const unchanged = doc.updatedAt <= record.createdAt;
       result.push({
         kind: 'document',
         marker: !partial && markers.size ? String(citation.index) : null,
         title: doc.title,
         documentId: doc.id,
         updatedAt: doc.updatedAt.toISOString(),
+        ...(isWorkbook ? {
+          workbook: verifiedTable
+            ? { sheet: verifiedTable.sheet, ...(exact ? { range: verifiedTable.range } : {}) }
+            : {},
+        } : {}),
         ...(unchanged && !partial
           ? {
               chunkId: citation.chunkId ?? undefined,
@@ -399,8 +437,9 @@ export class QaSourcesService {
       if (key) byMarker.set(key, byMarker.has(key) ? null : source);
     }
     const cited = [...markers].flatMap((key) => byMarker.get(key) ?? []);
-    // 部分匹配只能作无编号的检索参考，不能挤入已核实的正文引用列表。
-    const visible = cited.length ? cited : documents.filter((s) => !s.marker);
+    // 无编号的工作簿证据与精确引用并列保留，但不占用正文编号。
+    const uncited = documents.filter((source) => !source.marker);
+    const visible = [...cited, ...uncited.filter((source) => !cited.length || source.workbook)];
     return {
       // 新增的段落上下文也必须经过与回答相同的敏感信息脱敏。
       sources: visible.map((source) => {

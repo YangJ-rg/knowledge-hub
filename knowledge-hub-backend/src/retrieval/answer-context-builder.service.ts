@@ -78,7 +78,8 @@ export class AnswerContextBuilderService {
       const { content } = candidate;
       if (
         citations.some(
-          (c) => c.documentId === candidate.documentId && c.content === content,
+          (c) => c.documentId === candidate.documentId && c.content === content &&
+            (c.workbookTableStart ?? null) === (candidate.workbookTableStart ?? null),
         )
       )
         continue;
@@ -149,7 +150,9 @@ export class AnswerContextBuilderService {
       return text.trim().replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, '\n\n');
     };
     const child = clean(candidate.content);
-    const parent = clean(candidate.parentContent ?? '');
+    // Workbook references must describe the retrieved table, not an adjacent
+    // table included by parent expansion.
+    const parent = candidate.workbookTableStart == null ? clean(candidate.parentContent ?? '') : '';
     const position = parent.indexOf(child);
     let text = parent && position >= 0 ? parent : child;
     let start = Math.max(0, position);
@@ -341,6 +344,7 @@ export class AnswerContextBuilderService {
       pageIndex: candidate.pageIndex,
       bbox: candidate.bbox,
       layoutType: candidate.layoutType,
+      workbookTableStart: candidate.workbookTableStart,
       headingPath: candidate.headingPath,
       content,
       sourceTypes: candidate.sourceTypes ?? [candidate.source],

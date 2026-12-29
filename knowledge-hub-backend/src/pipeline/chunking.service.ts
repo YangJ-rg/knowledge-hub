@@ -14,7 +14,7 @@ import {
   PIPELINE_CONFIG_NAMESPACE,
   type PipelineConfig,
 } from '../config/pipeline.config';
-import type { ParsedBlock } from '../document/parser/types/parse-result';
+import type { ParsedBlock, WorkbookTable } from '../document/parser/types/parse-result';
 import { DocumentChunk } from './types/pipeline.types';
 
 type ChunkBlockType = NonNullable<DocumentChunk['blockType']>;
@@ -53,6 +53,7 @@ interface ChunkParams {
   parserMeta?: Record<string, unknown> | null;
   /** MinerU content_list 归一化后的结构块，用于把页码/bbox/版面类型对齐到 chunk。 */
   parseBlocks?: unknown[] | null;
+  workbookTables?: WorkbookTable[];
   /** 内部字段：parseBlocks 在正文中的定位结果，由 chunk() 初始化后向下传递。 */
   locatedParseBlocks?: LocatedParseBlock[];
   /** 当前正文版本号，会透传到 RAG / KG 索引产物，便于判断索引是否过期。 */
@@ -107,7 +108,7 @@ export class ChunkingService {
   private static readonly FENCED_CODE_BLOCK = /```[\s\S]*?```/g;
   private static readonly HTML_TABLE_BLOCK = /<table[\s\S]*?<\/table>/gi;
   private static readonly TABLE_SEPARATOR =
-    /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/;
+    /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
 
   constructor(config: ConfigService) {
     const pipelineConfig = config.get<PipelineConfig>(
@@ -556,7 +557,8 @@ export class ChunkingService {
     const trimmed = line.trim();
 
     return (
-      trimmed.includes('|') && trimmed.split('|').filter(Boolean).length >= 2
+      (trimmed.startsWith('|') && trimmed.endsWith('|') && trimmed.length > 2) ||
+      (trimmed.includes('|') && trimmed.split('|').filter(Boolean).length >= 2)
     );
   }
 
@@ -827,7 +829,15 @@ export class ChunkingService {
       sourceEndOffset: args.sourceEndOffset,
     });
 
+    const workbookTable = args.blockType === 'table'
+      ? args.params.workbookTables?.find((table) =>
+          table.startOffset <= args.sourceStartOffset &&
+          args.sourceStartOffset < table.endOffset &&
+          args.params.content.slice(table.endOffset, args.sourceEndOffset).trim() === '')
+      : undefined;
+
     return {
+      workbookTableStart: workbookTable?.startOffset,
       documentId: args.params.documentId,
       documentTitle: args.params.documentTitle,
       content: chunkContent,

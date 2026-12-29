@@ -1,3 +1,5 @@
+import type { WorkbookTable } from '../../document/parser/types/parse-result';
+
 /**
  * 管线共用类型定义
  *
@@ -37,6 +39,7 @@ export interface DocumentChunk {
   blockType?: 'text' | 'table' | 'code';
   /** MinerU 原始版面类型，例如 text / table / image / header / footer。 */
   layoutType?: string | null;
+  workbookTableStart?: number | null;
   /** Markdown 标题层级，来自 MinerU text_level。 */
   textLevel?: number | null;
   /** 业务页码，从 MinerU page_idx + 1 得到。 */
@@ -94,6 +97,7 @@ export interface PipelineDocument {
   parseProvider?: string | null;
   parseMeta?: Record<string, unknown> | null;
   parseBlocks?: unknown[] | null;
+  workbookTables?: WorkbookTable[];
   parseAssets?: unknown[] | null;
   buildFingerprint?: string | null;
   summary?: string | null;

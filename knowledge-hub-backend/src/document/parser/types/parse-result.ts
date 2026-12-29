@@ -41,11 +41,20 @@ export interface ParsedAsset {
   contentType?: string;
 }
 
+/** Exact Markdown offsets for a table generated from a workbook range. */
+export interface WorkbookTable {
+  sheet: string;
+  range: string;
+  startOffset: number;
+  endOffset: number;
+}
+
 export interface ParseResult {
   /** 最终进入 Mongo 正文、后续分块和检索链路的 Markdown。 */
   markdown: string;
   /** 解析来源：当前内置 parser 或 MinerU。 */
   provider: ParserProvider;
+  workbookTables?: WorkbookTable[];
   /** 结构化块，主要来自 MinerU content_list.json，后续可用于 KG/页码引用。 */
   blocks?: ParsedBlock[];
   /** 解析过程中产生或上传的图片/表格/公式等资产。 */

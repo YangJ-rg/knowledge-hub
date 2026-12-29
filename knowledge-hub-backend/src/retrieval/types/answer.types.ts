@@ -16,6 +16,7 @@ export interface AnswerCitation {
   pageIndex?: number | null;
   bbox?: number[] | null;
   layoutType?: string | null;
+  workbookTableStart?: number | null;
   headingPath?: string | null;
   content: string;
   sourceTypes?: RetrievalSource[];

@@ -1,3 +1,4 @@
+import type { WorkbookTable } from '../document/parser/types/parse-result';
 import { createHash, randomUUID } from 'crypto';
 import { stripInlineImagePayload } from '../document/parser/utils/inline-image.util';
 import { Injectable, Logger } from '@nestjs/common';
@@ -172,6 +173,7 @@ export class DocumentBuildService {
       parserProvider: doc.parseProvider,
       parserMeta: doc.parseMeta,
       parseBlocks: doc.parseBlocks,
+      workbookTables: doc.workbookTables,
       contentVersion: doc.contentVersion,
       buildId,
     };
@@ -264,6 +266,7 @@ export class DocumentBuildService {
         parseProvider: doc.parseProvider ?? null,
         parseMeta: doc.parseMeta ?? null,
         parseBlocks: doc.parseBlocks ?? [],
+        ...(doc.workbookTables?.length ? { workbookTables: doc.workbookTables } : {}),
         parseAssets: doc.parseAssets ?? [],
         summary: doc.summary ?? null,
         categoryId: doc.categoryId ?? null,
@@ -290,13 +293,17 @@ export class DocumentBuildService {
       parseProvider?: string | null;
       parseMeta?: Record<string, unknown> | null;
       parseBlocks?: unknown[] | null;
+      workbookTables?: WorkbookTable[];
       parseAssets?: unknown[] | null;
     } | null,
   ): PipelineDocument {
+    const originalContent = contentDoc?.content ?? '';
+    const content = stripInlineImagePayload(originalContent);
     return {
       id: doc.id,
       title: doc.title,
-      content: stripInlineImagePayload(contentDoc?.content ?? ''),
+      content,
+      workbookTables: content === originalContent ? contentDoc?.workbookTables : undefined,
       contentVersion: contentDoc?.version ?? null,
       parseProvider: contentDoc?.parseProvider ?? 'builtin',
       parseMeta: contentDoc?.parseMeta ?? null,

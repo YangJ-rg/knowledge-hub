@@ -32,6 +32,7 @@ const active = ref(true);
 const focused = ref(!document.hidden);
 let controller;
 let observer;
+let detailTrigger;
 
 const mentioned = computed(() => new Set(answerRows(props.text)
   .flatMap(row => row.parts.map(part => part.marker).filter(Boolean))));
@@ -45,11 +46,36 @@ function assessmentLabel(result) {
 }
 
 function locationLabel(source) {
+  if (source.workbook) return '';
   if (source.kind === 'code') {
     const range = source.startLine && source.endLine ? t('content.source.lines', { start: source.startLine, end: source.endLine }) : '';
     return [source.relativePath, range].filter(Boolean).join(' · ');
   }
   return [source.headingPath, source.pageNumber > 0 ? t('content.source.page', { page: formatNumber(source.pageNumber) }) : ''].filter(Boolean).join(' · ');
+}
+
+function workbookLocation({ workbook }) {
+  if (!workbook) return [];
+  const parts = [];
+  if (workbook.sheet) parts.push(t('content.source.workbookSheet', { sheet: workbook.sheet }));
+  const key = workbook.range?.includes(':') ? 'content.source.workbookRange' : 'content.source.workbookCell';
+  parts.push(workbook.range ? t(key, { range: workbook.range }) : t('content.source.workbookUnavailable'));
+  return parts;
+}
+
+function openSource(event, item) {
+  if (busy.value) return;
+  detailTrigger = event.currentTarget;
+  load('detail', item);
+}
+
+function closeSource() {
+  detail.value = null;
+  const trigger = detailTrigger;
+  detailTrigger = null;
+  nextTick(() => {
+    if (trigger?.isConnected) trigger.focus();
+  });
 }
 
 function versionLabel(source) {
@@ -140,6 +166,7 @@ async function load(mode = 'summary', selected) {
 }
 
 function toggle() {
+  if (busy.value) return;
   if (expanded.value) {
     rows.value = [];
     return;
@@ -188,7 +215,7 @@ function revealMatch() {
   <div ref="host" class="answer-with-sources">
     <AnswerText :text="text" compact :markers="markers" @cite="load('detail', $event)" />
     <div v-if="count || error" class="source-panel" :aria-busy="busy">
-      <button v-if="count" type="button" class="source-toggle" :aria-expanded="expanded" :disabled="busy" @click="toggle">
+      <button v-if="count" type="button" class="source-toggle" :aria-expanded="expanded" :aria-disabled="busy" @click="toggle">
         <BookOpen :size="15" />
         <span>{{ t('content.source.references') }}</span>
         <span class="source-count">{{ formatNumber(count) }}</span>
@@ -208,12 +235,21 @@ function revealMatch() {
             <span v-else>{{ t('content.source.retrieved') }}</span>
           </div>
           <strong>{{ item.title }}</strong>
-          <div v-if="locationLabel(item)" class="source-meta">{{ locationLabel(item) }}</div>
+          <div v-if="item.workbook" class="source-meta workbook-location">
+            <span v-for="part in workbookLocation(item)" :key="part">{{ part }}</span>
+          </div>
+          <div v-else-if="locationLabel(item)" class="source-meta">{{ locationLabel(item) }}</div>
           <div v-if="versionLabel(item)" class="source-meta">{{ versionLabel(item) }}</div>
           <div v-if="item.content" class="source-preview">{{ item.content }}</div>
-          <button type="button" class="source-open" :disabled="busy" @click="load('detail', item)">
+          <button
+            type="button"
+            class="source-open"
+            :aria-expanded="Boolean(detail && sameSource(detail, item))"
+            :aria-disabled="busy"
+            @click="openSource($event, item)"
+          >
             <LocateFixed :size="14" />
-            {{ !item.context?.match ? t('content.source.snippet') : item.kind === 'code' ? t('content.source.locateCode') : t('content.source.locateText') }}
+            {{ item.workbook ? t('content.source.showWorkbookCitation') : !item.context?.match ? t('content.source.snippet') : item.kind === 'code' ? t('content.source.locateCode') : t('content.source.locateText') }}
           </button>
         </li>
       </ol>
@@ -224,13 +260,16 @@ function revealMatch() {
       append-to-body
       size="min(92vw, 650px)"
       class="citation-drawer"
-      @close="detail = null"
+      @close="closeSource"
       @opened="revealMatch"
     >
       <template #header>
         <div class="viewer-title">
           <strong>{{ detail.title }}</strong>
-          <span v-if="locationLabel(detail)">{{ locationLabel(detail) }}</span>
+          <div v-if="detail.workbook" class="workbook-location">
+            <span v-for="part in workbookLocation(detail)" :key="part">{{ part }}</span>
+          </div>
+          <span v-else-if="locationLabel(detail)">{{ locationLabel(detail) }}</span>
           <span v-if="versionLabel(detail)">{{ versionLabel(detail) }}</span>
         </div>
       </template>
@@ -256,6 +295,11 @@ function revealMatch() {
 <style scoped>
 .source-panel .source-toggle, .source-detail .source-label { flex-wrap: wrap; max-width: 100%; white-space: normal; }
 .answer-with-sources, .viewer-title { overflow-wrap: anywhere; }
+.workbook-location { display: flex; flex-wrap: wrap; gap: 4px 10px; min-width: 0; }
+.workbook-location span { overflow-wrap: anywhere; min-width: 0; }
+@media (width < 768px) {
+  .source-panel .source-toggle, .source-panel .source-open { min-height: 44px; min-width: 44px; }
+}
 .source-panel {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -280,7 +324,7 @@ function revealMatch() {
   color: #245fc6;
   cursor: pointer;
 }
-.source-panel button:disabled { cursor: wait; }
+.source-panel button[aria-disabled="true"] { cursor: wait; }
 .source-panel button:hover { color: #184599; }
 .source-panel .source-toggle {
   padding: 5px 9px;
@@ -352,7 +396,6 @@ function revealMatch() {
   text-align: right;
 }
 @media (max-width: 600px) {
-  .source-panel button { min-height: 36px; }
   .source-detail { padding: 14px; }
 }
 </style>

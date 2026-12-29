@@ -98,7 +98,23 @@ export class DocumentBuildStatusService
     documentId: string,
     work: (manager: EntityManager) => Promise<T>,
   ): Promise<T> {
-    const key = `kh-rag:${documentId}`;
+    return this.withDocumentLock(`kh-rag:${documentId}`, async (manager) => {
+      await this.failInterruptedRagRuns(documentId, manager);
+      return work(manager);
+    });
+  }
+
+  async withKgDocumentLock<T>(
+    documentId: string,
+    work: (manager: EntityManager) => Promise<T>,
+  ): Promise<T> {
+    return this.withDocumentLock(`kh-kg:${documentId}`, work);
+  }
+
+  private async withDocumentLock<T>(
+    key: string,
+    work: (manager: EntityManager) => Promise<T>,
+  ): Promise<T> {
     for (;;) {
       const runner = this.em.connection.createQueryRunner();
       let locked = false;
@@ -109,7 +125,6 @@ export class DocumentBuildStatusService
         );
         locked = result?.locked === true;
         if (locked) {
-          await this.failInterruptedRagRuns(documentId, runner.manager);
           return await work(runner.manager);
         }
       } finally {

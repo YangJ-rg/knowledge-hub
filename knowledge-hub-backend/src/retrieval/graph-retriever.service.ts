@@ -1,5 +1,9 @@
 import { analyze, factQuery, type Fact } from '../graph/graph-analysis';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
+import { InjectEntityManager } from '@nestjs/typeorm';
+import { EntityManager, In } from 'typeorm';
+import { DocumentEntity } from '../document/entities/document.entity';
+import { AuthorizationService } from '../rbac/authorization.service';
 import neo4j from 'neo4j-driver';
 import { Neo4jService } from '../graph/neo4j.service';
 import {
@@ -9,7 +13,13 @@ import {
 
 @Injectable()
 export class GraphRetrieverService {
-  constructor(private readonly neo4j: Neo4jService) {}
+  private readonly logger = new Logger(GraphRetrieverService.name);
+
+  constructor(
+    private readonly neo4j: Neo4jService,
+    @InjectEntityManager() private readonly em: EntityManager,
+    private readonly authorization: AuthorizationService,
+  ) {}
 
   /**
    * 图谱召回入口。
@@ -78,7 +88,8 @@ export class GraphRetrieverService {
         const links = matches.records
           .map((row) => row.get('fact') as Fact)
           .filter((f) => f?.chunk);
-        for (const path of analyze(links, query).paths)
+        const allowed = await this.authorizedDocuments(links.map((link) => link.doc), options.user);
+        for (const path of analyze(links.filter((link) => allowed.has(link.doc)), query).paths)
           for (const edge of path.edges) if (edge.chunk) paired.add(edge.chunk);
       }
       const result = await tx.run(
@@ -173,6 +184,7 @@ export class GraphRetrieverService {
           chunk.pageIndex AS pageIndex,
           chunk.bbox AS bbox,
           chunk.layoutType AS layoutType,
+          chunk.workbookTableStart AS workbookTableStart,
           chunk.buildFingerprint AS buildFingerprint,
           chunk.contentHash AS contentHash,
           chunk.parentChunkId AS parentChunkId,
@@ -199,6 +211,7 @@ export class GraphRetrieverService {
         pageIndex: this.optionalNumber(record.get('pageIndex')),
         bbox: Array.isArray(record.get('bbox')) ? record.get('bbox') : null,
         layoutType: this.optionalString(record.get('layoutType')),
+        workbookTableStart: this.optionalNumber(record.get('workbookTableStart')),
         headingPath: this.optionalString(record.get('headingPath')),
         buildFingerprint: this.optionalString(record.get('buildFingerprint')),
         contentHash: this.optionalString(record.get('contentHash')),
@@ -208,7 +221,26 @@ export class GraphRetrieverService {
       }));
     });
 
-    return rows ?? [];
+    if (!rows?.length) return [];
+    const allowed = await this.authorizedDocuments(rows.map((row) => row.documentId), options.user);
+    return rows.filter((row) => allowed.has(row.documentId));
+  }
+
+  private async authorizedDocuments(documentIds: string[], user?: RetrievalUserContext) {
+    const ids = [...new Set(documentIds.filter(Boolean))];
+    if (!ids.length) return new Set<string>();
+    try {
+      const context = await this.authorization.resolveRetrievalContext(user?.userId, user?.teamIds, true);
+      const docs = await this.em.find(DocumentEntity, {
+        where: { id: In(ids), deleted: false },
+      });
+      return new Set(docs
+        .filter((doc) => this.authorization.canAccessDocument(doc, 'search', context))
+        .map((doc) => doc.id));
+    } catch {
+      this.logger.warn('无法核验当前文档权限，已舍弃图谱证据');
+      return new Set<string>();
+    }
   }
 
   private extractKeywords(query: string) {

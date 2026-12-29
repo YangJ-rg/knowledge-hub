@@ -811,49 +811,33 @@ export class AuthorizationService {
         '当前索引权限模型仅支持 allow ACL，deny 规则需在统一策略引擎中启用后使用',
       );
     }
-    const existing = await this.em.query(
-      `SELECT id FROM kh_document_acl
-       WHERE document_id = $1 AND principal_type = $2 AND principal_id = $3 AND permission_code = $4`,
-      [
-        documentId,
-        input.principalType,
-        input.principalId.trim(),
-        permissionCode,
-      ],
-    );
-    const id = existing[0]?.id ?? randomUUID();
-    await this.em.query(
-      `INSERT INTO kh_document_acl(id, document_id, principal_type, principal_id, permission_code, effect, expires_at, created_by, enabled)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,true)
-       ON CONFLICT (document_id, principal_type, principal_id, permission_code)
-       DO UPDATE SET effect = EXCLUDED.effect, expires_at = EXCLUDED.expires_at, created_by = EXCLUDED.created_by, enabled = true`,
-      [
-        id,
-        documentId,
-        input.principalType,
-        input.principalId.trim(),
-        permissionCode,
-        effect,
-        input.expiresAt ?? null,
-        operatorId,
-      ],
-    );
-    if (effect === 'allow' && permissionCode === 'read') {
-      const field =
-        input.principalType === 'user'
-          ? 'allowed_user_ids'
-          : input.principalType === 'role'
-            ? 'allowed_role_codes'
-            : 'allowed_team_ids';
-      await this.em.query(
-        `UPDATE kh_document
-         SET ${field} = CASE WHEN ${field} ? $1 THEN ${field} ELSE ${field} || jsonb_build_array($1) END,
-             permission_version = permission_version + 1,
-             updated_at = NOW()
-         WHERE id = $2`,
-        [input.principalId.trim(), documentId],
+    const principalId = input.principalId.trim();
+    const id = await this.em.transaction(async (manager) => {
+      // Serialize ACL writes with the flattened document permissions they maintain.
+      await manager.query('SELECT id FROM kh_document WHERE id = $1 FOR UPDATE', [documentId]);
+      const [acl] = await manager.query(
+        `WITH saved AS (
+           INSERT INTO kh_document_acl(id, document_id, principal_type, principal_id, permission_code, effect, expires_at, created_by, enabled)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,true)
+           ON CONFLICT (document_id, principal_type, principal_id, permission_code)
+           DO UPDATE SET effect = EXCLUDED.effect, expires_at = EXCLUDED.expires_at, created_by = EXCLUDED.created_by, enabled = true
+           RETURNING id
+         ) SELECT id FROM saved`,
+        [randomUUID(), documentId, input.principalType, principalId, permissionCode, effect, null, operatorId],
       );
-    }
+      if (effect === 'allow' && permissionCode === 'read') {
+        const field = this.documentAclField(input.principalType);
+        await manager.query(
+          `UPDATE kh_document
+           SET ${field} = CASE WHEN ${field} ? $1 THEN ${field} ELSE ${field} || jsonb_build_array($1::text) END,
+               permission_version = permission_version + 1,
+               updated_at = NOW()
+           WHERE id = $2`,
+          [principalId, documentId],
+        );
+      }
+      return acl.id;
+    });
     await this.writeAudit(
       operatorId,
       'upsert_acl',
@@ -880,29 +864,52 @@ export class AuthorizationService {
     );
     if (!existing[0]) throw new BadRequestException('ACL 记录不存在');
     await this.assertDocumentAclManager(existing[0].documentId, context);
-    const rows = await this.em.query(
-      `UPDATE kh_document_acl SET enabled = false WHERE id = $1 RETURNING id, document_id AS "documentId", principal_type AS "principalType", principal_id AS "principalId", permission_code AS "permissionCode"`,
-      [aclId],
-    );
-    if (!rows[0]) throw new BadRequestException('ACL 记录不存在');
-    const row = rows[0];
-    if (row.permissionCode === 'read') {
-      const field =
-        row.principalType === 'user'
-          ? 'allowed_user_ids'
-          : row.principalType === 'role'
-            ? 'allowed_role_codes'
-            : 'allowed_team_ids';
-      await this.em.query(
-        `UPDATE kh_document SET ${field} = COALESCE((SELECT jsonb_agg(item) FROM jsonb_array_elements_text(COALESCE(${field}, '[]'::jsonb)) item WHERE item <> $1), '[]'::jsonb), permission_version = permission_version + 1, updated_at = NOW() WHERE id = $2`,
-        [row.principalId, row.documentId],
+    const row = await this.em.transaction(async (manager) => {
+      const documentId = existing[0].documentId;
+      await manager.query('SELECT id FROM kh_document WHERE id = $1 FOR UPDATE', [documentId]);
+      // The outer SELECT returns rows only. PostgreSQL's raw UPDATE result
+      // from TypeORM contains both the returned rows and the affected count.
+      const [removed] = await manager.query(
+        `WITH revoked AS (
+           UPDATE kh_document_acl SET enabled = false
+           WHERE id = $1 AND document_id = $2 AND enabled = true
+           RETURNING id, document_id AS "documentId", principal_type AS "principalType",
+                     principal_id AS "principalId", permission_code AS "permissionCode", effect
+         ) SELECT * FROM revoked`,
+        [aclId, documentId],
       );
-    }
+      if (!removed) throw new BadRequestException('ACL 记录不存在');
+      if (removed.effect === 'allow' && removed.permissionCode === 'read') {
+        const field = this.documentAclField(removed.principalType);
+        await manager.query(
+          `UPDATE kh_document
+           SET ${field} = COALESCE(${field}, '[]'::jsonb) - $1::text,
+               permission_version = permission_version + 1,
+               updated_at = NOW()
+           WHERE id = $2`,
+          [removed.principalId, documentId],
+        );
+      }
+      return removed;
+    });
     await this.writeAudit(operatorId, 'remove_acl', 'acl', aclId, null, {
       enabled: false,
     });
     await this.triggerPermissionIndexSync(row.documentId);
-    return { ...row, enabled: false };
+    return {
+      id: row.id,
+      documentId: row.documentId,
+      principalType: row.principalType,
+      principalId: row.principalId,
+      permissionCode: row.permissionCode,
+      enabled: false,
+    };
+  }
+
+  private documentAclField(principalType: 'user' | 'role' | 'team') {
+    if (principalType === 'user') return 'allowed_user_ids';
+    if (principalType === 'role') return 'allowed_role_codes';
+    return 'allowed_team_ids';
   }
 
   private async triggerPermissionIndexSync(documentId: string) {

@@ -42,6 +42,7 @@ export interface RetrievalCandidate {
   pageIndex?: number | null;
   bbox?: number[] | null;
   layoutType?: string | null;
+  workbookTableStart?: number | null;
   headingPath?: string | null;
   buildFingerprint?: string | null;
   contentHash?: string | null;

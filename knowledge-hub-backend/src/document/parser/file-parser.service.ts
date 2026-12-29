@@ -1,3 +1,4 @@
+import type { WorkbookTable } from './types/parse-result';
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { RustfsService } from '../../storage/rustfs.service';
 import { parseDocx } from './parsers/docx.parser';
@@ -138,6 +139,7 @@ export class FileParserService {
     }
 
     let markdown: string;
+    const workbookTables: WorkbookTable[] = [];
 
     switch (extension) {
       case 'docx':
@@ -154,7 +156,11 @@ export class FileParserService {
         markdown = await parsePptx(file.buffer, { uploadImage });
         break;
       case 'xlsx':
-        markdown = await this.parseXlsxWithFallback(file.buffer, uploadImage);
+        markdown = await this.parseXlsxWithFallback(
+          file.buffer,
+          workbookTables,
+          uploadImage,
+        );
         break;
       case 'txt':
       case 'md':
@@ -179,6 +185,7 @@ export class FileParserService {
     return {
       markdown,
       provider: 'builtin',
+      ...(workbookTables.length ? { workbookTables } : {}),
       meta: {
         elapsedMs: elapsed,
         mineruFallbackReason,
@@ -192,11 +199,12 @@ export class FileParserService {
    */
   private async parseXlsxWithFallback(
     buffer: Buffer,
+    workbookTables: WorkbookTable[],
     uploadImage?: ImageUploader,
   ): Promise<string> {
     try {
       const start = Date.now();
-      const result = await parseXlsx(buffer, { uploadImage });
+      const result = await parseXlsx(buffer, { uploadImage, workbookTables });
 
       this.logger.log(
         `XLSX(exceljs) 解析成功: chars=${result.length}, elapsed=${Date.now() - start}ms`,

@@ -1,5 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument, Types } from 'mongoose';
+import type { WorkbookTable } from '../parser/types/parse-result';
 
 export type DocumentContentDocument = HydratedDocument<DocumentContent>;
 
@@ -51,6 +52,10 @@ export class DocumentContent {
   /** 上传服务写入的原件关联。创建和更新 DTO 不接收此字段。 */
   @Prop({ type: Object, default: null })
   originalObject?: { key: string; name: string } | null;
+
+  /** Uploaded workbook locations, kept out of editable parsing metadata. */
+  @Prop({ type: [Object], default: undefined })
+  workbookTables?: WorkbookTable[];
 
   /** 版本号 */
   @Prop({ type: Number, default: 1 })

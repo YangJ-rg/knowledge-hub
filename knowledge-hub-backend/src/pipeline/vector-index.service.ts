@@ -27,6 +27,7 @@ export interface ChunkSearchHit {
   pageIndex?: number | null;
   bbox?: number[] | null;
   layoutType?: string | null;
+  workbookTableStart?: number | null;
   headingPath?: string | null;
   buildFingerprint?: string | null;
   contentHash?: string | null;
@@ -323,6 +324,7 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
         'page_index',
         'bbox',
         'layout_type',
+        'workbook_table_start',
         'heading_path',
         'category_id',
         'author_id',
@@ -424,6 +426,7 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
         'page_index',
         'bbox',
         'layout_type',
+        'workbook_table_start',
         'heading_path',
         'category_id',
         'author_id',
@@ -465,6 +468,7 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
         typeof source.page_index === 'number' ? source.page_index : null,
       bbox: Array.isArray(source.bbox) ? (source.bbox as number[]) : null,
       layoutType: (source.layout_type as string | undefined) ?? null,
+      workbookTableStart: typeof source.workbook_table_start === 'number' ? source.workbook_table_start : null,
       headingPath: (source.heading_path as string | undefined) ?? null,
       buildFingerprint:
         (source.build_fingerprint as string | undefined) ?? null,
@@ -701,6 +705,7 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
             token_count: { type: 'integer' },
             block_type: { type: 'keyword' },
             layout_type: { type: 'keyword' },
+            workbook_table_start: { type: 'long' },
             text_level: { type: 'integer' },
             page_number: { type: 'integer' },
             page_index: { type: 'integer' },
@@ -832,6 +837,7 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
         token_count: { type: 'integer' },
         block_type: { type: 'keyword' },
         layout_type: { type: 'keyword' },
+        workbook_table_start: { type: 'long' },
         text_level: { type: 'integer' },
         page_number: { type: 'integer' },
         page_index: { type: 'integer' },
@@ -878,6 +884,7 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
       token_count: chunk.tokenCount,
       block_type: chunk.blockType ?? 'text',
       layout_type: chunk.layoutType ?? null,
+      ...(chunk.workbookTableStart != null ? { workbook_table_start: chunk.workbookTableStart } : {}),
       text_level: chunk.textLevel ?? null,
       page_number: chunk.pageNumber ?? null,
       page_index: chunk.pageIndex ?? null,

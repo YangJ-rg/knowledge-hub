@@ -15,6 +15,12 @@ vi.mock('echarts/core', () => ({
 
 it('coalesces graph actions, cancels stale requests and loads only the active tab', async () => {
   vi.useFakeTimers();
+  vi.stubGlobal('matchMedia', vi.fn((media) => ({
+    media,
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  })));
   const requests = [];
   vi.stubGlobal('fetch', async (url, { signal }) => {
     if (url.includes('/graph/')) requests.push({ url, signal });

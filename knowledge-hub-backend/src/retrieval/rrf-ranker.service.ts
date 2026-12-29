@@ -84,6 +84,9 @@ export class RrfRankerService {
   private candidateKey(candidate: RetrievalCandidate) {
     // chunkId 是最稳定的去重键；Graph/BM25/vector 命中同一 chunk 时会合并。
     if (candidate.chunkId) return candidate.chunkId;
+    if (candidate.workbookTableStart != null) {
+      return `${candidate.documentId}:workbook:${candidate.workbookTableStart}:${candidate.contentHash ?? candidate.content}`;
+    }
     if (candidate.contentHash) {
       return `${candidate.documentId}:${candidate.contentHash}`;
     }

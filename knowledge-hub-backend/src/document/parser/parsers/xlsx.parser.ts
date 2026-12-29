@@ -1,5 +1,6 @@
 import ExcelJS from 'exceljs';
 import { cleanMarkdown, toMarkdownTable } from '../utils/markdown.util';
+import type { WorkbookTable } from '../types/parse-result';
 import { Logger } from '@nestjs/common';
 import {
   buildMarkdownImage,
@@ -15,6 +16,7 @@ export interface ParseXlsxOptions {
    * 并在对应 sheet 的 Markdown 末尾追加图片链接。
    */
   uploadImage?: ImageUploader;
+  workbookTables?: WorkbookTable[];
 }
 
 /**
@@ -38,11 +40,13 @@ export async function parseXlsx(
   await workbook.xlsx.load(buffer as unknown as ExcelJS.Buffer);
 
   const parts: string[] = [];
+  const tables = new Map<number, Pick<WorkbookTable, 'sheet' | 'range'>>();
 
   for (const sheet of workbook.worksheets) {
     parts.push(`## ${sheet.name}\n`);
 
-    const rows: string[][] = [];
+    const merges = sheet.model.merges ?? [];
+    const rows: { number: number; cells: string[] }[] = [];
 
     // 保留空行作为段落分隔：连续的非空行会合并成一个 Markdown 表格，
     // 遇到空行则结束当前表格块，再开始下一块。
@@ -53,8 +57,8 @@ export async function parseXlsx(
       const last = Math.max(row.actualCellCount, (values?.length ?? 1) - 1);
 
       if (last === 0) {
-        if (rows.length > 0 && rows[rows.length - 1].length > 0) {
-          rows.push([]);
+        if (rows.length > 0 && rows[rows.length - 1].cells.length > 0) {
+          rows.push({ number: row.number, cells: [] });
         }
 
         return;
@@ -64,14 +68,14 @@ export async function parseXlsx(
         cells.push(cellToString(row.getCell(c).value));
       }
 
-      rows.push(cells);
+      rows.push({ number: row.number, cells });
     });
 
-    const blocks: string[][][] = [];
-    let currentBlock: string[][] = [];
+    const blocks: (typeof rows)[] = [];
+    let currentBlock: typeof rows = [];
 
     for (const row of rows) {
-      if (row.length === 0) {
+      if (row.cells.length === 0) {
         if (currentBlock.length > 0) {
           blocks.push(currentBlock);
           currentBlock = [];
@@ -92,7 +96,7 @@ export async function parseXlsx(
     } else {
       for (const block of blocks) {
         const maxCols = block.reduce(
-          (max, row) => Math.max(max, row.length),
+          (max, row) => Math.max(max, row.cells.length),
           0,
         );
 
@@ -102,13 +106,15 @@ export async function parseXlsx(
 
         // 各行列数可能不等，右侧补空串再出表
         const normalized = block.map((r) => {
-          const copy = [...r];
+          const copy = [...r.cells];
 
           while (copy.length < maxCols) copy.push('');
 
           return copy;
         });
 
+        const range = worksheetRange(sheet, merges, block, maxCols);
+        if (range) tables.set(parts.length, { sheet: sheet.name, range });
         parts.push(toMarkdownTable(normalized));
       }
     }
@@ -130,7 +136,60 @@ export async function parseXlsx(
     }
   }
 
-  return cleanMarkdown(parts.join('\n'));
+  const markdown = cleanMarkdown(parts.join('\n'));
+  if (options.workbookTables) {
+    let cursor = 0;
+    for (const [index, part] of parts.entries()) {
+      const text = cleanMarkdown(part);
+      if (!text) continue;
+      const startOffset = markdown.indexOf(text, cursor);
+      if (startOffset < 0) break;
+      cursor = startOffset + text.length;
+      const table = tables.get(index);
+      if (table) options.workbookTables.push({ ...table, startOffset, endOffset: cursor });
+    }
+  }
+  return markdown;
+}
+
+function worksheetRange(
+  sheet: ExcelJS.Worksheet,
+  merges: string[],
+  rows: { number: number; cells: string[] }[],
+  maxCols: number,
+) {
+  let top = rows[0].number;
+  let bottom = rows[rows.length - 1].number;
+  let left = maxCols + 1;
+  let right = 0;
+  for (const row of rows) {
+    row.cells.forEach((value, index) => {
+      if (!value.trim()) return;
+      left = Math.min(left, index + 1);
+      right = Math.max(right, index + 1);
+    });
+  }
+  if (!right) return undefined;
+
+  // A merged value belongs to the entire rectangle in the original workbook.
+  for (const merge of merges) {
+    const match = /^([A-Z]+)(\d+):([A-Z]+)(\d+)$/.exec(merge);
+    if (!match) continue;
+    const [, firstColumn, firstRow, lastColumn, lastRow] = match;
+    const columnNumber = (name: string) =>
+      [...name].reduce((column, letter) => column * 26 + letter.charCodeAt(0) - 64, 0);
+    const mergeLeft = columnNumber(firstColumn);
+    const mergeRight = columnNumber(lastColumn);
+    if (+firstRow > bottom || +lastRow < top || mergeLeft > right || mergeRight < left) continue;
+    top = Math.min(top, +firstRow);
+    bottom = Math.max(bottom, +lastRow);
+    left = Math.min(left, mergeLeft);
+    right = Math.max(right, mergeRight);
+  }
+
+  const start = sheet.getCell(top, left).address;
+  const end = sheet.getCell(bottom, right).address;
+  return start === end ? start : `${start}:${end}`;
 }
 
 /** 提取某个 sheet 中嵌入的图片并上传，保持 exceljs 返回的图片顺序。 */
