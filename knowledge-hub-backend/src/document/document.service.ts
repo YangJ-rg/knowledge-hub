@@ -344,6 +344,34 @@ export class DocumentService {
     };
   }
 
+  async findOwnPendingPreview(id: string, userId: string) {
+    // Check ownership and current workflow state before fetching any content.
+    const pending = {
+      id,
+      deleted: false,
+      status: DocumentStatus.Draft,
+      reviewStatus: 'pending' as const,
+    };
+    const doc = await this.em.findOne(DocumentEntity, {
+      where: [{ ...pending, createBy: userId }, { ...pending, authorId: userId }],
+    });
+    if (!doc) throw new NotFoundException(`Document ${id} not found`);
+
+    const content = await this.contentModel
+      .findOne({ _id: doc.contentId, deleted: false })
+      .select({ content: 1 })
+      .lean();
+    // No original-file URLs, asset metadata, OCR edits, or other read paths.
+    return {
+      id: doc.id,
+      title: doc.title,
+      status: doc.status,
+      isPublic: doc.isPublic,
+      createdAt: doc.createdAt,
+      content: content?.content ?? '',
+    };
+  }
+
   /**
    * 更新文档
    * - 有 content：同步更新 Mongo 正文，并递增 version

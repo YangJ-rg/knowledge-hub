@@ -3,7 +3,7 @@ import { t, formatDate, formatNumber } from '../i18n';
 import { useLatestRequest, createQueue, requestJson } from '../lib/requests';
 import { apiErrorMessage } from '../lib/apiError';
 import { clearAuthSession } from '../lib/auth';
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, nextTick, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   Check,
@@ -103,6 +103,7 @@ const previewVisible = ref(false);
 const previewLoading = ref(false);
 const previewErrorKey = ref('');
 const previewDocumentId = ref(null);
+const pendingPreview = ref(false);
 let previewController;
 
 watch(previewVisible, (visible) => {
@@ -196,9 +197,10 @@ const visibleScopeItems = computed(() =>
     (item) => item.key !== 'review' || canReviewDocuments.value,
   ),
 );
-const canReviewCode = computed(
-  () => currentAccess.value.isSystemAdmin || currentAccess.value.permissionCodes.includes('code:manage'),
-);
+const reviewRepositoryDenied = ref(false);
+const canReviewCode = computed(() => !reviewRepositoryDenied.value && (
+  currentAccess.value.isSystemAdmin || currentAccess.value.permissionCodes.includes('system:permission_manage')
+));
 const visibleUploadTasks = computed(() => {
   const active = uploadTasks.value.filter((task) =>
     activeUploadStatuses.has(task.status),
@@ -323,6 +325,90 @@ function handleDocumentHashChange() {
 
 const filteredReviewDocuments = computed(() => filterReviewItems(reviewDocuments.value));
 const filteredReviewRepositories = computed(() => filterReviewItems(reviewRepositories.value));
+const reviewIsDocument = computed(() => reviewKind.value === 'documents');
+const reviewTotal = computed(() => reviewIsDocument.value
+  ? filteredReviewDocuments.value.length : filteredReviewRepositories.value.length);
+const reviewPageCount = computed(() => Math.max(1, Math.ceil(reviewTotal.value / reviewPageSize.value)));
+const mobileReviewRows = computed(() => reviewIsDocument.value
+  ? pagedReviewDocuments.value : pagedReviewRepositories.value);
+const reviewHeading = ref(null);
+const reviewDialog = ref(null);
+const reviewDialogOpen = ref(false);
+const reviewDraft = ref('');
+const reviewDialogError = ref('');
+const reviewReasonInput = ref(null);
+const reviewConfirmButton = ref(null);
+const reviewSubmitting = ref(false);
+const reviewAnnouncement = ref('');
+let reviewTrigger;
+watch(reviewPageCount, (count) => { reviewPage.value = Math.min(reviewPage.value, count); });
+
+function reviewNotes(row) {
+  return [
+    {
+      label: 'content.manage.submissionNote', text: row.remark,
+      open: 'content.manage.showSubmissionNote', close: 'content.manage.hideSubmissionNote',
+    },
+    {
+      label: 'content.manage.reviewFeedback', text: row.reviewComment,
+      open: 'content.manage.showReviewFeedback', close: 'content.manage.hideReviewFeedback',
+    },
+  ].filter((note) => typeof note.text === 'string' && note.text.trim());
+}
+
+function reviewStatusLabel(status) {
+  if (status === 'approved') return t('content.manage.approved');
+  if (status === 'rejected') return t('content.manage.rejected');
+  return t('content.manage.pending');
+}
+
+function openMobileReview(row, action, event) {
+  reviewTrigger = event.currentTarget;
+  reviewDialog.value = { row, action, kind: reviewIsDocument.value ? 'document' : 'repository' };
+  reviewDraft.value = '';
+  reviewDialogError.value = '';
+  reviewAnnouncement.value = '';
+  reviewDialogOpen.value = true;
+}
+
+function restoreMobileReviewFocus() {
+  if (reviewTrigger?.isConnected) reviewTrigger.focus();
+  else reviewHeading.value?.focus();
+  reviewTrigger = null;
+  reviewDialog.value = null;
+}
+
+async function submitMobileReview() {
+  if (reviewSubmitting.value || !reviewDialog.value) return;
+  const { kind, row, action } = reviewDialog.value;
+  const comment = reviewDraft.value.trim();
+  if (action === 'rejected' && !comment) {
+    reviewDialogError.value = 'content.manage.reasonRequired';
+    reviewReasonInput.value?.focus();
+    return;
+  }
+  reviewDialogError.value = '';
+  reviewSubmitting.value = true;
+  try {
+    await submitReview(kind, row, action, comment);
+    await loadReviewWorkbench({ preservePage: true });
+    reviewAnnouncement.value = action === 'approved' ? 'content.manage.approved' : 'content.manage.rejected';
+    reviewDialogOpen.value = false;
+    await nextTick();
+  } catch (error) {
+    reviewDialogError.value = error?.status === 503
+      ? 'content.manage.reviewServiceUnavailable'
+      : 'content.manage.reviewSubmitFailed';
+  } finally {
+    reviewSubmitting.value = false;
+    if (reviewDialogError.value) {
+      await nextTick();
+      const button = reviewConfirmButton.value?.$el;
+      if (!button?.closest('.el-dialog')?.contains(document.activeElement)) button?.focus();
+    }
+  }
+}
+
 const pagedReviewDocuments = computed(() => {
   const start = (reviewPage.value - 1) * reviewPageSize.value;
   return filteredReviewDocuments.value.slice(start, start + reviewPageSize.value);
@@ -381,7 +467,7 @@ function resetCodeRepositoryFilters() {
   void loadCodeRepositories({ scope: codeRepositoryScope.value });
 }
 
-async function loadReviewWorkbench() {
+async function loadReviewWorkbench({ preservePage = false } = {}) {
   reviewLoading.value = true;
   try {
     const [documentsResult, repositoriesResult] = await Promise.all([
@@ -389,7 +475,7 @@ async function loadReviewWorkbench() {
         .then((payload) => ({ ok: true, payload }))
         .catch((error) => ({ ok: false, error })),
       canReviewCode.value
-        ? fetchJson('/api/code/repositories/review-workbench')
+        ? fetchJson('/api/code/repositories/review-workbench', { handleAuthErrorsLocally: true })
             .then((payload) => ({ ok: true, payload }))
             .catch((error) => ({ ok: false, error }))
         : Promise.resolve({ ok: true, payload: [] }),
@@ -399,16 +485,33 @@ async function loadReviewWorkbench() {
     const targetIndex = reviewDocuments.value.findIndex(
       (item) => String(item.id) === reviewTargetDocumentId.value,
     );
-    if (targetIndex >= 0)
+    if (!preservePage && targetIndex >= 0)
       reviewPage.value = Math.floor(targetIndex / reviewPageSize.value) + 1;
     reviewRepositories.value = repositoriesResult.ok && Array.isArray(repositoriesResult.payload)
       ? repositoriesResult.payload
       : [];
+    if (!repositoriesResult.ok && repositoriesResult.error?.status === 403) {
+      reviewRepositoryDenied.value = true;
+    }
+    if (!repositoriesResult.ok && reviewKind.value === 'repositories') {
+      reviewKind.value = 'documents';
+      ElMessage.warning(t('content.manage.repoReviewUnavailable'));
+    }
   } catch (err) {
     ElMessage.error(documentErrorMessage(err, t('content.manage.reviewFailed')));
   } finally {
     reviewLoading.value = false;
   }
+}
+
+function submitReview(kind, item, status, comment) {
+  const id = encodeURIComponent(item.id);
+  const url = kind === 'document' ? `/api/documents/${id}/review` : `/api/code/repositories/${id}/review`;
+  return fetchJson(url, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ status, comment }),
+  });
 }
 
 async function reviewAsset(kind, item, status) {
@@ -438,12 +541,7 @@ async function reviewAsset(kind, item, status) {
     }
   }
   try {
-    const url = kind === 'document' ? `/api/documents/${item.id}/review` : `/api/code/repositories/${item.id}/review`;
-    await fetchJson(url, {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ status, comment }),
-    });
+    await submitReview(kind, item, status, comment);
     ElMessage.success(
       status === 'approved'
         ? t('content.manage.approvedNotice', { label })
@@ -1135,6 +1233,8 @@ function formatFileSize(value) {
 
 function openPreview(row) {
   previewDocumentId.value = row.id;
+  pendingPreview.value = activeScope.value === 'mine' && Boolean(user.id) &&
+    isOwnedByCurrentUser(row) && row.status === 0 && row.reviewStatus === 'pending';
   previewVisible.value = true;
   void loadPreview();
 }
@@ -1148,8 +1248,9 @@ async function loadPreview() {
   activeDocument.value = null;
   imageOcrDraft.value = '';
   try {
+    const path = `/api/documents/${encodeURIComponent(previewDocumentId.value)}`;
     const doc = await requestJson(
-      withUserContextUrl(`/api/documents/${encodeURIComponent(previewDocumentId.value)}`),
+      pendingPreview.value ? `${path}/pending-preview` : withUserContextUrl(path),
       { signal, cache: 'no-store', handleAuthErrorsLocally: true },
     );
     if (signal.aborted) return;
@@ -1390,6 +1491,7 @@ async function fetchJson(url, options = {}) {
         : payload?.message;
       // Preserve the diagnostic string used by the migration and timeout handlers.
       const failure = new Error(message || raw || t('content.ask.requestFailed'));
+      failure.status = response.status;
       if (Array.isArray(payload?.message)) failure.apiMessages = payload.message;
       throw failure;
     }
@@ -1731,8 +1833,51 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <section class="review-list-card">
-            <div class="review-list-heading"><div><h3>{{ reviewKind === 'documents' ? t('content.manage.documentReviews') : t('content.manage.repoReviews') }}</h3></div></div>
-            <el-table v-if="reviewKind === 'documents'" :data="pagedReviewDocuments" :row-class-name="({ row }) => String(row.id) === reviewTargetDocumentId ? 'is-review-notification-target' : ''" class="review-table" height="100%" stripe>
+            <div class="review-list-heading"><div><h3 ref="reviewHeading" tabindex="-1">{{ reviewKind === 'documents' ? t('content.manage.documentReviews') : t('content.manage.repoReviews') }}</h3></div></div>
+            <template v-if="mobile">
+              <ul v-if="mobileReviewRows.length" class="mobile-review-list">
+                <li
+                  v-for="row in mobileReviewRows"
+                  :key="`${reviewKind}:${row.id}`"
+                  :class="{ 'is-review-notification-target': reviewIsDocument && String(row.id) === reviewTargetDocumentId }"
+                >
+                  <h4>{{ row.title || row.name }}</h4>
+                  <el-tag :type="row.reviewStatus === 'approved' ? 'success' : row.reviewStatus === 'rejected' ? 'danger' : 'warning'" effect="light">
+                    {{ reviewStatusLabel(row.reviewStatus) }}
+                  </el-tag>
+                  <dl>
+                    <dt>{{ t('content.manage.submitter') }}</dt>
+                    <dd>{{ row.submitterUsername || t('content.manage.deletedUser') }}</dd>
+                    <dt>{{ t('content.manage.reviewSubmittedAt') }}</dt>
+                    <dd>{{ formatDate(row.createdAt || row.updatedAt) }}</dd>
+                  </dl>
+                  <template v-for="note in reviewNotes(row)" :key="note.label">
+                    <details v-if="note.text.length > 140">
+                      <summary>
+                        <span class="review-note-show">{{ t(note.open) }}</span>
+                        <span class="review-note-hide">{{ t(note.close) }}</span>
+                      </summary>
+                      <p>{{ note.text }}</p>
+                    </details>
+                    <p v-else><strong>{{ t(note.label) }}</strong><br />{{ note.text }}</p>
+                  </template>
+                  <el-button @click="openMobileReview(row, 'details', $event)">
+                    {{ t(reviewIsDocument ? 'content.manage.preview' : 'content.manage.reviewDetails') }}
+                  </el-button>
+                  <div v-if="row.reviewStatus === 'pending' && canReviewDocuments && (reviewIsDocument || canReviewCode)" class="mobile-review-actions">
+                    <el-button type="danger" plain @click="openMobileReview(row, 'rejected', $event)">{{ t('content.manage.reject') }}</el-button>
+                    <el-button type="success" @click="openMobileReview(row, 'approved', $event)">{{ t('content.manage.approve') }}</el-button>
+                  </div>
+                </li>
+              </ul>
+              <el-empty
+                v-else-if="!reviewLoading"
+                :description="t((reviewIsDocument ? reviewDocuments : reviewRepositories).length ? 'content.manage.reviewNoMatch' : 'content.manage.reviewEmpty')"
+                :image-size="64"
+              />
+              <p role="status" class="mobile-review-announcement">{{ reviewAnnouncement ? t(reviewAnnouncement) : '' }}</p>
+            </template>
+            <el-table v-else-if="reviewKind === 'documents'" :data="pagedReviewDocuments" :row-class-name="({ row }) => String(row.id) === reviewTargetDocumentId ? 'is-review-notification-target' : ''" class="review-table" height="100%" stripe>
               <el-table-column :label="t('content.source.document')" min-width="260"><template #default="{ row }"><div class="review-name-cell"><span class="review-item-icon document"><el-icon><Document /></el-icon></span><span><strong>{{ row.title }}</strong><small>{{ t('content.manage.characters', { count: formatNumber(row.wordCount || 0) }) }} · {{ row.isPublic ? t('content.manage.public') : t('content.manage.privateDocument') }}</small></span></div></template></el-table-column>
               <el-table-column :label="t('content.manage.submitter')" min-width="140"><template #default="{ row }"><span>{{ row.submitterUsername || t('content.manage.deletedUser') }}</span></template></el-table-column>
               <el-table-column :label="t('content.guide.status')" width="120"><template #default="{ row }"><el-tag :type="row.reviewStatus === 'approved' ? 'success' : row.reviewStatus === 'rejected' ? 'danger' : 'warning'" effect="light">{{ row.reviewStatus === 'approved' ? t('content.manage.approved') : row.reviewStatus === 'rejected' ? t('content.manage.rejected') : t('content.manage.pending') }}</el-tag></template></el-table-column>
@@ -1749,13 +1894,19 @@ onBeforeUnmount(() => {
               <el-table-column :label="t('content.manage.actions')" width="170" fixed="right"><template #default="{ row }"><div class="review-actions"><el-button type="success" link :disabled="row.reviewStatus === 'approved'" @click="reviewAsset('repository', row, 'approved')">{{ t('content.manage.approve') }}</el-button><el-button type="danger" link :disabled="row.reviewStatus === 'rejected'" @click="reviewAsset('repository', row, 'rejected')">{{ t('content.manage.reject') }}</el-button></div></template></el-table-column>
             </el-table>
             <el-empty v-else :description="t('content.manage.noRepoReviews')" :image-size="100" />
-            <div class="review-pagination">
-              <span>{{ t('content.manage.total', { count: formatNumber(reviewKind === 'documents' ? filteredReviewDocuments.length : filteredReviewRepositories.length) }) }}</span>
+            <div v-if="!mobile || reviewTotal" class="review-pagination">
+              <span v-if="!mobile || reviewPageCount === 1">{{ t('content.manage.total', { count: formatNumber(reviewTotal) }) }}</span>
+              <div v-if="mobile && reviewPageCount > 1" class="mobile-document-pagination">
+                <el-button :disabled="reviewLoading || reviewPage <= 1" @click="reviewPage--">{{ t('content.manage.previousPage') }}</el-button>
+                <span>{{ t('content.manage.pagePosition', { page: formatNumber(reviewPage), pages: formatNumber(reviewPageCount) }) }}</span>
+                <el-button :disabled="reviewLoading || reviewPage >= reviewPageCount" @click="reviewPage++">{{ t('content.manage.nextPage') }}</el-button>
+              </div>
               <el-pagination
+                v-if="!mobile"
                 v-model:current-page="reviewPage"
                 v-model:page-size="reviewPageSize"
                 :page-sizes="[10, 20, 50]"
-                :total="reviewKind === 'documents' ? filteredReviewDocuments.length : filteredReviewRepositories.length"
+                :total="reviewTotal"
                 layout="sizes, prev, pager, next, jumper"
               />
             </div>
@@ -2488,9 +2639,57 @@ onBeforeUnmount(() => {
       <el-empty v-else :description="t('content.manage.noAnalysis')" :image-size="90" />
     </el-dialog>
 
+    <el-dialog
+      v-model="reviewDialogOpen"
+      class="mobile-review-dialog"
+      width="min(92vw, 480px)"
+      :title="t(reviewDialog?.action === 'approved' ? 'content.manage.confirmApprove' : reviewDialog?.action === 'rejected' ? 'content.manage.confirmReject' : 'content.manage.reviewDetails')"
+      :close-on-click-modal="!reviewSubmitting"
+      :close-on-press-escape="!reviewSubmitting"
+      :show-close="!reviewSubmitting"
+      @closed="restoreMobileReviewFocus"
+    >
+      <template v-if="reviewDialog">
+        <p class="mobile-review-object">
+          {{ t(reviewDialog.kind === 'document' ? 'content.source.document' : 'content.guide.repository') }}
+          · <strong>{{ reviewDialog.row.title || reviewDialog.row.name }}</strong>
+        </p>
+        <template v-if="reviewDialog.action === 'details'">
+          <p>{{ reviewStatusLabel(reviewDialog.row.reviewStatus) }}</p>
+          <template v-if="reviewDialog.kind === 'document'">
+            <p>{{ t('content.manage.submitter') }} · {{ reviewDialog.row.submitterUsername || t('content.manage.deletedUser') }}</p>
+            <p>{{ t('content.manage.reviewSubmittedAt') }} · {{ formatDate(reviewDialog.row.createdAt || reviewDialog.row.updatedAt) }}</p>
+            <p v-if="reviewDialog.row.summary" class="mobile-review-object">{{ reviewDialog.row.summary }}</p>
+            <el-button @click="downloadDocument(reviewDialog.row)">{{ t('content.manage.original') }}</el-button>
+          </template>
+          <p v-else class="mobile-review-object">{{ reviewDialog.row.remoteUrl || reviewDialog.row.rootPath || t('content.manage.local') }}</p>
+          <div v-for="note in reviewNotes(reviewDialog.row)" :key="note.label">
+            <strong>{{ t(note.label) }}</strong>
+            <p class="mobile-review-object">{{ note.text }}</p>
+          </div>
+        </template>
+        <template v-if="reviewDialog.action === 'rejected'">
+          <label for="review-reason">{{ t('content.manage.reviewRejectReason') }}</label>
+          <el-input id="review-reason" ref="reviewReasonInput" v-model="reviewDraft" type="textarea" :rows="3" :disabled="reviewSubmitting" aria-required="true" aria-describedby="review-dialog-error" />
+        </template>
+        <p id="review-dialog-error" role="alert">{{ reviewDialogError ? t(reviewDialogError) : '' }}</p>
+      </template>
+      <template #footer>
+        <el-button :disabled="reviewSubmitting" @click="reviewDialogOpen = false">{{ t('content.input.cancel') }}</el-button>
+        <el-button
+          v-if="reviewDialog && reviewDialog.action !== 'details'"
+          ref="reviewConfirmButton"
+          type="primary"
+          :disabled="reviewSubmitting"
+          :loading="reviewSubmitting"
+          @click="submitMobileReview"
+        >{{ t(reviewDialog.action === 'approved' ? 'content.manage.confirmApprove' : 'content.manage.confirmReject') }}</el-button>
+      </template>
+    </el-dialog>
+
     <el-drawer
       v-model="previewVisible"
-      size="48%"
+      :size="mobile ? '100%' : '48%'"
       direction="rtl"
       class="citation-drawer"
     >
@@ -2857,5 +3056,31 @@ onBeforeUnmount(() => {
   .mobile-document-list :deep(.document-row-actions button) { min-width: 44px; min-height: 44px; }
   .mobile-document-pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; }
   .mobile-document-pagination .el-button { min-height: 44px; margin-left: 0; }
+}
+
+.review-note-hide, details[open] > summary .review-note-show { display: none; }
+details[open] > summary .review-note-hide { display: inline; }
+.mobile-review-object { overflow-wrap: anywhere; white-space: pre-wrap; }
+@media (width < 768px) {
+  .document-main.is-review-main { display: block; overflow-y: auto; }
+  .document-main .review-workbench { display: block; overflow: visible; }
+  .review-workbench .review-filter-toolbar { margin-bottom: 10px; }
+  .review-workbench .review-filter-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .review-filter-actions .review-search { grid-column: 1 / -1; min-height: 44px; }
+  .review-filter-actions :deep(.el-select__wrapper) { min-height: 44px; }
+  .review-filter-actions .doc-filter { min-width: 0; width: 100%; }
+  .review-filter-actions .el-button { min-height: 44px; margin: 0; }
+  .review-workbench .review-list-card { height: auto; overflow: visible; }
+  .mobile-review-list { padding: 0; margin: 0; list-style: none; display: grid; gap: 10px; }
+  .mobile-review-list li { padding: 12px; border: 1px solid var(--el-border-color); border-radius: 8px; overflow-wrap: anywhere; }
+  .mobile-review-list h4 { margin: 0 0 8px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  .mobile-review-list dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 8px; }
+  .mobile-review-list dd { margin: 0; }
+  .mobile-review-list p { white-space: pre-wrap; }
+  .mobile-review-list .el-button { margin: 0; min-height: 44px; width: 100%; white-space: normal; }
+  .mobile-review-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+  .mobile-review-announcement:empty { margin: 0; }
+  :deep(.mobile-review-dialog) { max-height: 85dvh; overflow-y: auto; }
+  :deep(.mobile-review-dialog .el-button) { min-height: 44px; }
 }
 </style>

@@ -221,6 +221,9 @@ export class CodeController {
     if (body.status !== 'approved' && body.status !== 'rejected') {
       throw new BadRequestException('审核状态只能是 approved 或 rejected');
     }
+    if (body.status === 'rejected' && (typeof body.comment !== 'string' || !body.comment.trim())) {
+      throw new BadRequestException('请填写驳回原因');
+    }
     return this.repositories.reviewRepository(
       id,
       body.status,

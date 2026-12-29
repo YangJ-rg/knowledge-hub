@@ -1,6 +1,7 @@
 import {
   Controller,
   Get,
+  Header,
   Post,
   Put,
   Body,
@@ -224,6 +225,9 @@ export class DocumentController {
     if (body.status !== 'approved' && body.status !== 'rejected') {
       throw new BadRequestException('审核状态只能是 approved 或 rejected');
     }
+    if (body.status === 'rejected' && (typeof body.comment !== 'string' || !body.comment.trim())) {
+      throw new BadRequestException('请填写驳回原因');
+    }
     return this.documentService.reviewDocument(
       id,
       body.status,
@@ -253,6 +257,23 @@ export class DocumentController {
     return this.documentService.resubmitReview(
       id,
       resolveRequestUserId(user, undefined, { required: true }),
+    );
+  }
+
+  /** 本人待审草稿的只读正文预览。 */
+  @Get(':id/pending-preview')
+  @Header('Cache-Control', 'private, no-store')
+  @RequirePermission(
+    RBAC_PERMISSIONS.DOCUMENT_READ,
+    RBAC_PERMISSIONS.DOCUMENT_READ_ALL,
+  )
+  pendingPreview(
+    @Param('id') id: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return this.documentService.findOwnPendingPreview(
+      id,
+      resolveRequestUserId(user, undefined, { required: true })!,
     );
   }
 
