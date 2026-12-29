@@ -597,18 +597,36 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
     documentId: string,
     buildFingerprint: string,
   ) {
+    return this.countBuildChunks(CHUNK_INDEX, documentId, buildFingerprint);
+  }
+
+  async countRagBuildParts(documentId: string, buildFingerprint: string, buildId: string) {
+    const [children, parents] = await Promise.all([
+      this.countBuildChunks(CHUNK_INDEX, documentId, buildFingerprint, buildId),
+      this.countBuildChunks(PARENT_CHUNK_INDEX, documentId, buildFingerprint, buildId),
+    ]);
+    return { children, parents };
+  }
+
+  private async countBuildChunks(
+    index: string,
+    documentId: string,
+    buildFingerprint: string,
+    buildId?: string,
+  ) {
     if (!(await this.ensureAvailable())) return 0;
     const es = this.es;
     if (!es) return 0;
 
     try {
       const response = await es.count({
-        index: CHUNK_INDEX,
+        index,
         query: {
           bool: {
             filter: [
               { term: { document_id: documentId } },
               { term: { build_fingerprint: buildFingerprint } },
+              ...(buildId ? [{ term: { build_id: buildId } }] : []),
             ],
           },
         },

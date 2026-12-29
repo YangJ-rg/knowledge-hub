@@ -215,7 +215,7 @@ describe('DocumentService', () => {
     };
     const em = {
       findOne: jest.fn().mockResolvedValue(task),
-      save: jest.fn(async (value) => value),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
     };
     const service = new DocumentService(
       em as never,
@@ -249,7 +249,7 @@ describe('DocumentService', () => {
     const task = { id: 'task-1', userId: '10001', status: 'failed' };
     const em = {
       findOne: jest.fn().mockResolvedValue(task),
-      remove: jest.fn().mockResolvedValue(task),
+      delete: jest.fn().mockResolvedValue({ affected: 1 }),
     };
     const service = new DocumentService(
       em as never,
@@ -264,7 +264,7 @@ describe('DocumentService', () => {
       id: 'task-1',
       deleted: true,
     });
-    expect(em.remove).toHaveBeenCalledWith(expect.any(Function), task);
+    expect(em.delete).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining(task));
   });
 
   it('updates parser artifacts in Mongo and triggers rebuild for published docs', async () => {

@@ -58,30 +58,32 @@ RC1 中文界面 · 模拟回答 · 已展开来源卡片，片段抽屉尚未�
 
 `deploy-v1.0.0-rc.2.tar.gz` 和同名的 `.sha256` 校验文件尚未发布。发布后可在 [GitHub Releases](https://github.com/YangJ-rg/knowledge-hub/releases) 获取两份文件，校验后解包，按包内指南安装。RC2 安装器按固定摘要获取 `frontend-1.0.0-rc.2` 和 `backend-1.0.0-rc.1` 镜像。
 
-### RC1 从源码仓库安装
+### 从包含 RC2 配置的源码安装
 
-在包含 `deploy/public/registry/prepare.py` 的[开源仓库](https://github.com/YangJ-rg/knowledge-hub)根目录，首次启动只需一条命令。
+在包含 RC2 清单的源码根目录执行以下命令。公开旧版 checkout 请按其自带指南安装。
 
 ```sh
 python3 deploy/public/registry/prepare.py --install
 ```
 
-[Docker Hub 仓库](https://hub.docker.com/r/yangjia8620/knowledge-hub)已公开 [`backend-1.0.0-rc.1` 和 `frontend-1.0.0-rc.1`](https://hub.docker.com/r/yangjia8620/knowledge-hub/tags)。安装器按[固定摘要](deploy/public/registry/release.json)匿名拉取镜像，无需本地构建、Node.js 或开发用 `.env`。镜像与源码分开发布，若当前检出版本缺少上述入口，请先取得包含它的版本。
+[Docker Hub 仓库](https://hub.docker.com/r/yangjia8620/knowledge-hub)已公开 [`backend-1.0.0-rc.1` 和 `frontend-1.0.0-rc.2`](https://hub.docker.com/r/yangjia8620/knowledge-hub/tags)。安装器按[固定摘要](deploy/public/registry/release.json)匿名拉取镜像，无需本地构建、Node.js 或开发用 `.env`。镜像与源码分开发布，若当前检出版本缺少上述入口，请先取得包含它的版本。
 
 - **环境**　Linux 或 macOS、Python ≥ 3.9、本机 Docker Linux 引擎（默认上下文使用 Unix socket）、Compose ≥ 2.24。应用为 `linux/amd64`，ARM 需仿真。首次安装需联网获取镜像和 IK 插件。
 - **访问与首管**　打开 [http://127.0.0.1:39830/](http://127.0.0.1:39830/)，注册并激活账号。将下方用户名换成实际账号执行授权，最多等待 60 秒后重新登录，在「AI智能问答 → 模型配置」接入自备的 1024 维向量模型和回答模型。
 
 ```sh
-cd "$HOME/knowledge-hub-rc1" && python3 install.py --admin 已注册用户名
+cd "$HOME/knowledge-hub-rc2" && python3 install.py --admin 已注册用户名
 ```
 
 **日常操作**　运行目录生成后，重试、启动和停止都在该目录执行，无需重新准备。
 
 ```sh
-cd "$HOME/knowledge-hub-rc1" && python3 install.py
+cd "$HOME/knowledge-hub-rc2" && python3 install.py
 ```
 
 用 `python3 install.py status` 查状态，暂停写入后用 `python3 install.py stop` 停止。密钥保存在运行目录的 `.kh`，数据在独立 Docker 命名卷中，请一起加密备份。自定义端口、依赖与恢复见[部署指南](deploy/public/registry/README.md)。
+
+与 RC1 共存时，在首次命令后加 `--port 39832`，选用空闲端口并使用独立浏览器会话。RC2 使用全新目录、项目和卷。
 
 已持有单独交付的本地候选镜像包时，按[本地归档指南](deploy/public/README.md)操作。下方源码开发环境使用根目录 Compose 和 `.env`，与上述两种部署方式分开。
 

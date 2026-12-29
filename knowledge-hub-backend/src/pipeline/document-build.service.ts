@@ -60,10 +60,10 @@ export class DocumentBuildService {
    *
    * Search、RAG、KG 都应走这里拿 PipelineDocument，避免各处字段映射不一致。
    */
-  async loadDocumentsByIds(ids: string[]): Promise<PipelineDocument[]> {
+  async loadDocumentsByIds(ids: string[], manager = this.em): Promise<PipelineDocument[]> {
     if (!ids.length) return [];
 
-    const docs = await this.em.find(DocumentEntity, {
+    const docs = await manager.find(DocumentEntity, {
       where: { id: In(ids), deleted: false },
     });
     const contentIds = docs.map((doc) => doc.contentId).filter(Boolean);
@@ -88,8 +88,8 @@ export class DocumentBuildService {
       .filter((doc): doc is PipelineDocument => Boolean(doc));
   }
 
-  async loadDocumentById(id: string): Promise<PipelineDocument | null> {
-    const [doc] = await this.loadDocumentsByIds([id]);
+  async loadDocumentById(id: string, manager = this.em): Promise<PipelineDocument | null> {
+    const [doc] = await this.loadDocumentsByIds([id], manager);
 
     return doc ?? null;
   }

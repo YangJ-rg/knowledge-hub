@@ -25,6 +25,8 @@ export interface UploadBytesOptions {
   contentType: string;
   /** 对象 key 前缀，默认 documents。不同业务可借此前缀把文件分目录存放。 */
   prefix?: string;
+  /** 服务端生成的同一文件写入标识，用于断点接管。 */
+  stableObjectId?: string;
 }
 
 /**
@@ -152,7 +154,13 @@ export class RustfsService implements OnModuleInit {
     // - 日期目录便于按天管理；
     // - UUID 解决重名覆盖问题；
     // - 保留原文件名有利于日志排查。
-    const key = `${prefix}/${formatDatePath()}/${safeBase}-${randomUUID()}${ext}`;
+    const stableObjectId = options.stableObjectId;
+    if (stableObjectId && !/^[a-f0-9]{64}$/.test(stableObjectId)) {
+      throw new Error('Invalid stable object ID');
+    }
+    const key = stableObjectId
+      ? `${prefix}/uploads/${stableObjectId}${extname(options.fileName)}`
+      : `${prefix}/${formatDatePath()}/${safeBase}-${randomUUID()}${ext}`;
     // AWS SDK 最终需要 Buffer/Uint8Array；这里统一转成 Buffer，便于拿到准确长度。
     const body = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
 

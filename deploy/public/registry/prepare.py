@@ -8,6 +8,7 @@ import sys
 sys.dont_write_bytecode = True
 from images import DEPLOYMENT, HERE, REPO, check, manifest
 
+SOURCE_TAGS = ("backend-1.0.0-rc.1", "frontend-1.0.0-rc.1")
 SHARED = HERE.parent
 ROOT = SHARED.parents[1]
 DB = ROOT / "knowledge-hub-backend/init-scripts"
@@ -31,8 +32,10 @@ def contents():
         check(path.is_file() and path.resolve() == path, "部署源文件缺失或为链接：" + name)
         files[name] = path.read_bytes()
     # The local archive uses tags. Only the two known application references change.
-    for ref, record in manifest().items():
-        marker = ("image: " + REPO + ":" + record["tag"]).encode()
+    refs = {record["tag"].split("-", 1)[0]: ref for ref, record in manifest().items()}
+    for tag in SOURCE_TAGS:
+        ref = refs[tag.split("-", 1)[0]]
+        marker = ("image: " + REPO + ":" + tag).encode()
         check(files["compose.yaml"].count(marker) == 1, "Compose 应用引用不匹配。")
         files["compose.yaml"] = files["compose.yaml"].replace(marker, ("image: " + ref).encode())
     for name, expected in DEPLOYMENT.items():
@@ -54,18 +57,22 @@ def prepare(target):
 
 def main():
     parser = argparse.ArgumentParser(description="从仓库生成独立运行目录，拒绝覆盖已有目录。")
-    parser.add_argument("--output", type=Path, default=Path.home() / "knowledge-hub-rc1",
-                        help="新目录，默认 ~/knowledge-hub-rc1，父目录须已存在")
+    parser.add_argument("--output", type=Path, default=Path.home() / "knowledge-hub-rc2",
+                        help="新目录，默认 ~/knowledge-hub-rc2，父目录须已存在")
     parser.add_argument("--install", action="store_true", help="生成后立即安装")
+    parser.add_argument("--port", type=int, help="与 --install 一起指定回环端口")
     args = parser.parse_args()
+    if args.port is not None and (not args.install or not 1024 <= args.port <= 65535):
+        parser.error("--port 需要 --install，且端口须为 1024–65535")
     # SQL and JS bind mounts must be readable by the database containers.
     os.umask(0o022)
     target = prepare(args.output.expanduser())
     print("运行目录已就绪：", target, flush=True)
-    print("如需重试，请进入该目录运行 python3 install.py。", flush=True)
+    install_args = ["--port", str(args.port)] if args.port is not None else []
+    print("如需重试，请进入该目录运行 " + " ".join(["python3", "install.py", *install_args]), flush=True)
     if args.install:
         os.chdir(target)
-        os.execv(sys.executable, [sys.executable, "install.py"])
+        os.execv(sys.executable, [sys.executable, "install.py", *install_args])
 
 
 if __name__ == "__main__":

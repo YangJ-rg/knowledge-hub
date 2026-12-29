@@ -9,11 +9,12 @@ import subprocess
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.0.0-rc.1"
+VERSION = "1.0.0-rc.2"
 REPO = "docker.io/yangjia8620/knowledge-hub"
 PLATFORM = "linux/amd64"
-LOCK_SHA = "1bca4afec5966d4c3eacdaf84205b64aa62d34bb02ecf4dddb33afe1cd9a26a3"
-COMPOSE_SHA = "62d0391ee789fdfdf23aa9dc273981b745492d5b0000f0bd5ba27f1abc3ef60a"
+TAGS = {"backend": "backend-1.0.0-rc.1", "frontend": "frontend-1.0.0-rc.2"}
+LOCK_SHA = "916e65a1b0b972b8a4adcbfecdd5e9f8613ca305710619726a31ad5c85922479"
+COMPOSE_SHA = "6ddf9fd767ee400ebb778d04e5e70628b360456b0edb1e6749da27c15dc0538a"
 DEPLOYMENT = {
     "compose.yaml": COMPOSE_SHA,
     "init.js": "30c80d12024d506807fccf99a85ba6b79f220c2a4311e0b660557d2ae7a949d4",
@@ -83,7 +84,7 @@ def manifest():
           "发布清单头不匹配。")
     images = {}
     for name, entry in doc["images"].items():
-        check(entry["tag"] == name + "-" + VERSION and all(
+        check(entry["tag"] == TAGS[name] and all(
             re.fullmatch("sha256:[0-9a-f]{64}", entry[k]) for k in
             ("manifestDigest", "imageDigest", "configDigest")), "发布清单条目不匹配。")
         images[REPO + "@" + entry["manifestDigest"]] = entry

@@ -60,6 +60,18 @@ To check individual cells, open the [original workbook](examples/travel-policy.x
 
 `deploy-v1.0.0-rc.2.tar.gz` and its companion `.sha256` checksum file are pending release. Once published, get both files from [GitHub Releases](https://github.com/YangJ-rg/knowledge-hub/releases), verify the archive, and follow the installation guide included in it. The RC2 installer fetches the `frontend-1.0.0-rc.2` and `backend-1.0.0-rc.1` images by pinned digest.
 
-### RC1 installation from the source checkout
+### Install from a checkout that includes the RC2 configuration
 
-For the current source checkout, see the [RC1 public-image installation guide](deploy/public/registry/README.md) (in Chinese).
+From the repository root, run:
+
+```sh
+python3 deploy/public/registry/prepare.py --install
+```
+
+The installer creates `$HOME/knowledge-hub-rc2` and serves the app at http://127.0.0.1:39830/. Use an unused port such as `--port 39832` and a separate browser session when running alongside RC1. Each installation has its own directory, Compose project, and volumes. A publicly available older checkout should be installed using its own guide.
+
+Use Python 3.9 or later, Docker with a local Linux container engine, and Compose 2.24 or later. The application images are linux/amd64, so ARM hosts need emulation. Initial setup needs network access for images and the IK plugin.
+
+After account activation, grant administrator access from the runtime directory with `python3 install.py --admin USERNAME`. Run `python3 install.py status` to view the stack, `python3 install.py stop` to stop it after pausing writes, and `python3 install.py` to start it again. Back up the full runtime directory, including the private `.kh` directory, together with the named volumes.
+
+[Docker Hub tags](https://hub.docker.com/r/yangjia8620/knowledge-hub/tags) · [Deployment guide](deploy/public/registry/README.md) · [Backup and recovery](deploy/public/BACKUP_RESTORE.md)

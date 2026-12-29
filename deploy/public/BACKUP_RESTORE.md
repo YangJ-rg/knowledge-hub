@@ -41,6 +41,32 @@ docker run --rm --network none --mount "type=volume,src=$KH_BACKUP_VOLUME,dst=/s
 3. 在恢复目录运行 `python3 install.py`，再运行 `python3 install.py status`。检查八项健康。不要给恢复库再次执行初始化或授予额外权限。
 4. 用原合成管理员与普通账号登录，核对授权和拒绝行为、已发布文档及附件、搜索命中、向量索引状态、历史问答引用和代码仓。用隔离的模拟模型端点验证已保存密钥仍能正常调用，测试记录只写是否成功。核对队列、outbox 和任务状态，观察是否有重复副作用。再次停启，确认同一卷和实例状态正常。两套实例并行时，隔离生产连接和写入以避免重复处理。
 
+### 跨引擎恢复
+
+在源和目标各自的主机上执行对应命令。安装器只连接默认本机 Unix socket。分别确认物理主机与目标 Docker 引擎后再运行，避免把恢复卷写回源引擎。只通过加密介质转移归档、清单及完整安装目录。校验目标能取得匹配版本的应用和所有基础镜像，满足卷驱动及数字 UID/GID 要求。首次跨架构演练应保持相同容器平台及镜像摘要。若基础镜像在新架构上解析到不同平台，先记录配置摘要并单独验证持久格式兼容性。
+
+在目标建卷前逐个执行 `docker volume inspect "$KH_RESTORE_VOLUME"`。仅在确认卷不存在且 Docker CLI 已连到目标本机引擎时创建。以下模板假定使用 Compose 的本地卷。标签值来自加密备份，不开启 shell 跟踪。
+
+```sh
+docker volume create --driver local \
+  --label "com.docker.compose.project=$KH_RESTORE_PROJECT" \
+  --label "com.docker.compose.volume=$KH_RESTORE_SUFFIX" \
+  --label "io.knowledgehub.install=$KH_RESTORE_OWNER" "$KH_RESTORE_VOLUME"
+docker run --rm -i --network none \
+  --mount "type=volume,src=$KH_RESTORE_VOLUME,dst=/destination" \
+  --entrypoint tar "$KH_BACKUP_TOOL" --numeric-owner --same-owner --same-permissions \
+  --xattrs --acls -C /destination -xpf - < "$KH_BACKUP_DIR/$KH_RESTORE_VOLUME.tar"
+```
+
+任何归档恢复失败都先停止。保留源备份，在另一套空目标重新恢复。还原安装目录时只调整目标宿主文件的所有者以符合运行账号，保留归档中数据库与对象卷文件的数字 UID/GID。
+
+### 存在未补投 outbox 时
+
+1. 先停外部写入。在隔离验收中通过应用的正常发布失败路径产生至少一条待补投合成任务。生产备份只登记自然存在的待投记录。记录同一业务 ID 对应的 outbox ID、状态、尝试次数和下一次重试时间。按状态汇总可用 `SELECT status, count(*) FROM kh_mq_outbox GROUP BY status ORDER BY status;`。状态 0 为待投，1 为已投，2 为失败。避免导出 payload 或原始诊断到普通日志。
+2. 正常停机后备份。恢复八卷后，先在隔离目标仅启动 PostgreSQL 和 RabbitMQ 进行只读核账，再启动后端。使用原安装状态及其权限保护，依测试环境原有的 Compose 运维方式只启动这两项服务，避免打印环境变量。核对数据库中原记录、重试时间及 RabbitMQ 就绪与未确认计数，避免把快照前已补投的消息误判为恢复漏投。测试用待投记录应在快照后核账时仍为 0。
+3. 启动完整实例后等到记录到期并观察补投。通过同一 outbox ID 观察由 0 转为 1、RabbitMQ 消息有后续消费、下游业务达到预期状态。已投和已耗尽记录应保持原状态，已耗尽记录需要按故障原因人工处理。发现重复发布、重试耗尽或队列与业务状态不符时暂停放行，保留证据。禁止批量重置状态或清空队列。
+4. 补投依赖运行版本的 confirm 和消费者行为。覆盖 broker 确认与数据库状态更新之间可能重投的情况，按业务 ID 检查重复副作用。切换到恢复实例前保持源实例停机，确保同一恢复点只有一个实例消费任务。
+
 ## 停机诊断和待验范围
 
 - 退出码 137 表示进程以 SIGKILL 结束的常见情形，单凭该数字不能确定是 Docker 超时、内存不足还是人工操作。测试应记录每个阶段耗时、`ExitCode`、`OOMKilled` 和限该项目的 stop/kill 事件，并对照空闲与有限在途任务两种场景。143 是 SIGTERM 的常见退出码，也应结合日志确认是否走过应用清理。

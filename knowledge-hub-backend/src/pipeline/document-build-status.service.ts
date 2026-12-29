@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   Injectable,
   Logger,
@@ -31,6 +32,7 @@ export interface BuildRunInput {
 export interface FinishBuildInput {
   id: string;
   chunkCount?: number | null;
+  parentChunkCount?: number | null;
   blockCount?: number | null;
   retryCount?: number | null;
   errorMessage?: string | null;
@@ -41,6 +43,7 @@ export interface SuccessfulBuildRecord {
   contentVersion: number | null;
   chunkCount: number | null;
   blockCount: number | null;
+  parentChunkCount?: number | null;
 }
 
 /**
@@ -76,7 +79,9 @@ export class DocumentBuildStatusService
     await this.ensureTable();
     await this.markStaleRunningBuilds();
     this.staleSweepTimer = setInterval(() => {
-      void this.markStaleRunningBuilds();
+      void this.markStaleRunningBuilds().catch((error: unknown) => {
+        this.logger.warn(`构建状态清扫失败：${error instanceof Error ? error.name : 'unknown'}`);
+      });
     }, this.config.staleSweepIntervalMs);
   }
 
@@ -87,10 +92,58 @@ export class DocumentBuildStatusService
     }
   }
 
-  async start(input: BuildRunInput): Promise<string> {
+  // Session locks keep the status writes visible while RAG runs. On process
+  // loss PostgreSQL releases the lock, so a redelivery can recover immediately.
+  async withRagDocumentLock<T>(
+    documentId: string,
+    work: (manager: EntityManager) => Promise<T>,
+  ): Promise<T> {
+    const key = `kh-rag:${documentId}`;
+    for (;;) {
+      const runner = this.em.connection.createQueryRunner();
+      let locked = false;
+      try {
+        const [result] = await runner.query(
+          'SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked',
+          [key],
+        );
+        locked = result?.locked === true;
+        if (locked) {
+          await this.failInterruptedRagRuns(documentId, runner.manager);
+          return await work(runner.manager);
+        }
+      } finally {
+        try {
+          if (locked) {
+            await runner.query(
+              'SELECT pg_advisory_unlock(hashtextextended($1, 0))',
+              [key],
+            );
+          }
+        } finally {
+          await runner.release();
+        }
+      }
+      // A waiting duplicate does not reserve a database connection.
+      await delay(250);
+    }
+  }
+
+  private async failInterruptedRagRuns(documentId: string, manager: EntityManager) {
+    await manager.query(
+      `UPDATE kh_document_build_status
+       SET status = 'failed', finished_at = NOW(),
+           duration_ms = LEAST(2147483647, GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - started_at)) * 1000)))::INT,
+           error_message = 'RAG 构建中断，由后续处理接管', updated_at = NOW()
+       WHERE document_id = $1 AND target = 'rag' AND status = 'running'`,
+      [documentId],
+    );
+  }
+
+  async start(input: BuildRunInput, manager = this.em): Promise<string> {
     const id = randomUUID();
 
-    await this.em.query(
+    await manager.query(
       `
       INSERT INTO kh_document_build_status (
         id,
@@ -123,16 +176,16 @@ export class DocumentBuildStatusService
     return id;
   }
 
-  async markSuccess(input: FinishBuildInput) {
-    await this.finish(input, 'success');
+  async markSuccess(input: FinishBuildInput, manager = this.em) {
+    await this.finish(input, 'success', manager);
   }
 
-  async markSkipped(input: FinishBuildInput) {
-    await this.finish(input, 'skipped');
+  async markSkipped(input: FinishBuildInput, manager = this.em) {
+    await this.finish(input, 'skipped', manager);
   }
 
-  async markFailed(input: FinishBuildInput) {
-    await this.finish(input, 'failed');
+  async markFailed(input: FinishBuildInput, manager = this.em) {
+    await this.finish(input, 'failed', manager);
   }
 
   async hasSuccessfulFingerprint(
@@ -156,14 +209,16 @@ export class DocumentBuildStatusService
     target: BuildTarget,
     buildFingerprint?: string | null,
     action: BuildAction = 'index',
+    manager = this.em,
   ): Promise<SuccessfulBuildRecord | null> {
     if (!buildFingerprint) return null;
 
-    const rows = await this.em.query(
+    const rows = await manager.query(
       `
       SELECT build_id,
              content_version,
              chunk_count,
+             parent_chunk_count,
              block_count
       FROM kh_document_build_status
       WHERE document_id = $1
@@ -182,6 +237,7 @@ export class DocumentBuildStatusService
           build_id?: string;
           content_version?: number | null;
           chunk_count?: number | null;
+          parent_chunk_count?: number | null;
           block_count?: number | null;
         }
       | undefined;
@@ -191,23 +247,25 @@ export class DocumentBuildStatusService
       buildId: row.build_id,
       contentVersion: row.content_version ?? null,
       chunkCount: row.chunk_count ?? null,
+      parentChunkCount: row.parent_chunk_count ?? null,
       blockCount: row.block_count ?? null,
     };
   }
 
-  private async finish(input: FinishBuildInput, status: BuildStatus) {
-    await this.em.query(
+  private async finish(input: FinishBuildInput, status: BuildStatus, manager: EntityManager) {
+    await manager.query(
       `
       UPDATE kh_document_build_status
       SET status = $2,
           finished_at = NOW(),
-          duration_ms = GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - started_at)) * 1000)::INT),
+          duration_ms = LEAST(2147483647, GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - started_at)) * 1000)))::INT,
           chunk_count = COALESCE($3, chunk_count),
           block_count = COALESCE($4, block_count),
           retry_count = COALESCE($5, retry_count),
           error_message = $6,
+          parent_chunk_count = COALESCE($7, parent_chunk_count),
           updated_at = NOW()
-      WHERE id = $1
+      WHERE id = $1 AND status = 'running'
       `,
       [
         input.id,
@@ -216,6 +274,7 @@ export class DocumentBuildStatusService
         input.blockCount ?? null,
         input.retryCount ?? null,
         input.errorMessage ?? null,
+        input.parentChunkCount ?? null,
       ],
     );
   }
@@ -236,6 +295,7 @@ export class DocumentBuildStatusService
         finished_at TIMESTAMP,
         duration_ms INT,
         chunk_count INT,
+        parent_chunk_count INT,
         block_count INT,
         retry_count INT,
         error_message TEXT,
@@ -245,7 +305,8 @@ export class DocumentBuildStatusService
     `);
     await this.em.query(`
       ALTER TABLE kh_document_build_status
-      ADD COLUMN IF NOT EXISTS action VARCHAR NOT NULL DEFAULT 'index'
+      ADD COLUMN IF NOT EXISTS action VARCHAR NOT NULL DEFAULT 'index',
+      ADD COLUMN IF NOT EXISTS parent_chunk_count INT
     `);
     await this.em.query(`
       CREATE INDEX IF NOT EXISTS idx_kh_document_build_status_doc_target
@@ -268,11 +329,14 @@ export class DocumentBuildStatusService
       UPDATE kh_document_build_status
       SET status = 'failed',
           finished_at = NOW(),
-          duration_ms = GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - started_at)) * 1000)::INT),
+          duration_ms = LEAST(2147483647, GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - started_at)) * 1000)))::INT,
           error_message = COALESCE(error_message, $2),
           updated_at = NOW()
       WHERE status = 'running'
         AND started_at < $1
+        AND CASE WHEN target = 'rag' THEN
+          pg_try_advisory_xact_lock(hashtextextended('kh-rag:' || document_id, 0))
+        ELSE TRUE END
       `,
       [
         staleBefore,

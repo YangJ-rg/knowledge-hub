@@ -1,4 +1,4 @@
-# Knowledge Hub 1.0.0-rc.1 公开镜像安装指南
+# Knowledge Hub 1.0.0-rc.2 公开镜像安装指南
 
 适用于全新单机部署。从包含本指南的仓库版本生成独立安装目录。生成后不依赖源码、应用镜像归档、构建工具或 Docker Hub 登录。首次启动需要网络。使用前请确认对第三方依赖、插件和模型服务具有适用的使用授权，并阅读 LICENSE、NOTICE、THIRD_PARTY_NOTICES.md 及各镜像的许可材料。
 
@@ -14,7 +14,19 @@
 python3 deploy/public/registry/prepare.py --install
 ```
 
-默认运行目录为 `$HOME/knowledge-hub-rc1`。准备程序只复制明确列出的十个文件，包括共用安装器、两份初始化脚本、许可和指南，并将 Compose 中的两个应用引用固定为已验远端摘要。目录权限为 0700。准备程序拒绝覆盖已有目标，也拒绝在源码仓库内生成运行目录。不要直接从仓库执行 `install.py` 或裸 Compose 命令。
+默认运行目录为 `$HOME/knowledge-hub-rc2`。准备程序只复制明确列出的十个文件，包括共用安装器、两份初始化脚本、许可和指南，并将 Compose 中的两个应用引用固定为已验远端摘要。目录权限为 0700。准备程序拒绝覆盖已有目标，也拒绝在源码仓库内生成运行目录。不要直接从仓库执行 `install.py` 或裸 Compose 命令。
+
+与 RC1 共存时，使用空闲端口，例如 `python3 deploy/public/registry/prepare.py --install --port 39832`。此时访问 http://127.0.0.1:39832/，首次安装中断后在生成的目录用 `python3 install.py --port 39832` 重试。两版分别使用自己的状态、卷及项目，无自动迁移。
+
+如果已从可信渠道取得独立部署包和同名校验文件，可从下载目录安装。当前 GitHub 预发行附件待发布。
+
+```sh
+shasum -a 256 -c deploy-v1.0.0-rc.2.tar.gz.sha256 &&
+mkdir -m 700 "$HOME/knowledge-hub-rc2" &&
+tar -xzf deploy-v1.0.0-rc.2.tar.gz -C "$HOME/knowledge-hub-rc2" &&
+cd "$HOME/knowledge-hub-rc2" &&
+python3 install.py
+```
 
 **可选的分步安装**。自定义端口、项目名、插件或外部解析服务时，先选择私有且已存在的父目录，指定一个尚不存在的子目录。以下示例与默认安装二选一。
 
@@ -28,7 +40,7 @@ python3 install.py --project khdemo01 --port 39839 --timeout 600
 
 ## 安装器如何取得依赖
 
-release.json 记录版本、架构、应用标签和远端摘要。后端与前端分别对应 `docker.io/yangjia8620/knowledge-hub:backend-1.0.0-rc.1`、`docker.io/yangjia8620/knowledge-hub:frontend-1.0.0-rc.1`。安装器创建临时空 Docker 配置，首次安装按 `仓库@sha256` 固定摘要匿名拉取应用，不覆盖已有同名标签。Compose 使用 `--pull never --no-build`。禁止自行把清单摘要替换为本地镜像 ID。
+release.json 记录版本、架构、应用标签和远端摘要。后端与前端分别对应 `docker.io/yangjia8620/knowledge-hub:backend-1.0.0-rc.1`、`docker.io/yangjia8620/knowledge-hub:frontend-1.0.0-rc.2`。安装器创建临时空 Docker 配置，首次安装按 `仓库@sha256` 固定摘要匿名拉取应用，不覆盖已有同名标签。Compose 使用 `--pull never --no-build`。禁止自行把清单摘要替换为本地镜像 ID。
 
 启动还需要 compose.yaml 锁定的 PostgreSQL/pgvector、MongoDB、RabbitMQ、Redis、RustFS 和官方 Elasticsearch 8.17.0。已缓存且摘要匹配时可以复用这些基础镜像。若 Docker Hub 匿名限流，稍后回到原目录重试。请勿通过修改镜像地址或禁用校验绕过错误。
 
@@ -47,7 +59,7 @@ release.json 记录版本、架构、应用标签和远端摘要。后端与前�
 看到“运行目录已就绪”后，若安装中途退出或连接超时，请先排查原因，直接从运行目录恢复。首次使用自定义参数且尚未生成状态文件时，重试要带上相同参数。若准备阶段就失败，检查目录是否完整。请保留任何已有安装及数据，使用另一个新目录重新准备。
 
 ```sh
-cd "$HOME/knowledge-hub-rc1" && python3 install.py
+cd "$HOME/knowledge-hub-rc2" && python3 install.py
 ```
 
 在运行目录中查看状态、停止、再启动。停止前先暂停写入并等待任务完成。模拟架构下停机可能耗时约两分钟，后端和 Redis 曾因超时强制退出，不能将停止成功视为所有写入已落盘的保证。

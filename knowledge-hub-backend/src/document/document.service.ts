@@ -6,11 +6,11 @@ import {
   ForbiddenException,
   Optional,
 } from '@nestjs/common';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { InjectEntityManager } from '@nestjs/typeorm';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
-import { EntityManager, In, SelectQueryBuilder } from 'typeorm';
+import { EntityManager, In, IsNull, SelectQueryBuilder } from 'typeorm';
 import { AuthUserEntity } from '../auth/entities/auth-user.entity';
 import { nextSnowflakeId } from '../common/snowflake-id';
 import { CreateDocumentDto } from './dto/create-document.dto';
@@ -860,7 +860,7 @@ export class DocumentService {
     owner: string,
   ) {
     const removed: unknown[] = await tx.query(
-      `WITH released AS (DELETE FROM kh_upload_checkpoint WHERE task_id=$1 AND owner=$2 RETURNING task_id) SELECT * FROM released`,
+      `WITH released AS (DELETE FROM kh_upload_checkpoint WHERE task_id=$1 AND owner=$2 AND expires_at>now() RETURNING task_id) SELECT * FROM released`,
       [id, owner],
     );
     if (!removed.length) throw new Error('上传任务已由其他进程接管');
@@ -875,7 +875,7 @@ export class DocumentService {
     const heartbeat = setInterval(() => {
       void this.em
         .query(
-          "UPDATE kh_upload_checkpoint SET expires_at=now()+interval '30 seconds' WHERE task_id=$1 AND owner=$2",
+          "UPDATE kh_upload_checkpoint SET expires_at=now()+interval '30 seconds' WHERE task_id=$1 AND owner=$2 AND expires_at>now()",
           [task.id, owner],
         )
         .catch(() => this.logger.warn('上传续租失败'));
@@ -888,13 +888,20 @@ export class DocumentService {
           const changed: unknown[] = await this.em.query(
             `WITH changed AS (
           UPDATE kh_document_upload_task t SET status='saving',progress=80,updated_at=now()
-          FROM kh_upload_checkpoint c WHERE t.id=$1 AND c.task_id=t.id AND c.owner=$2 RETURNING t.id
+          FROM kh_upload_checkpoint c WHERE t.id=$1 AND c.task_id=t.id AND c.owner=$2 AND c.expires_at>now() RETURNING t.id
         ) SELECT * FROM changed`,
             [task.id, owner],
           );
           if (!changed.length) throw new Error('上传任务已被接管');
         },
-        { id: task.id, owner },
+        {
+          id: task.id,
+          owner,
+          // A takeover reuses the full checkpoint bytes for the same attempt.
+          stableObjectId: createHash('sha256')
+            .update(`${task.id}:${task.startedAt?.getTime() ?? 'legacy'}`)
+            .digest('hex'),
+        },
       );
     } catch (error) {
       await this.failUpload(
@@ -929,16 +936,20 @@ export class DocumentService {
     const fileName = decodeUploadFilename(dto.fileName).trim();
     if (!fileName) throw new BadRequestException('重新上传的文件名不能为空');
 
-    task.fileName = fileName.slice(0, 500);
-    task.fileSize = dto.fileSize;
-    task.contentType = dto.contentType?.trim().slice(0, 255) || null;
-    task.status = 'uploading';
-    task.progress = 15;
-    task.documentId = null;
-    task.errorMessage = null;
-    task.startedAt = new Date();
-    task.finishedAt = null;
-    return this.em.save(task);
+    const next = {
+      fileName: fileName.slice(0, 500),
+      fileSize: dto.fileSize,
+      contentType: dto.contentType?.trim().slice(0, 255) || null,
+      status: 'uploading' as const,
+      progress: 15,
+      documentId: null,
+      errorMessage: null,
+      startedAt: new Date(Math.max(Date.now(), (task.startedAt?.getTime() ?? 0) + 1)),
+      finishedAt: null,
+    };
+    const updated = await this.em.update(DocumentUploadTaskEntity, this.uploadAttempt(task), next);
+    if (!updated.affected) throw new BadRequestException('上传任务状态已变更，请刷新后重试');
+    return { ...task, ...next };
   }
 
   /** 删除当前用户已结束的上传任务；处理中任务必须先完成或失败。 */
@@ -948,8 +959,18 @@ export class DocumentService {
       throw new BadRequestException('处理中上传任务不能删除');
     }
 
-    await this.em.remove(DocumentUploadTaskEntity, task);
+    const deleted = await this.em.delete(DocumentUploadTaskEntity, this.uploadAttempt(task));
+    if (!deleted.affected) throw new BadRequestException('上传任务状态已变更，请刷新后重试');
     return { id, deleted: true };
+  }
+
+  private uploadAttempt(task: DocumentUploadTaskEntity) {
+    return {
+      id: task.id,
+      userId: task.userId,
+      status: task.status,
+      startedAt: task.startedAt ?? IsNull(),
+    };
   }
 
   /** 上传并解析文件 → 创建草稿文档 */
@@ -966,35 +987,23 @@ export class DocumentService {
 
     if (!task) return this.parseAndCreateDocument(file, meta, async () => {});
     const owner = randomUUID();
-    try {
-      this.assertUploadMatchesTask(task, file);
-      if (!file.buffer?.length || file.buffer.length !== task.fileSize)
-        throw new BadRequestException('上传内容不完整');
-      await this.em.transaction(async (tx) => {
-        const claim = await tx.update(
-          DocumentUploadTaskEntity,
-          { id: task.id, status: 'uploading' },
-          { status: 'parsing', progress: 45 },
-        );
-        if (!claim.affected) throw new BadRequestException('上传任务已处理');
-        await tx.query(
-          "INSERT INTO kh_upload_checkpoint(task_id,payload,meta,owner,expires_at) VALUES ($1,$2,$3,$4,now()+interval '30 seconds')",
-          [task.id, file.buffer, JSON.stringify(meta), owner],
-        );
-      });
-    } catch (error) {
-      await this.em.update(
-        DocumentUploadTaskEntity,
-        { id: task.id, status: 'uploading' },
-        {
-          status: 'failed',
-          progress: 100,
-          errorMessage: '文件接收失败，请重新上传',
-          finishedAt: new Date(),
-        },
-      );
-      throw error;
+    this.assertUploadMatchesTask(task, file);
+    if (!file.buffer?.length || file.buffer.length !== task.fileSize) {
+      throw new BadRequestException('上传内容不完整');
     }
+    // An invalid or losing upload must not fail another request using this task.
+    await this.em.transaction(async (tx) => {
+      const claim = await tx.update(
+        DocumentUploadTaskEntity,
+        this.uploadAttempt(task),
+        { status: 'parsing', progress: 45 },
+      );
+      if (!claim.affected) throw new BadRequestException('上传任务已处理');
+      await tx.query(
+        "INSERT INTO kh_upload_checkpoint(task_id,payload,meta,owner,expires_at) VALUES ($1,$2,$3,$4,now()+interval '30 seconds')",
+        [task.id, file.buffer, JSON.stringify(meta), owner],
+      );
+    });
     return this.processUpload(task, owner, file, meta);
   }
 
@@ -1002,7 +1011,7 @@ export class DocumentService {
     file: MultipartFile,
     meta: UploadParseDto,
     onSaving: () => Promise<void>,
-    upload?: { id: string; owner: string },
+    upload?: { id: string; owner: string; stableObjectId: string },
   ) {
     if (!file?.buffer?.length) {
       throw new BadRequestException('文件不能为空');
@@ -1047,6 +1056,7 @@ export class DocumentService {
           fileName: originalFilename,
           contentType: file.mimetype || 'application/octet-stream',
           prefix: 'documents',
+          stableObjectId: upload?.stableObjectId,
         });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);

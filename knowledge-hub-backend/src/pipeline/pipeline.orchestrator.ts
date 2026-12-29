@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { Injectable, Logger } from '@nestjs/common';
+import type { EntityManager } from 'typeorm';
 import { DocumentBuildStatusService } from './document-build-status.service';
 import { DocumentBuildService } from './document-build.service';
 import { EmbeddingService } from './embedding.service';
@@ -49,42 +50,36 @@ export class PipelineOrchestrator {
     pipelineRunId?: string,
     retryCount = 0,
   ) {
-    if (type === 'DELETE_BY_DOC_IDS' && documentIds?.length) {
-      for (const id of documentIds) {
-        await this.deleteRagDocument(id, pipelineRunId, retryCount);
-      }
-      return;
-    }
-
-    if (type !== 'BY_DOC_IDS' || !documentIds?.length) {
+    if (!documentIds?.length || !['BY_DOC_IDS', 'DELETE_BY_DOC_IDS'].includes(type)) {
       this.logger.warn(`忽略未支持的 RAG 消息：type=${type}`);
       return;
     }
 
-    const docs =
-      await this.documentBuildService.loadDocumentsByIds(documentIds);
-    this.logger.log(`RAG 开始索引：type=${type}, total=${docs.length}`);
-
-    const loadedDocumentIds = new Set(docs.map((doc) => doc.id));
-    for (const id of documentIds) {
-      if (loadedDocumentIds.has(id)) continue;
-      await this.markMissingDocument('rag', id, pipelineRunId, retryCount);
-    }
-
+    const ids = [...new Set(documentIds)];
     const failedDocumentIds: string[] = [];
-    for (const doc of docs) {
+    for (const id of ids) {
       try {
-        await this.reindexOne(doc, pipelineRunId, retryCount);
+        await this.buildStatusService.withRagDocumentLock(id, async (manager) => {
+          if (type === 'DELETE_BY_DOC_IDS') {
+            await this.deleteRagDocument(id, pipelineRunId, retryCount, manager);
+            return;
+          }
+          // Re-read after waiting for the lock, so a queued delivery uses current content.
+          const doc = await this.documentBuildService.loadDocumentById(id, manager);
+          if (doc) await this.reindexOne(doc, pipelineRunId, retryCount, manager);
+          else await this.markMissingDocument('rag', id, pipelineRunId, retryCount, manager);
+        });
       } catch (error) {
+        if (type === 'DELETE_BY_DOC_IDS') throw error;
         const message = error instanceof Error ? error.message : String(error);
-        this.logger.error(`RAG 索引失败：documentId=${doc.id}, ${message}`);
-        failedDocumentIds.push(doc.id);
+        this.logger.error(`RAG 索引失败：documentId=${id}, ${message}`);
+        failedDocumentIds.push(id);
       }
     }
 
     if (failedDocumentIds.length) {
       throw new Error(
-        `RAG 索引失败：${failedDocumentIds.length}/${docs.length}，documentIds=${failedDocumentIds.join(',')}`,
+        `RAG 索引失败：${failedDocumentIds.length}/${ids.length}，documentIds=${failedDocumentIds.join(',')}`,
       );
     }
   }
@@ -143,8 +138,9 @@ export class PipelineOrchestrator {
    */
   private async reindexOne(
     doc: PipelineDocument,
-    pipelineRunId?: string,
-    retryCount = 0,
+    pipelineRunId: string | undefined,
+    retryCount: number,
+    manager: EntityManager,
   ) {
     const buildFingerprint = this.documentBuildService.buildFingerprint(doc);
     if (!this.vectorIndexService.isEnabled) {
@@ -155,12 +151,12 @@ export class PipelineOrchestrator {
         buildId: randomUUID(),
         contentVersion: doc.contentVersion,
         buildFingerprint,
-      });
+      }, manager);
       await this.buildStatusService.markSkipped({
         id: statusId,
         retryCount,
         errorMessage: 'Elasticsearch 向量索引已禁用',
-      });
+      }, manager);
       return;
     }
 
@@ -174,12 +170,12 @@ export class PipelineOrchestrator {
         buildId,
         contentVersion: doc.contentVersion,
         buildFingerprint,
-      });
+      }, manager);
       await this.buildStatusService.markSkipped({
         id: statusId,
         retryCount,
         errorMessage: '文档内容为空',
-      });
+      }, manager);
       return;
     }
 
@@ -188,18 +184,21 @@ export class PipelineOrchestrator {
         doc.id,
         'rag',
         buildFingerprint,
+        'index',
+        manager,
       );
-    const indexedChunkCount = successfulRagBuild
-      ? await this.vectorIndexService.countChunksForFingerprint(
-          doc.id,
-          buildFingerprint,
-        )
-      : 0;
-    if (
-      successfulRagBuild &&
-      indexedChunkCount >= Math.max(successfulRagBuild.chunkCount ?? 1, 1)
-    ) {
-      const buildId = randomUUID();
+    const buildId = randomUUID();
+    // Older successful rows lack the expected parent count. Chunking determines
+    // it without calling the embedding model and can be reused if repair is needed.
+    const legacyArtifact = successfulRagBuild && successfulRagBuild.parentChunkCount == null
+      ? await this.documentBuildService.buildChunksForDocument(doc, buildId)
+      : null;
+    const expectedParents = successfulRagBuild?.parentChunkCount ?? legacyArtifact?.parentChunks?.length;
+    const expectedChildren = successfulRagBuild?.chunkCount ?? legacyArtifact?.chunks.length;
+    const indexed = successfulRagBuild && expectedParents !== undefined && expectedChildren
+      ? await this.vectorIndexService.countRagBuildParts(doc.id, buildFingerprint, successfulRagBuild.buildId)
+      : null;
+    if (indexed && indexed.children === expectedChildren && indexed.parents === expectedParents) {
       const statusId = await this.buildStatusService.start({
         documentId: doc.id,
         target: 'rag',
@@ -207,19 +206,18 @@ export class PipelineOrchestrator {
         buildId,
         contentVersion: doc.contentVersion,
         buildFingerprint,
-      });
+      }, manager);
       await this.buildStatusService.markSkipped({
         id: statusId,
         retryCount,
         errorMessage: '相同 fingerprint 已成功构建',
-      });
+      }, manager);
       this.logger.log(
         `RAG 索引跳过：documentId=${doc.id}, contentVersion=${doc.contentVersion ?? 'n/a'}, fingerprint=${buildFingerprint}`,
       );
       return;
     }
 
-    const buildId = randomUUID();
     const statusId = await this.buildStatusService.start({
       documentId: doc.id,
       target: 'rag',
@@ -227,13 +225,14 @@ export class PipelineOrchestrator {
       buildId,
       contentVersion: doc.contentVersion,
       buildFingerprint,
-    });
+    }, manager);
 
     try {
       // 先清旧块，避免重复发布时脏数据残留；从这里开始任何失败都会落构建状态。
+      await manager.query('SELECT 1');
       await this.vectorIndexService.deleteByDocId(doc.id);
 
-      const artifact = await this.documentBuildService.buildChunksForDocument(
+      const artifact = legacyArtifact ?? await this.documentBuildService.buildChunksForDocument(
         doc,
         buildId,
       );
@@ -243,7 +242,7 @@ export class PipelineOrchestrator {
           chunkCount: 0,
           retryCount,
           errorMessage: '构建产物为空',
-        });
+        }, manager);
         return;
       }
 
@@ -254,7 +253,7 @@ export class PipelineOrchestrator {
           chunkCount: 0,
           retryCount,
           errorMessage: '分块结果为空',
-        });
+        }, manager);
         return;
       }
 
@@ -265,13 +264,18 @@ export class PipelineOrchestrator {
         chunks[i].embedding = embeddings[i];
       }
 
+      // If PostgreSQL disconnected during embedding, this attempt lost its
+      // session lock. Leave the pending write to the redelivery.
+      await manager.query('SELECT 1');
       await this.vectorIndexService.indexChunks(chunks);
+      await manager.query('SELECT 1');
       await this.vectorIndexService.indexParentChunks(parentChunks);
       await this.buildStatusService.markSuccess({
         id: statusId,
         chunkCount: chunks.length,
+        parentChunkCount: parentChunks.length,
         retryCount,
-      });
+      }, manager);
       this.logger.log(
         `RAG 索引完成：documentId=${doc.id}, contentVersion=${contentVersion ?? 'n/a'}, buildId=${buildId}, chunks=${chunks.length}`,
       );
@@ -281,7 +285,7 @@ export class PipelineOrchestrator {
         id: statusId,
         retryCount,
         errorMessage: message,
-      });
+      }, manager);
       throw error;
     }
   }
@@ -408,8 +412,9 @@ export class PipelineOrchestrator {
 
   private async deleteRagDocument(
     documentId: string,
-    pipelineRunId?: string,
-    retryCount = 0,
+    pipelineRunId: string | undefined,
+    retryCount: number,
+    manager: EntityManager,
   ) {
     const statusId = await this.buildStatusService.start({
       documentId,
@@ -417,27 +422,28 @@ export class PipelineOrchestrator {
       action: 'delete',
       pipelineRunId,
       buildId: randomUUID(),
-    });
+    }, manager);
 
     if (!this.vectorIndexService.isEnabled) {
       await this.buildStatusService.markSkipped({
         id: statusId,
         retryCount,
         errorMessage: 'Elasticsearch 向量索引已禁用',
-      });
+      }, manager);
       return;
     }
 
     try {
+      await manager.query('SELECT 1');
       await this.vectorIndexService.deleteByDocId(documentId);
-      await this.buildStatusService.markSuccess({ id: statusId, retryCount });
+      await this.buildStatusService.markSuccess({ id: statusId, retryCount }, manager);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       await this.buildStatusService.markFailed({
         id: statusId,
         retryCount,
         errorMessage: message,
-      });
+      }, manager);
       throw error;
     }
   }
@@ -483,17 +489,18 @@ export class PipelineOrchestrator {
     documentId: string,
     pipelineRunId?: string,
     retryCount = 0,
+    manager?: EntityManager,
   ) {
     const statusId = await this.buildStatusService.start({
       documentId,
       target,
       pipelineRunId,
       buildId: randomUUID(),
-    });
+    }, manager);
     await this.buildStatusService.markSkipped({
       id: statusId,
       retryCount,
       errorMessage: '文档不存在或已删除',
-    });
+    }, manager);
   }
 }
