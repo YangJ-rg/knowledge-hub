@@ -10,12 +10,17 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import neo4j, { ManagedTransaction } from 'neo4j-driver';
+import { InjectEntityManager } from '@nestjs/typeorm';
+import { EntityManager, In, MoreThan } from 'typeorm';
+import { CodeRepositoryEntity } from '../code/entities/code-repository.entity';
+import { DocumentEntity, DocumentStatus } from '../document/entities/document.entity';
 import { Neo4jService } from './neo4j.service';
 import { QueryGraphDto } from './dto/query-graph.dto';
 import { DeleteGraphNodeDto } from './dto/delete-graph-node.dto';
 import { GraphSyncService } from './graph-sync.service';
 import type { AuthenticatedUser } from '../common/security/auth.types';
 import { AuthorizationService } from '../rbac/authorization.service';
+import { RBAC_PERMISSIONS, type RetrievalPermissionContext } from '../rbac/rbac.types';
 
 export interface KnowledgeGraphNode {
   id: string;
@@ -29,6 +34,7 @@ export interface KnowledgeGraphNode {
     | 'code_file'
     | 'code_symbol';
   rawType?: string | null;
+  displayContext?: string;
   categoryId?: string | null;
   value: number;
   updatedAt?: string | null;
@@ -42,9 +48,6 @@ export interface KnowledgeGraphLink {
   value: number;
   evidence?: {
     id: string;
-    text: string;
-    title: string;
-    page: number | null;
     count: number;
   };
 }
@@ -55,6 +58,12 @@ interface GraphAccessContext {
   teamIds: string[];
   roleCodes: string[];
   isSystemAdmin: boolean;
+  canReadCode: boolean;
+}
+
+interface GraphReadScope extends GraphAccessContext {
+  documentIds: string[] | null;
+  repositoryIds: string[] | null;
 }
 
 @Injectable()
@@ -65,21 +74,28 @@ export class GraphViewService {
     private readonly neo4j: Neo4jService,
     private readonly graphSyncService: GraphSyncService,
     private readonly authorization: AuthorizationService,
+    @InjectEntityManager() private readonly em: EntityManager,
   ) {}
 
   async overview(query: QueryGraphDto = {}, user?: AuthenticatedUser) {
     try {
+      if (query.exportCheck && !user?.id) {
+        throw new ForbiddenException('导出图谱需要重新验证当前用户权限');
+      }
       const connected = await this.neo4j.ensureConnected();
       if (!connected) return this.emptyOverview();
 
-      const access = await this.graphAccess(user);
-      if (
-        query.source === 'code' &&
-        !access.permissionCodes?.includes('code:read')
-      ) {
+      const access = await this.graphReadScope(user, undefined,
+        [RBAC_PERMISSIONS.GRAPH_GLOBAL_VIEW, RBAC_PERMISSIONS.GRAPH_READ],
+        Boolean(query.subgraph || query.exportCheck),
+      );
+      if (query.source === 'code' && !access.canReadCode) {
         throw new ForbiddenException('当前用户没有查看代码知识图谱的权限');
       }
       const limit = query.limit ?? 80;
+      if (query.subgraph || query.exportCheck) {
+        return { ...(await this.loadGraph(query, limit, access)), available: true };
+      }
       const [stats, graph, hotNodes, recentNodes] = await Promise.all([
         this.loadStats(access),
         this.loadGraph(query, limit, access),
@@ -105,12 +121,9 @@ export class GraphViewService {
   async listNodes(query: QueryGraphDto = {}, user?: AuthenticatedUser) {
     try {
       const connected = await this.neo4j.ensureConnected();
-      if (!connected) return { items: [], total: 0, page: 1, pageSize: 10 };
-      const access = await this.graphAccess(user);
-      if (
-        query.source === 'code' &&
-        !access.permissionCodes?.includes('code:read')
-      ) {
+      if (!connected) return { items: [], total: 0, page: query.page ?? 1, pageSize: query.pageSize ?? 10 };
+      const access = await this.graphReadScope(user, query.source, [RBAC_PERMISSIONS.GRAPH_NODE_VIEW, RBAC_PERMISSIONS.GRAPH_READ]);
+      if (query.source === 'code' && !access.canReadCode) {
         throw new ForbiddenException('当前用户没有查看代码知识图谱的权限');
       }
 
@@ -131,7 +144,7 @@ export class GraphViewService {
             `
             CALL {
               MATCH (d:Document)
-              WHERE ${this.documentVisibilityClause()}
+              WHERE ${this.graphDocumentScope()}
               OPTIONAL MATCH (d)-[r]-()
               WITH d, count(r) AS relationCount
               RETURN d.id AS id,
@@ -145,9 +158,11 @@ export class GraphViewService {
               MATCH (e:Entity)
               WHERE EXISTS {
                 MATCH (d:Document {id: e.documentId})
-                WHERE ${this.documentVisibilityClause()}
+                WHERE ${this.graphDocumentScope()}
               }
-              OPTIONAL MATCH (e)-[r]-()
+              OPTIONAL MATCH (e)-[r]-(neighbor)
+              WHERE (type(r) = 'CANONICAL' AND neighbor:CanonicalEntity)
+                OR neighbor.documentId = e.documentId
               WITH e, count(r) AS relationCount
               RETURN e.id AS id,
                      e.name AS name,
@@ -161,24 +176,19 @@ export class GraphViewService {
                      e.updatedAt AS updatedAt,
                      relationCount AS relationCount
               UNION ALL
-              MATCH (ce:CanonicalEntity)
-              WHERE EXISTS {
-                MATCH (e:Entity)-[:CANONICAL]->(ce)
-                MATCH (d:Document {id: e.documentId})
-                WHERE ${this.documentVisibilityClause()}
-              }
-              OPTIONAL MATCH (ce)-[r]-()
-              WITH ce, count(r) AS relationCount
+              MATCH (e:Entity)-[r:CANONICAL]->(ce:CanonicalEntity), (d:Document {id:e.documentId})
+              WHERE ${this.graphDocumentScope()}
+              WITH ce, count(DISTINCT r) AS relationCount, min(e.normalizedName) AS name, max(e.updatedAt) AS updatedAt
               RETURN 'canonical:' + ce.key AS id,
-                     ce.name AS name,
+                     coalesce(name, ce.key) AS name,
                      'tag' AS type,
                      'canonical_entity' AS rawType,
                      null AS categoryId,
-                     ce.updatedAt AS updatedAt,
+                     updatedAt AS updatedAt,
                      relationCount AS relationCount
               UNION ALL
               MATCH (r:CodeRepository)
-              WHERE ${this.codeVisibilityClause()}
+              WHERE ${this.graphRepositoryScope()}
               OPTIONAL MATCH (r)-[rel]-()
               WITH r, count(rel) AS relationCount
               RETURN r.id AS id,
@@ -190,7 +200,7 @@ export class GraphViewService {
                      relationCount AS relationCount
               UNION ALL
               MATCH (r:CodeRepository)-[:CONTAINS_FILE]->(f:CodeFile)
-              WHERE ${this.codeVisibilityClause()}
+              WHERE ${this.graphRepositoryScope()}
               OPTIONAL MATCH (f)-[rel]-()
               WITH f, count(rel) AS relationCount
               RETURN f.id AS id,
@@ -202,8 +212,9 @@ export class GraphViewService {
                      relationCount AS relationCount
               UNION ALL
               MATCH (r:CodeRepository)-[:CONTAINS_FILE]->(:CodeFile)-[:DECLARES]->(s:CodeSymbol)
-              WHERE ${this.codeVisibilityClause()}
-              OPTIONAL MATCH (s)-[rel]-()
+              WHERE ${this.graphRepositoryScope()}
+              OPTIONAL MATCH (s)-[rel]-(neighbor)
+              WHERE toString(neighbor.repositoryId) IN $repositoryIds
               WITH s, count(rel) AS relationCount
               RETURN s.id AS id,
                      s.qualifiedName AS name,
@@ -227,7 +238,7 @@ export class GraphViewService {
             WHERE ($keyword IS NULL OR toLower(name) CONTAINS toLower($keyword))
               AND ($nodeType IS NULL OR type = $nodeType OR rawType = $nodeType)
               AND ($source = 'all' OR ($source = 'document' AND type IN ['document', 'knowledge', 'tag', 'category']) OR ($source = 'code' AND type IN ['code_repository', 'code_file', 'code_symbol']))
-            ORDER BY nodeTypeOrder ASC, relationCount DESC, toString(updatedAt) DESC, name ASC
+            ORDER BY nodeTypeOrder ASC, relationCount DESC, toString(updatedAt) DESC, name ASC, id ASC
             WITH collect({
               id: id,
               name: name,
@@ -372,21 +383,21 @@ export class GraphViewService {
     }
   }
 
-  private async loadStats(access: GraphAccessContext) {
+  private async loadStats(access: GraphReadScope) {
     return (
       (await this.neo4j.executeRead(async (tx) => {
         const result = await tx.run(
           `
           CALL {
             MATCH (d:Document)
-            WHERE ${this.documentVisibilityClause()}
+            WHERE ${this.graphDocumentScope()}
             RETURN count(d) AS documentNodes
           }
           CALL {
             MATCH (e:Entity)
             WHERE EXISTS {
               MATCH (d:Document {id: e.documentId})
-              WHERE ${this.documentVisibilityClause()}
+              WHERE ${this.graphDocumentScope()}
             }
             RETURN count(e) AS knowledgeNodes
           }
@@ -395,31 +406,31 @@ export class GraphViewService {
             WHERE EXISTS {
               MATCH (e:Entity)-[:CANONICAL]->(ce)
               MATCH (d:Document {id: e.documentId})
-              WHERE ${this.documentVisibilityClause()}
+              WHERE ${this.graphDocumentScope()}
             }
             RETURN count(ce) AS tagNodes
           }
           CALL {
             MATCH (d2:Document)
-            WHERE d2.categoryId IS NOT NULL AND ${this.documentVisibilityClause('d2')}
+            WHERE d2.categoryId IS NOT NULL AND ${this.graphDocumentScope('d2')}
             RETURN count(DISTINCT d2.categoryId) AS categoryTotal
           }
           CALL {
             MATCH (cr:CodeRepository)
-            WHERE ${this.codeVisibilityClause('cr')}
+            WHERE ${this.graphRepositoryScope('cr')}
             RETURN count(cr) AS codeRepositoryNodes
           }
           CALL {
             MATCH (cr2:CodeRepository)-[:CONTAINS_FILE]->(:CodeFile)-[:DECLARES]->(cs:CodeSymbol)
-            WHERE ${this.codeVisibilityClause('cr2')}
+            WHERE ${this.graphRepositoryScope('cr2')}
             RETURN count(DISTINCT cs) AS codeSymbolNodes
           }
           CALL {
             MATCH (n)-[rel]-(m)
-            WHERE (n:Document AND ${this.documentVisibilityClause('n')})
-               OR (m:Document AND ${this.documentVisibilityClause('m')})
-               OR (n:CodeRepository AND ${this.codeVisibilityClause('n')})
-               OR (m:CodeRepository AND ${this.codeVisibilityClause('m')})
+            WHERE (n:Document AND ${this.graphDocumentScope('n')})
+               OR (m:Document AND ${this.graphDocumentScope('m')})
+               OR (n:CodeRepository AND ${this.graphRepositoryScope('n')})
+               OR (m:CodeRepository AND ${this.graphRepositoryScope('m')})
             RETURN count(DISTINCT rel) AS relationshipTotal
           }
           RETURN documentNodes + knowledgeNodes + tagNodes + codeRepositoryNodes + codeSymbolNodes AS nodeTotal,
@@ -494,7 +505,7 @@ export class GraphViewService {
   private async loadGraph(
     query: QueryGraphDto,
     limit: number,
-    access: GraphAccessContext,
+    access: GraphReadScope,
   ) {
     const keyword = query.keyword?.trim();
     const nodeType = query.nodeType?.trim();
@@ -517,7 +528,7 @@ export class GraphViewService {
       const result = await tx.run(
         `
           MATCH (d:Document)
-          WHERE ${this.documentVisibilityClause()}
+          WHERE ${this.graphDocumentScope()}
           OPTIONAL MATCH (e:Entity {documentId: d.id})
           OPTIONAL MATCH (e)-[:CANONICAL]->(ce:CanonicalEntity)
           WITH d,
@@ -575,11 +586,19 @@ export class GraphViewService {
       const canonicalEntities: unknown[] = [];
       const links: Array<Record<string, unknown>> = [];
       const entityIds = new Set<string>();
+      const readable = access.documentIds === null
+        ? await this.authorization.readableDocumentIds(
+            result.records.map((record) => String(this.nodeProperties(record.get('d')).id ?? '')),
+            access,
+            'read',
+          )
+        : null;
 
       for (const record of result.records) {
         const doc = record.get('d');
         const docProps = this.nodeProperties(doc);
         const docId = String(docProps.id ?? '');
+        if (readable && !readable.has(docId)) continue;
         if (doc) docs.push(doc);
 
         for (const entity of (record.get('entities') ?? []) as unknown[]) {
@@ -607,13 +626,14 @@ export class GraphViewService {
             WHERE coalesce(r.review,'pending') <> 'rejected' AND e1.id IN $entityIds AND e2.id IN $entityIds
               AND e1.documentId = r.documentId AND e2.documentId = r.documentId
             MATCH (d:Document {id:r.documentId})
-            OPTIONAL MATCH (r)-[:EVIDENCED_BY]->(c:Chunk)
-            WHERE c.documentId = d.id AND c.content CONTAINS r.evidenceText
-            WITH e1,e2,d,r,c ORDER BY c.pageNumber IS NULL, r.confidence DESC, r.id
-            WITH e1,e2,d,r.relationType AS label,count(DISTINCT r) AS total,
-                 head(collect({id:r.id,text:r.evidenceText,page:c.pageNumber})) AS sample
-            RETURN e1.id AS source, e2.id AS target, label, d.title AS title,
-                   sample.id AS relationId,sample.text AS evidence, sample.page AS page, total
+            WITH e1,e2,r, EXISTS {
+              MATCH (r)-[:EVIDENCED_BY]->(src)
+              WHERE ${this.boundOriginalClause()}
+            } AS cited
+            ORDER BY cited DESC, r.confidence DESC, r.id
+            WITH e1,e2,r.relationType AS label,count(DISTINCT r) AS total,
+                 head(collect(CASE WHEN cited THEN r.id END)) AS relationId
+            RETURN e1.id AS source, e2.id AS target, label, relationId, total
             ORDER BY total DESC, source, target, label
             LIMIT 120
             `,
@@ -625,16 +645,10 @@ export class GraphViewService {
             target: record.get('target'),
             label: record.get('label'),
             type: record.get('label'),
-            evidence: {
+            ...(record.get('relationId') ? { evidence: {
               id: record.get('relationId'),
-              text: String(record.get('evidence') ?? '').slice(0, 360),
-              title: String(record.get('title') ?? ''),
-              page:
-                record.get('page') == null
-                  ? null
-                  : this.toNumber(record.get('page')),
               count: this.toNumber(record.get('total')),
-            },
+            } } : {}),
           });
         }
 
@@ -642,7 +656,8 @@ export class GraphViewService {
           `
             MATCH (e:Entity)-[:CANONICAL]->(ce:CanonicalEntity)
             WHERE e.id IN $entityIds
-            RETURN e.id AS source, ce AS tag, ce.key AS key
+            RETURN e.id AS source, ce.key AS key, e.normalizedName AS name, e.updatedAt AS updatedAt
+            ORDER BY source, key
             LIMIT 200
             `,
           { entityIds: [...entityIds] },
@@ -651,7 +666,7 @@ export class GraphViewService {
           const key = String(record.get('key') ?? '');
           if (!key) continue;
 
-          canonicalEntities.push(record.get('tag'));
+          canonicalEntities.push({ key, name: record.get('name'), updatedAt: record.get('updatedAt') });
           links.push({
             source: record.get('source'),
             target: this.canonicalNodeId(key),
@@ -669,7 +684,7 @@ export class GraphViewService {
         nodeType || null,
       );
     })) ?? { nodes: [], links: [] };
-    if (source === 'document')
+    if (source === 'document' || !access.canReadCode)
       return this.attachKnowledgeHubRoot(documentGraph);
 
     const codeGraph = await this.loadCodeGraph(
@@ -686,8 +701,8 @@ export class GraphViewService {
   }
 
   async insights(user?: AuthenticatedUser) {
-    const access = await this.graphAccess(user);
-    const visibility = this.documentVisibilityClause();
+    const access = await this.graphReadScope(user, 'document', [RBAC_PERMISSIONS.GRAPH_GLOBAL_VIEW, RBAC_PERMISSIONS.GRAPH_READ]);
+    const visibility = this.graphDocumentScope();
     if (!(await this.neo4j.ensureConnected()))
       throw new ServiceUnavailableException('Neo4j 不可用');
     return this.neo4j.executeRead(async (tx) => {
@@ -704,7 +719,6 @@ export class GraphViewService {
       );
       const rows = await tx.run(factQuery(visibility), {
         ...access,
-        documentIds: [],
         query: '',
       });
       const facts = rows.records.map((r) => r.get('fact') as Fact);
@@ -731,21 +745,28 @@ export class GraphViewService {
   }
 
   async evidence(id: string, user?: AuthenticatedUser) {
-    const access = await this.graphAccess(user);
+    if (typeof id !== 'string' || !id.trim() || !user?.id) {
+      throw new NotFoundException('原文不存在或无权查看');
+    }
+    const access = await this.graphAccess(user, true);
     const data = await this.neo4j.executeRead(async (tx) => {
       const rows = await tx.run(
         `MATCH (r:Relation {id:$id})-[:EVIDENCED_BY]->(src),(d:Document {id:r.documentId})
-      WHERE src.documentId=d.id AND d.status=1 AND ${this.documentVisibilityClause()}
-      WITH d,r,src ORDER BY src.chunkIndex LIMIT 1
+      WHERE ${this.boundOriginalClause()} AND d.status=1 AND ${this.documentVisibilityClause()}
+        AND coalesce(r.review, 'pending') <> 'rejected'
+      WITH d,r,src ORDER BY CASE WHEN src:Chunk THEN 0 ELSE 1 END, src.chunkIndex, src.blockIndex, src.id LIMIT 1
       OPTIONAL MATCH (c:Chunk {documentId:d.id}) WHERE src.pageNumber IS NOT NULL AND c.pageNumber=src.pageNumber
       WITH d,r,src,c ORDER BY c.chunkIndex LIMIT 50
-      RETURN d.title AS title,d.id AS doc,r.evidenceText AS quote,toFloat(src.pageNumber) AS page,
+      RETURN d.title AS title,d.id AS doc,
+      CASE WHEN src.content CONTAINS r.evidenceText THEN r.evidenceText END AS quote,toFloat(src.pageNumber) AS page,
       src.content AS excerpt,collect(c.content) AS paragraphs`,
         { ...access, id },
       );
       return rows.records[0]?.toObject();
     });
-    if (!data) throw new NotFoundException('原文不存在或无权查看');
+    if (!data || !(await this.authorization.readableDocumentIds([String(data.doc)], access, 'read')).has(String(data.doc))) {
+      throw new NotFoundException('原文不存在或无权查看');
+    }
     return data;
   }
 
@@ -807,18 +828,103 @@ export class GraphViewService {
 
   private async graphAccess(
     user?: AuthenticatedUser,
+    fresh = false,
   ): Promise<GraphAccessContext> {
     const context = await this.authorization.resolveRetrievalContext(
       user?.id,
       user?.teamIds ?? [],
+      fresh,
     );
+    if (fresh && user && ![RBAC_PERMISSIONS.GRAPH_GLOBAL_VIEW, RBAC_PERMISSIONS.GRAPH_READ]
+      .some((permission) => this.authorization.hasPermission(context, permission))) {
+      throw new ForbiddenException('当前用户没有查看知识图谱的权限');
+    }
     return {
       userId: context.userId,
       permissionCodes: context.permissionCodes,
       teamIds: context.teamIds,
       roleCodes: context.roleCodes,
       isSystemAdmin: context.isSystemAdmin,
+      canReadCode: this.authorization.hasPermission(context, 'code:read'),
     };
+  }
+
+  private async graphReadScope(
+    user: AuthenticatedUser | undefined,
+    source: QueryGraphDto['source'],
+    permissions: string[],
+    slice = false,
+  ): Promise<GraphReadScope> {
+    const context = await this.authorization.resolveRetrievalContext(user?.id, user?.teamIds ?? [], true);
+    if (user && !permissions.some((permission) => this.authorization.hasPermission(context, permission))) {
+      throw new ForbiddenException('当前用户没有查看知识图谱的权限');
+    }
+    const access: GraphReadScope = {
+      userId: context.userId,
+      permissionCodes: context.permissionCodes,
+      teamIds: context.teamIds,
+      roleCodes: context.roleCodes,
+      isSystemAdmin: context.isSystemAdmin,
+      canReadCode: this.authorization.hasPermission(context, 'code:read'),
+      documentIds: slice ? null : [],
+      repositoryIds: slice ? null : [],
+    };
+    if (slice && user) return access;
+    const [documentIds, repositoryIds] = await Promise.all([
+      source !== 'code' ? this.readableGraphDocumentIds(context) : [],
+      source !== 'document' && access.canReadCode ? this.readableRepositoryIds(access) : [],
+    ]);
+    return { ...access, documentIds, repositoryIds };
+  }
+
+  private async readableGraphDocumentIds(context: RetrievalPermissionContext) {
+    if (context.userId && ![RBAC_PERMISSIONS.DOCUMENT_READ, RBAC_PERMISSIONS.DOCUMENT_READ_ALL]
+      .some((permission) => this.authorization.hasPermission(context, permission))) return [];
+    const ids: string[] = [];
+    const pageSize = 1000;
+    let cursor = '0';
+    while (true) {
+      const where = { id: MoreThan(cursor), deleted: false, status: DocumentStatus.Published };
+      const docs = await this.em.find(DocumentEntity, {
+        where: context.userId ? where : [{ ...where, isPublic: true }, { ...where, visibility: 'public' }],
+        select: { id: true, status: true, isPublic: true, createBy: true, authorId: true,
+          teamId: true, visibility: true, allowedRoleCodes: true, allowedUserIds: true, allowedTeamIds: true },
+        order: { id: 'ASC' },
+        take: pageSize,
+      });
+      for (const doc of docs) {
+        if (context.userId ? this.authorization.canAccessDocument(doc, 'read', context) : doc.isPublic || doc.visibility === 'public') {
+          ids.push(doc.id);
+        }
+      }
+      if (docs.length < pageSize) return ids;
+      cursor = docs[docs.length - 1].id;
+    }
+  }
+
+  private async readableRepositoryIds(access: GraphAccessContext, ids?: string[]) {
+    if (ids && !ids.length) return [];
+    const repositories = await this.em.find(CodeRepositoryEntity, {
+      ...(ids ? { where: { id: In(ids) } } : {}),
+      select: { id: true, createdBy: true, isPublic: true, reviewStatus: true },
+    });
+    return repositories.filter((repository) =>
+      access.isSystemAdmin || (repository.isPublic && repository.reviewStatus === 'approved') ||
+      (access.userId && repository.createdBy === access.userId),
+    ).map(({ id }) => id);
+  }
+
+  private graphDocumentScope(alias = 'd') {
+    return `(${alias}.status = 1 AND (toString(${alias}.id) IN $documentIds OR ($documentIds IS NULL AND ${this.documentVisibilityClause(alias)})))`;
+  }
+
+  private graphRepositoryScope(alias = 'r') {
+    return `(toString(${alias}.id) IN $repositoryIds OR ($repositoryIds IS NULL AND ${this.codeVisibilityClause(alias)}))`;
+  }
+
+  private boundOriginalClause() {
+    return `(src.documentId = d.id AND (src:Chunk OR src:Block) AND trim(src.content) <> ''
+      AND ((r.evidenceText <> '' AND src.content CONTAINS r.evidenceText) OR (src:Table AND r.source = 'table')))`;
   }
 
   private documentVisibilityClause(alias = 'd') {
@@ -834,7 +940,7 @@ export class GraphViewService {
     keyword: string | undefined,
     nodeType: string | undefined,
     limit: number,
-    access: GraphAccessContext,
+    access: GraphReadScope,
     focusNodeId?: string,
   ) {
     return (
@@ -842,7 +948,7 @@ export class GraphViewService {
         const result = await tx.run(
           `
           MATCH (r:CodeRepository)
-          WHERE ${this.codeVisibilityClause()}
+          WHERE ${this.graphRepositoryScope()}
           OPTIONAL MATCH (r)-[:CONTAINS_FILE]->(f:CodeFile)
           OPTIONAL MATCH (f)-[:DECLARES]->(s:CodeSymbol)
           WITH r,
@@ -900,14 +1006,18 @@ export class GraphViewService {
         const nodes = new Map<string, KnowledgeGraphNode>();
         const links: KnowledgeGraphLink[] = [];
         const symbolIds: string[] = [];
+        const candidates = result.records
+          .map((record) => String(this.nodeProperties(record.get('r')).id ?? ''))
+          .filter((id) => /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id));
+        const readable = new Set(access.repositoryIds ?? await this.readableRepositoryIds(access, candidates));
         for (const record of result.records) {
           const repository = this.nodeProperties(record.get('r'));
           const repositoryId = String(repository.id ?? '');
-          if (!repositoryId) continue;
+          if (!readable.has(repositoryId)) continue;
           if (!nodeType || nodeType === 'code_repository') {
             nodes.set(repositoryId, {
               id: repositoryId,
-              name: String(repository.name ?? repositoryId),
+              name: String(repository.name ?? ''),
               type: 'code_repository',
               rawType: 'code_repository',
               value: 52,
@@ -921,7 +1031,7 @@ export class GraphViewService {
             if (!nodeType || nodeType === 'code_file') {
               nodes.set(fileId, {
                 id: fileId,
-                name: String(props.relativePath ?? fileId),
+                name: String(props.relativePath ?? ''),
                 type: 'code_file',
                 rawType: 'code_file',
                 value: 34,
@@ -948,9 +1058,10 @@ export class GraphViewService {
             ) {
               nodes.set(symbolId, {
                 id: symbolId,
-                name: String(props.qualifiedName ?? props.name ?? symbolId),
+                name: String(props.qualifiedName ?? props.name ?? ''),
                 type: 'code_symbol',
                 rawType: String(props.symbolKind ?? 'code_symbol'),
+                displayContext: [repository.name, props.relativePath].filter(Boolean).join(' / '),
                 value: 30,
                 updatedAt: this.toIso(props.updatedAt),
               });
@@ -995,7 +1106,7 @@ export class GraphViewService {
     );
   }
 
-  private async loadHotNodes(access: GraphAccessContext) {
+  private async loadHotNodes(access: GraphReadScope) {
     return (
       (await this.neo4j.executeRead(async (tx) => {
         const result = await tx.run(
@@ -1003,9 +1114,10 @@ export class GraphViewService {
           MATCH (e:Entity)
           WHERE EXISTS {
             MATCH (d:Document {id: e.documentId})
-            WHERE ${this.documentVisibilityClause()}
+            WHERE ${this.graphDocumentScope()}
           }
-          OPTIONAL MATCH (e)-[r]-()
+          OPTIONAL MATCH (e)-[r]-(neighbor)
+          WHERE (type(r) = 'CANONICAL' AND neighbor:CanonicalEntity) OR neighbor.documentId = e.documentId
           WITH e, count(r) AS count
           RETURN e.id AS id, e.name AS name, e.entityType AS type, count
           ORDER BY count DESC, e.updatedAt DESC
@@ -1023,13 +1135,13 @@ export class GraphViewService {
     );
   }
 
-  private async loadRecentNodes(access: GraphAccessContext) {
+  private async loadRecentNodes(access: GraphReadScope) {
     return (
       (await this.neo4j.executeRead(async (tx) => {
         const result = await tx.run(
           `
           MATCH (d:Document)
-          WHERE ${this.documentVisibilityClause()}
+          WHERE ${this.graphDocumentScope()}
           RETURN d.id AS id, d.title AS name, 'document' AS type, d.updatedAt AS updatedAt
           ORDER BY d.updatedAt DESC
           LIMIT 5
@@ -1054,14 +1166,17 @@ export class GraphViewService {
     nodeType?: string | null,
   ) {
     const nodesById = new Map<string, KnowledgeGraphNode>();
+    const documentTitles = new Map<string, string>();
 
     for (const doc of docs) {
       const props = this.nodeProperties(doc);
       const id = String(props.id ?? '');
       if (!id) continue;
+      const title = String(props.title ?? props.name ?? '');
+      if (title) documentTitles.set(id, title);
       nodesById.set(id, {
         id,
-        name: String(props.title ?? props.name ?? id),
+        name: title,
         type: 'document',
         rawType: 'document',
         categoryId: props.categoryId != null ? String(props.categoryId) : null,
@@ -1079,9 +1194,10 @@ export class GraphViewService {
       if (nodeType && type !== nodeType && rawType !== nodeType) continue;
       nodesById.set(id, {
         id,
-        name: String(props.name ?? props.normalizedName ?? id),
+        name: String(props.name ?? props.normalizedName ?? ''),
         type,
         rawType,
+        displayContext: documentTitles.get(String(props.documentId ?? '')),
         value: type === 'tag' ? 30 : 36,
         updatedAt: this.toIso(props.updatedAt),
       });

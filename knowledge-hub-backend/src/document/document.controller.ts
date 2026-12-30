@@ -325,6 +325,25 @@ export class DocumentController {
     });
   }
 
+  @Get(':id/pdf-original')
+  @Header('Cache-Control', 'private, no-store')
+  @Header('X-Content-Type-Options', 'nosniff')
+  @RequirePermission(RBAC_PERMISSIONS.DOCUMENT_READ, RBAC_PERMISSIONS.DOCUMENT_READ_ALL)
+  async readPdfOriginal(@Param('id') id: string, @CurrentUser() user?: AuthenticatedUser) {
+    const { name, stream } = await this.documentService.readPdfOriginal(
+      id,
+      resolveRequestUserId(user, undefined, { required: true })!,
+      user?.teamIds ?? [],
+    );
+    const encodedName = encodeURIComponent(name).replace(/[!'()*]/g, (char) =>
+      `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+    );
+    return new StreamableFile(stream, {
+      type: 'application/pdf',
+      disposition: `inline; filename="original.pdf"; filename*=UTF-8''${encodedName}`,
+    });
+  }
+
   /** 查询文档详情（含正文） */
   @Get(':id')
   @RequirePermission(

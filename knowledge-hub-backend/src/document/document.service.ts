@@ -360,12 +360,22 @@ export class DocumentService {
     return this.readBoundOriginal(id, userId, 'png');
   }
 
-  private async readBoundOriginal(id: string, userId: string, extension: 'xlsx' | 'png') {
+  async readPdfOriginal(id: string, userId: string, teamIds: string[]) {
+    return this.readBoundOriginal(id, userId, 'pdf', teamIds);
+  }
+
+  private async readBoundOriginal(id: string, userId: string, extension: 'xlsx' | 'png' | 'pdf', teamIds: string[] = []) {
     const doc = await this.em.findOne(DocumentEntity, { where: { id, deleted: false } });
-    if (!doc || (extension === 'png' && doc.status !== DocumentStatus.Published)) {
+    if (!doc || (extension !== 'xlsx' && doc.status !== DocumentStatus.Published)) {
       throw new NotFoundException('原文件不可下载');
     }
-    await this.assertReadable(doc, userId);
+    if (extension === 'pdf') {
+      const allowed = doc.reviewStatus === 'approved' &&
+        await this.authorizationService?.readableDocumentIds([doc.id], { userId, teamIds }, 'read');
+      if (!allowed || !allowed.has(doc.id)) throw new NotFoundException('原文件不可下载');
+    } else {
+      await this.assertReadable(doc, userId);
+    }
 
     const stored = await this.contentModel
       .findOne({ _id: doc.contentId, documentId: doc.id, deleted: false })
@@ -1129,7 +1139,8 @@ export class DocumentService {
         };
         const isPng = extension === 'png' &&
           file.buffer.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'));
-        if (extension === 'xlsx' || isPng) {
+        const isPdf = extension === 'pdf' && file.buffer.subarray(0, 5).equals(Buffer.from('%PDF-'));
+        if (extension === 'xlsx' || isPng || isPdf) {
           const uploaded = await this.rustfs.uploadObject(file.buffer, options);
           fileUrl = uploaded.url;
           originalObject = { key: uploaded.key, name: originalFilename };

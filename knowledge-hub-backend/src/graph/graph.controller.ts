@@ -1,5 +1,5 @@
 import { ReviewDto } from './dto/review.dto';
-import { Body, Controller, Delete, Get, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, Post, Query } from '@nestjs/common';
 import { CodeGraphSyncService } from './code-graph-sync.service';
 import { DeleteGraphNodeDto } from './dto/delete-graph-node.dto';
 import { QueryGraphDto } from './dto/query-graph.dto';
@@ -17,6 +17,7 @@ export class GraphController {
   ) {}
 
   @Get('insights')
+  @Header('Cache-Control', 'private, no-store')
   @RequirePermission(
     RBAC_PERMISSIONS.GRAPH_GLOBAL_VIEW,
     RBAC_PERMISSIONS.GRAPH_READ,
@@ -25,6 +26,7 @@ export class GraphController {
     return this.graphViewService.insights(user);
   }
   @Get('evidence')
+  @Header('Cache-Control', 'private, no-store')
   @RequirePermission(
     RBAC_PERMISSIONS.GRAPH_GLOBAL_VIEW,
     RBAC_PERMISSIONS.GRAPH_READ,
@@ -42,6 +44,7 @@ export class GraphController {
   }
 
   @Get('overview')
+  @Header('Cache-Control', 'private, no-store')
   @RequirePermission(
     RBAC_PERMISSIONS.GRAPH_GLOBAL_VIEW,
     RBAC_PERMISSIONS.GRAPH_READ,
@@ -54,6 +57,7 @@ export class GraphController {
   }
 
   @Get('nodes')
+  @Header('Cache-Control', 'private, no-store')
   @RequirePermission(
     RBAC_PERMISSIONS.GRAPH_NODE_VIEW,
     RBAC_PERMISSIONS.GRAPH_READ,

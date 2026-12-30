@@ -23,30 +23,42 @@ export class SkillService {
 
   async create(dto: SkillDto, userId: string) {
     await this.assertResources(dto, userId);
-    const existing = await this.skills.findOne({ where: { ownerUserId: userId, slug: dto.slug } });
-    if (existing) throw new BadRequestException('Skill 标识已存在');
-    const row = this.skills.create(this.assign(this.skills.create({ ownerUserId: userId }), dto));
-    const saved = await this.skills.save(row);
-    await this.log(saved.id, userId, 'created');
-    return saved;
+    const slug = dto.slug.trim();
+    return this.skills.manager.transaction(async (manager) => {
+      const skills = manager.getRepository(SkillEntity);
+      const existing = await skills.findOne({ where: { ownerUserId: userId, slug } });
+      if (existing) throw new BadRequestException('Skill 标识已存在');
+      const saved = await skills.save(this.assign(skills.create({ ownerUserId: userId }), dto));
+      await this.log(saved.id, userId, 'created', {}, manager.getRepository(SkillAuditEntity));
+      return saved;
+    });
   }
 
   async update(id: string, dto: SkillDto, userId: string) {
-    const row = await this.owner(id, userId);
-    await this.assertResources(dto, userId);
-    this.assign(row, dto);
-    row.version += 1;
-    const saved = await this.skills.save(row);
-    await this.log(saved.id, userId, 'updated', { version: saved.version });
-    return saved;
+    return this.skills.manager.transaction(async (manager) => {
+      const skills = manager.getRepository(SkillEntity);
+      const row = await this.owner(id, userId, skills);
+      await this.assertResources(dto, userId);
+      this.assign(row, dto);
+      row.version += 1;
+      const saved = await skills.save(row);
+      await this.log(
+        saved.id, userId, 'updated', { version: saved.version },
+        manager.getRepository(SkillAuditEntity),
+      );
+      return saved;
+    });
   }
 
   async setStatus(id: string, status: 'published' | 'paused', userId: string) {
-    const row = await this.owner(id, userId);
-    row.status = status;
-    const saved = await this.skills.save(row);
-    await this.log(id, userId, status);
-    return saved;
+    return this.skills.manager.transaction(async (manager) => {
+      const skills = manager.getRepository(SkillEntity);
+      const row = await this.owner(id, userId, skills);
+      row.status = status;
+      const saved = await skills.save(row);
+      await this.log(id, userId, status, {}, manager.getRepository(SkillAuditEntity));
+      return saved;
+    });
   }
 
   async resolve(id: string, userId: string) {
@@ -86,6 +98,14 @@ export class SkillService {
   }
 
   private canUse(row: SkillEntity, userId: string) { return row.ownerUserId === userId || row.visibility === 'public' || (row.visibility === 'restricted' && row.allowedUserIds.includes(userId)); }
-  private async owner(id: string, userId: string) { const row = await this.skills.findOne({ where: { id } }); if (!row) throw new NotFoundException('Skill 不存在'); if (row.ownerUserId !== userId) throw new ForbiddenException('无权管理该 Skill'); return row; }
-  private async log(skillId: string, userId: string, action: string, detail: Record<string, unknown> = {}) { await this.audit.save(this.audit.create({ skillId, userId, action, detail })); }
+  private async owner(id: string, userId: string, skills = this.skills) { const row = await skills.findOne({ where: { id } }); if (!row) throw new NotFoundException('Skill 不存在'); if (row.ownerUserId !== userId) throw new ForbiddenException('无权管理该 Skill'); return row; }
+  private async log(
+    skillId: string,
+    userId: string,
+    action: string,
+    detail: Record<string, unknown> = {},
+    audit = this.audit,
+  ) {
+    await audit.save(audit.create({ skillId, userId, action, detail }));
+  }
 }

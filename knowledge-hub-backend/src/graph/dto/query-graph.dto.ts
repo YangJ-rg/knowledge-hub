@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
+import { IsIn, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
 
 export class QueryGraphDto {
   @IsOptional()
@@ -23,6 +23,15 @@ export class QueryGraphDto {
   @IsOptional()
   @IsString()
   focusNodeId?: string;
+
+  /** 探索只需要画布子图，避免每次展开或导出时重复统计。 */
+  @IsOptional()
+  @IsIn(['1'])
+  subgraph?: '1';
+
+  @IsOptional()
+  @IsIn(['1'])
+  exportCheck?: '1';
 
   @IsOptional()
   @Type(() => Number)
