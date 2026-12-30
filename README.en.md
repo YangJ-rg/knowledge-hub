@@ -12,7 +12,7 @@ Upload a travel lodging workbook, review and publish it, then use the knowledge 
 
 ## From workbook upload to citation verification
 
-Follow the [public-image installation guide](deploy/public/registry/README.md) (in Chinese) to set up the application and configure the embedding and answer models. The recording uses the synthetic files `差旅住宿标准.xlsx` (Travel Lodging Standards) and `差旅管理规定.md` (Travel Management Policy). A local mock model generates the answer. The repository workbook `travel-policy.xlsx` is a separate Shanghai example.
+Follow the [public-image installation guide](deploy/public/registry-rc3/README.md) (in Chinese) to set up the application and configure the embedding and answer models. The recording uses the synthetic files `差旅住宿标准.xlsx` (Travel Lodging Standards) and `差旅管理规定.md` (Travel Management Policy). A local mock model generates the answer. The repository workbook `travel-policy.xlsx` is a separate Shanghai example.
 
 ### 01 Upload the workbook
 
@@ -66,22 +66,22 @@ In the same chat, expand **参考来源 1** (Source 1) under the answer and clic
 
 ## Quick Docker deployment
 
-### RC2 standalone deployment package (pending release)
+### Install the public RC3 images from a checkout
 
-`deploy-v1.0.0-rc.2.tar.gz` and its companion `.sha256` checksum file are pending release. Once published, get both files from [GitHub Releases](https://github.com/YangJ-rg/knowledge-hub/releases), verify the archive, and follow the installation guide included in it. The RC2 installer fetches the `frontend-1.0.0-rc.2` and `backend-1.0.0-rc.1` images by pinned digest.
-
-### Install from a checkout that includes the RC2 configuration
-
-From the repository root, run:
+From the root of a checkout that includes the RC3 installer, run:
 
 ```sh
-python3 deploy/public/registry/prepare.py --install
+python3 deploy/public/prepare.py --install
 ```
 
-The installer creates `$HOME/knowledge-hub-rc2` and serves the app at http://127.0.0.1:39830/. Use an unused port such as `--port 39832` and a separate browser session when running alongside RC1. Each installation has its own directory, Compose project, and volumes. A publicly available older checkout should be installed using its own guide.
+The installer anonymously pulls the public `frontend-1.0.0-rc.3` and `backend-1.0.0-rc.3` images from [Docker Hub](https://hub.docker.com/r/yangjia8620/knowledge-hub/tags) using the manifest digests pinned in the [RC3 release manifest](deploy/public/registry-rc3/release.json). This path requires no local build, Node.js or development `.env` file. For older checkouts, follow the installation guide included in that checkout.
 
-Use Python 3.9 or later, Docker with a local Linux container engine, and Compose 2.24 or later. The application images are linux/amd64, so ARM hosts need emulation. Initial setup needs network access for images and the IK plugin.
+The installer creates `$HOME/knowledge-hub-rc3` and serves the app at http://127.0.0.1:39830/. Use an unused port such as `--port 39832` and a separate browser session when running alongside an older release. Each installation has its own directory, Compose project and volumes. Maintain an existing installation from its own runtime directory.
+
+Use Python 3.9 or later, Docker with a local Linux container engine, and Compose 2.24 or later. The application images are `linux/amd64`, so ARM hosts need emulation. Initial setup needs network access for images and the IK plugin.
 
 After account activation, grant administrator access from the runtime directory with `python3 install.py --admin USERNAME`. Run `python3 install.py status` to view the stack, `python3 install.py stop` to stop it after pausing writes, and `python3 install.py` to start it again. Back up the full runtime directory, including the private `.kh` directory, together with the named volumes.
 
-[Docker Hub tags](https://hub.docker.com/r/yangjia8620/knowledge-hub/tags) · [Deployment guide](deploy/public/registry/README.md) · [Backup and recovery](deploy/public/BACKUP_RESTORE.md)
+[RC3 deployment guide](deploy/public/registry-rc3/README.md) · [Backup and recovery](deploy/public/BACKUP_RESTORE.md)
+
+For a specific older release, use the [RC2 public-image entry point](deploy/public/registry/README.md) (RC2 frontend, RC1 backend) or the [RC1 local archive guide](deploy/public/README.md).

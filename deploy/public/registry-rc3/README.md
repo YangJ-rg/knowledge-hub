@@ -1,16 +1,18 @@
-# Knowledge Hub 1.0.0-rc.3 候选安装指南
+# Knowledge Hub 1.0.0-rc.3 公开镜像安装指南
 
 需要本机 Linux 容器引擎（本机 Unix socket）、Compose ≥ 2.24 和 Python ≥ 3.9。应用镜像为 linux/amd64，ARM 主机需启用兼容仿真。建议给 Docker 至少 8 GB 内存与 20 GB 可用空间。默认只有前端发布到回环端口 39830。并行验证需使用独立运行目录、空卷、独立浏览器配置及不同端口。
 
 ## 准备独立目录
 
-在完整源码根目录执行：
+在包含 RC3 入口的完整源码根目录执行。默认安装入口使用本目录的固定摘要配置：
 
 ```sh
-python3 deploy/public/registry-rc3/prepare.py --output "$HOME/knowledge-hub-rc3"
+python3 deploy/public/prepare.py --install
 ```
 
-若已收到独立部署归档，先校验归档 SHA-256，再解压到新的私有目录：
+只准备不启动时去掉 `--install`，可用 `--output` 指定新目录。需要显式选择 RC3 时，也可以直接调用 `python3 deploy/public/registry-rc3/prepare.py`，参数相同。RC2 的公开入口仍是 `deploy/public/registry/prepare.py`。
+
+若已从可信渠道单独收到部署归档，先校验归档 SHA-256，再解压到新的私有目录：
 
 ```sh
 shasum -a 256 -c deploy-v1.0.0-rc.3.tar.gz.sha256 &&
@@ -29,7 +31,7 @@ cd "$HOME/knowledge-hub-rc3"
 python3 install.py --local-candidate --port 39833
 ```
 
-`--local-candidate` 校验本机候选的仓库摘要、镜像身份和架构。基础服务与 IK 插件照常按锁定值获取。正式镜像发布并核对仓库摘要后，在新目录运行 `python3 install.py`，首次启动会匿名拉取两个固定摘要。安装器验证部署文件，然后用 `--pull never --no-build` 启动。应用和基础服务的引用可在 release.json 与 compose.yaml 核对。
+`--local-candidate` 校验本机候选的仓库摘要、镜像身份和架构。基础服务与 IK 插件照常按锁定值获取。公开安装或在新运行目录中执行 `python3 install.py` 会匿名获取 RC3 前后端固定摘要。安装器验证部署文件，然后用 `--pull never --no-build` 启动。应用和基础服务的引用可在 release.json 与 compose.yaml 核对。
 
 若首次安装中断，在原运行目录带上相同安装参数重试。启动后访问所选回环端口，注册并激活账号，然后执行 `python3 install.py --admin 已注册用户名` 授予首个管理员。可用 `python3 install.py status` 查看状态，使用 `python3 install.py stop` 依次停止服务。再次启动沿用当前项目、私有 .kh 状态和命名卷。应用配置及健康检查说明参见既有 RC2 指南的对应章节。
 

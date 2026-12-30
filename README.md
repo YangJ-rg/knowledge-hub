@@ -12,7 +12,7 @@
 
 ## 从上传工作簿到核对引用
 
-开始前请按[公开镜像安装指南](deploy/public/registry/README.md)部署并配置向量模型和回答模型。下方实拍使用合成的 `差旅住宿标准.xlsx` 和 `差旅管理规定.md`，回答由本地模拟模型生成。仓库另附的 `travel-policy.xlsx` 对应独立的上海示例。
+开始前请按[公开镜像安装指南](deploy/public/registry-rc3/README.md)部署并配置向量模型和回答模型。下方实拍使用合成的 `差旅住宿标准.xlsx` 和 `差旅管理规定.md`，回答由本地模拟模型生成。仓库另附的 `travel-policy.xlsx` 对应独立的上海示例。
 
 ### 01 上传工作簿
 
@@ -66,38 +66,34 @@
 
 ## Docker 快速部署
 
-### RC2 独立部署包（待发布）
+### 从源码检出安装公开 RC3 镜像
 
-`deploy-v1.0.0-rc.2.tar.gz` 和同名的 `.sha256` 校验文件尚未发布。发布后可在 [GitHub Releases](https://github.com/YangJ-rg/knowledge-hub/releases) 获取两份文件，校验后解包，按包内指南安装。RC2 安装器按固定摘要获取 `frontend-1.0.0-rc.2` 和 `backend-1.0.0-rc.1` 镜像。
-
-### 从包含 RC2 配置的源码安装
-
-在包含 RC2 清单的源码根目录执行以下命令。公开旧版 checkout 请按其自带指南安装。
+在包含 RC3 安装入口的源码检出根目录运行：
 
 ```sh
-python3 deploy/public/registry/prepare.py --install
+python3 deploy/public/prepare.py --install
 ```
 
-[Docker Hub 仓库](https://hub.docker.com/r/yangjia8620/knowledge-hub)已公开 [`backend-1.0.0-rc.1` 和 `frontend-1.0.0-rc.2`](https://hub.docker.com/r/yangjia8620/knowledge-hub/tags)。安装器按[固定摘要](deploy/public/registry/release.json)匿名拉取镜像，无需本地构建、Node.js 或开发用 `.env`。镜像与源码分开发布，若当前检出版本缺少上述入口，请先取得包含它的版本。
+安装器从 [Docker Hub](https://hub.docker.com/r/yangjia8620/knowledge-hub/tags) 匿名拉取公开的 `frontend-1.0.0-rc.3` 和 `backend-1.0.0-rc.3`，均为 `linux/amd64`，并按 [RC3 清单](deploy/public/registry-rc3/release.json)中的 manifest 摘要固定镜像。此方式无需本地构建、Node.js 或开发用 `.env`。旧检出请使用其自带的安装指南。
 
 - **环境**　Linux 或 macOS、Python ≥ 3.9、本机 Docker Linux 引擎（默认上下文使用 Unix socket）、Compose ≥ 2.24。应用为 `linux/amd64`，ARM 需仿真。首次安装需联网获取镜像和 IK 插件。
 - **访问与首管**　打开 [http://127.0.0.1:39830/](http://127.0.0.1:39830/)，注册并激活账号。将下方用户名换成实际账号执行授权，最多等待 60 秒后重新登录，在「AI智能问答 → 模型配置」接入自备的 1024 维向量模型和回答模型。
 
 ```sh
-cd "$HOME/knowledge-hub-rc2" && python3 install.py --admin 已注册用户名
+cd "$HOME/knowledge-hub-rc3" && python3 install.py --admin 已注册用户名
 ```
 
 **日常操作**　运行目录生成后，重试、启动和停止都在该目录执行，无需重新准备。
 
 ```sh
-cd "$HOME/knowledge-hub-rc2" && python3 install.py
+cd "$HOME/knowledge-hub-rc3" && python3 install.py
 ```
 
-用 `python3 install.py status` 查状态，暂停写入后用 `python3 install.py stop` 停止。密钥保存在运行目录的 `.kh`，数据在独立 Docker 命名卷中，请一起加密备份。自定义端口、依赖与恢复见[部署指南](deploy/public/registry/README.md)。
+用 `python3 install.py status` 查状态，暂停写入后用 `python3 install.py stop` 停止。密钥保存在运行目录的 `.kh`，数据在独立 Docker 命名卷中，请一起加密备份。自定义端口、依赖与恢复见[部署指南](deploy/public/registry-rc3/README.md)。
 
-与 RC1 共存时，在首次命令后加 `--port 39832`，选用空闲端口并使用独立浏览器会话。RC2 使用全新目录、项目和卷。
+与旧版共存时，在首次命令后加 `--port 39832`，选用空闲端口并使用独立浏览器会话。RC3 默认使用新的 `$HOME/knowledge-hub-rc3` 目录以及独立项目和卷。已有安装的维护操作应在各自运行目录执行。
 
-已持有单独交付的本地候选镜像包时，按[本地归档指南](deploy/public/README.md)操作。下方源码开发环境使用根目录 Compose 和 `.env`，与上述两种部署方式分开。
+如需明确选择历史版本，请使用 [RC2 公开镜像入口](deploy/public/registry/README.md)（RC2 前端、RC1 后端）或 [RC1 本地归档指南](deploy/public/README.md)。下方源码开发环境使用根目录 Compose 和 `.env`。
 
 ## 源码开发环境
 
@@ -364,7 +360,7 @@ pnpm run docker:build
 pnpm run docker:up
 ```
 
-如已自行取得适配根目录 Compose 的四个镜像，可在服务器 `.env` 中设置相应的 `KNOWLEDGE_HUB_*_IMAGE` 变量。仅在仓库要求认证时登录。页首公开的 RC1 仅提供前后端两个应用镜像，使用它们时请走页首的独立部署流程。
+如已自行取得适配根目录 Compose 的四个镜像，可在服务器 `.env` 中设置相应的 `KNOWLEDGE_HUB_*_IMAGE` 变量。仅在仓库要求认证时登录。页首公开的 RC3 仅提供前后端两个应用镜像，使用它们时请走页首的独立部署流程。
 
 ```bash
 # 仅需认证时执行 docker login <registry>
