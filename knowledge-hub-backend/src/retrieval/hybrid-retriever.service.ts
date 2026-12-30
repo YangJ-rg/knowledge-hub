@@ -1,7 +1,8 @@
 import { measureStage } from '../observability/stage-timing';
 import { createHash } from 'node:crypto';
 import { retrievalPhrases } from './utils/retrieval-phrases';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { AuthorizationService } from '../rbac/authorization.service';
 import { EmbeddingService } from '../pipeline/embedding.service';
 import {
   ChunkSearchHit,
@@ -19,6 +20,7 @@ export class HybridRetrieverService {
   constructor(
     private readonly embeddingService: EmbeddingService,
     private readonly vectorIndexService: VectorIndexService,
+    @Optional() private readonly authorization?: AuthorizationService,
   ) {}
 
   /**
@@ -134,7 +136,10 @@ export class HybridRetrieverService {
       () => measureStage('es.vector', () => this.vectorIndexService.searchChunksByVector(vector, filters)),
     );
 
-    return this.toCandidates(hits, 'vector');
+    return this.toCandidates(
+      await this.authorization?.filterReadableDocumentEvidence(hits, options.user) ?? [],
+      'vector',
+    );
   }
 
   private async retrieveBm25(
@@ -162,7 +167,10 @@ export class HybridRetrieverService {
       () => measureStage('es.keyword', () => this.vectorIndexService.searchChunksByKeyword(query, filters)),
     );
 
-    return this.toCandidates(hits, 'bm25');
+    return this.toCandidates(
+      await this.authorization?.filterReadableDocumentEvidence(hits, options.user) ?? [],
+      'bm25',
+    );
   }
 
   private toCandidates(

@@ -334,6 +334,7 @@ export class ShortTermMemoryService {
         sessionId,
         question: content,
         answer: '明确记忆操作',
+        explicit: true,
         sourceSequence:
           Math.max(0, ...existing.map((item) => item.sourceSequence)) + 1,
       },
@@ -530,6 +531,7 @@ export class ShortTermMemoryService {
         importance: this.clamp(operation.importance ?? 0.6),
         confidence: this.clamp(operation.confidence ?? 0.7),
         sourceTurnId: input.turnId,
+        explicit: input.explicit === true,
         sourceMessageIds: (input.sourceMessageIds ?? []).slice(0, 4),
         sourceSequence,
         createdAt: now.toISOString(),

@@ -245,6 +245,8 @@ export class ChatController {
     dto.userId = resolveRequestUserId(user, dto.userId, {
       required: Boolean(user),
     });
+    dto.teamIds = resolveRequestTeams(user);
+    dto.role = undefined;
     // 浏览器点击“停止”会中断 SSE 连接；把断开事件传给问答链，
     // 让正在进行的模型调用也能收到 abort，而不是只停止前端显示。
     const abortController = new AbortController();

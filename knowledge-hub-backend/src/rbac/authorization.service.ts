@@ -6,7 +6,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { InjectEntityManager } from '@nestjs/typeorm';
-import { EntityManager } from 'typeorm';
+import { EntityManager, In } from 'typeorm';
 import { randomUUID } from 'node:crypto';
 import { DocumentPipelinePublisher } from '../mq/document-pipeline.publisher';
 import {
@@ -66,7 +66,7 @@ export class AuthorizationService {
     const cached = fresh ? undefined : this.cache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) return cached.context;
 
-    const context: RbacUserContext = {
+    const emptyContext: RbacUserContext = {
       userId: normalizedUserId,
       roleCodes: [],
       permissionCodes: [],
@@ -77,6 +77,7 @@ export class AuthorizationService {
       permissionVersion: 1,
     };
 
+    const context = { ...emptyContext };
     if (normalizedUserId) {
       try {
         const activeUsers = await this.em.query(
@@ -139,6 +140,7 @@ export class AuthorizationService {
         this.logger.warn(
           `RBAC 上下文读取失败，已拒绝本次权限校验：${error instanceof Error ? error.message : String(error)}`,
         );
+        return emptyContext;
       }
     }
 
@@ -199,6 +201,49 @@ export class AuthorizationService {
       allowedRoleCodes: effectiveRoleCodes,
       allowedTeamIds: context.teamIds,
     };
+  }
+
+  /** Index and cache ACLs are recall hints. Only PostgreSQL can authorize evidence. */
+  async readableDocumentIds(
+    documentIds: readonly string[],
+    user?: { userId?: string | null; teamIds?: string[] },
+    action: 'search' | 'read' = 'search',
+  ): Promise<Set<string>> {
+    const ids = [...new Set(documentIds.filter((id) =>
+      typeof id === 'string' && /^[0-9]{1,19}$/.test(id) &&
+      BigInt(id) <= 9223372036854775807n,
+    ))];
+    if (!ids.length || !user?.userId) return new Set();
+    try {
+      const context = await this.resolveRetrievalContext(
+        user.userId, user.teamIds ?? [], true,
+      );
+      const docs = await this.em.find(DocumentEntity, {
+        where: { id: In(ids), deleted: false },
+        select: {
+          id: true, status: true, isPublic: true, createBy: true, authorId: true,
+          teamId: true, visibility: true, allowedRoleCodes: true,
+          allowedUserIds: true, allowedTeamIds: true,
+        },
+      });
+      return new Set(docs.filter((doc) =>
+        this.canAccessDocument(doc, action, context),
+      ).map((doc) => doc.id));
+    } catch {
+      this.logger.warn('无法核验当前文档权限，已舍弃检索证据');
+      return new Set();
+    }
+  }
+
+  async filterReadableDocumentEvidence<T extends { documentId: string }>(
+    evidence: readonly T[],
+    user?: { userId?: string | null; teamIds?: string[] },
+    action: 'search' | 'read' = 'search',
+  ): Promise<T[]> {
+    const allowed = await this.readableDocumentIds(
+      evidence.map(({ documentId }) => documentId), user, action,
+    );
+    return evidence.filter(({ documentId }) => allowed.has(documentId));
   }
 
   invalidateUser(userId?: string | null) {

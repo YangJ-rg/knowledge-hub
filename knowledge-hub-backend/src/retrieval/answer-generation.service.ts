@@ -17,7 +17,7 @@ import {
   GENERAL_ANSWER_PROMPT,
   RAG_ANSWER_PROMPT,
 } from '../prompts/answer.prompt';
-import type { AnswerContext } from './types/answer.types';
+import type { AnswerCitation, AnswerContext } from './types/answer.types';
 import { ModelConfigService } from '../rbac/model-config.service';
 import { AgentSecurityService } from '../security/agent-security.service';
 import { ChatPromptTemplate } from '@langchain/core/prompts';
@@ -43,6 +43,7 @@ export type ModelPromptObserver = (prompt: {
 
 export interface AnswerGenerationOptions {
   onPreview?: (text: string) => void;
+  checkDocumentEvidence?: (citations: AnswerCitation[]) => Promise<boolean>;
   /** 提交预算检查后的实际模型提示词。 */
   onModelPrompt?: ModelPromptObserver;
   memoryContext?: string;
@@ -136,6 +137,15 @@ export class AnswerGenerationService {
     return (await this.generateDetailed(query, context, options)).text;
   }
 
+  private async evidenceIsCurrent(context: AnswerContext, options: AnswerGenerationOptions) {
+    return !options.checkDocumentEvidence ||
+      await options.checkDocumentEvidence(context.citations);
+  }
+
+  private evidenceUnavailable() {
+    return this.fallbackResult('当前知识库证据不足，无法可靠回答该问题。', 'insufficient_evidence');
+  }
+
   async generateDetailed(
     query: string,
     context: AnswerContext,
@@ -154,6 +164,7 @@ export class AnswerGenerationService {
       );
     }
 
+    if (!(await this.evidenceIsCurrent(context, options))) return this.evidenceUnavailable();
     if (!this.llm) {
       return this.fallbackResult(
         this.extractiveFallback(context),
@@ -163,7 +174,8 @@ export class AnswerGenerationService {
 
     try {
       const messages = await this.buildMessages(query, context, options);
-      const response = options.onPreview
+      if (!(await this.evidenceIsCurrent(context, options))) return this.evidenceUnavailable();
+      const response = options.onPreview && !options.checkDocumentEvidence
         ? await this.streamPreview(
             this.llm,
             messages,
@@ -171,6 +183,7 @@ export class AnswerGenerationService {
             options.abortSignal,
           )
         : await this.llm.invoke(messages, { signal: options.abortSignal });
+      if (!(await this.evidenceIsCurrent(context, options))) return this.evidenceUnavailable();
       const answer = this.normalizeAnswer(response);
 
       const text = this.finalizeAnswer(answer, context);
@@ -183,6 +196,7 @@ export class AnswerGenerationService {
         return this.fallbackResult(error.message, 'context_budget_exceeded');
       const message = error instanceof Error ? error.message : String(error);
       if (options.abortSignal?.aborted) throw error;
+      if (!(await this.evidenceIsCurrent(context, options))) return this.evidenceUnavailable();
       this.logger.warn(`LLM 回答生成失败，已降级为证据摘要：${message}`);
 
       return this.fallbackResult(
@@ -229,6 +243,7 @@ export class AnswerGenerationService {
     options: AnswerGenerationOptions = {},
   ): Promise<GeneratedAnswer> {
     await this.refreshRuntimeConfig();
+    if (options.checkDocumentEvidence && !(await options.checkDocumentEvidence([]))) return this.evidenceUnavailable();
     if (!this.llm) {
       return this.fallbackResult(
         this.memoryFallback(options) ?? this.generalFallback(query),
@@ -237,10 +252,9 @@ export class AnswerGenerationService {
     }
 
     try {
-      const response = await this.llm.invoke(
-        await this.buildGeneralMessages(query, options),
-        { signal: options.abortSignal },
-      );
+      const messages = await this.buildGeneralMessages(query, options);
+      if (options.checkDocumentEvidence && !(await options.checkDocumentEvidence([]))) return this.evidenceUnavailable();
+      const response = await this.llm.invoke(messages, { signal: options.abortSignal });
 
       const answer = this.normalizeAnswer(response);
       return {
@@ -444,6 +458,12 @@ export class AnswerGenerationService {
       };
       return;
     }
+    if (!(await this.evidenceIsCurrent(context, options))) {
+      const fallback = this.evidenceUnavailable();
+      yield { type: 'delta', text: fallback.text };
+      yield { type: 'final', ...fallback };
+      return;
+    }
     if (!this.config.enabled || !this.config.apiKey) {
       const fallback = this.extractiveFallback(context);
       yield { type: 'delta', text: fallback };
@@ -468,6 +488,12 @@ export class AnswerGenerationService {
         context,
         options,
       );
+      if (!(await this.evidenceIsCurrent(context, options))) {
+        const fallback = this.evidenceUnavailable();
+        yield { type: 'delta', text: fallback.text };
+        yield { type: 'final', ...fallback };
+        return;
+      }
       options.onModelPrompt?.(promptParts);
       const firstToken = startFirstToken();
       const result = streamText({
@@ -537,6 +563,12 @@ export class AnswerGenerationService {
     options: AnswerGenerationOptions = {},
   ): AsyncGenerator<AnswerStreamChunk> {
     await this.refreshRuntimeConfig();
+    if (options.checkDocumentEvidence && !(await options.checkDocumentEvidence([]))) {
+      const fallback = this.evidenceUnavailable();
+      yield { type: 'delta', text: fallback.text };
+      yield { type: 'final', ...fallback };
+      return;
+    }
     if (!this.config.enabled || !this.config.apiKey) {
       const fallback =
         this.memoryFallback(options) ?? this.generalFallback(query);
@@ -558,6 +590,12 @@ export class AnswerGenerationService {
         baseURL: this.config.baseUrl,
       });
       const promptParts = await this.buildGeneralPromptParts(query, options);
+      if (options.checkDocumentEvidence && !(await options.checkDocumentEvidence([]))) {
+        const fallback = this.evidenceUnavailable();
+        yield { type: 'delta', text: fallback.text };
+        yield { type: 'final', ...fallback };
+        return;
+      }
       options.onModelPrompt?.(promptParts);
       const firstToken = startFirstToken();
       const result = streamText({

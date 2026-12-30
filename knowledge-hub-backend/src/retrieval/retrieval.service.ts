@@ -24,6 +24,7 @@ import type {
   McpToolCallEvent,
 } from './agentic/agentic.types';
 import { AuthorizationService } from '../rbac/authorization.service';
+import { presentAgent } from './answer-presentation';
 import { VectorIndexService } from '../pipeline/vector-index.service';
 
 @Injectable()
@@ -203,6 +204,12 @@ export class RetrievalService {
      * RRF 输入是多个“已按各自相关性排好序”的列表。
      * 输出会按 chunkId/contentHash 去重，并把同一片段来自 vector/bm25/graph 的证据合并到 sourceTypes。
      */
+    const allowed = await this.authorizationService?.readableDocumentIds(
+      [...vector, ...bm25, ...graph].map((item) => item.documentId), user,
+    );
+    vector = vector.filter((item) => allowed?.has(item.documentId));
+    bm25 = bm25.filter((item) => allowed?.has(item.documentId));
+    graph = graph.filter((item) => allowed?.has(item.documentId));
     const rrfCandidates = this.langfuse.span(
       'retrieval.rrf_rank',
       {
@@ -236,14 +243,15 @@ export class RetrievalService {
       'retriever',
     );
     const reranked = rerankResult.candidates;
-    const results = reranked
+    const ranked = reranked
       .map((candidate) => ({
         ...candidate,
         finalScore: this.finalScore(candidate),
       }))
       .sort((a, b) => (b.finalScore ?? 0) - (a.finalScore ?? 0))
       .slice(0, topK);
-    await this.attachParentContext(results);
+    await this.attachParentContext(ranked);
+    const results = await this.authorizationService?.filterReadableDocumentEvidence(ranked, user) ?? [];
 
     this.logger.log(
       `检索完成：plan=${plan}, mode=${mode}, vector=${vector.length}, bm25=${bm25.length}, graph=${graph.length}, rrf=${rrfCandidates.length}, reranked=${rerankResult.rerankedCount}, returned=${results.length}, crossEncoder=${rerankResult.enabled}, rerankApplied=${rerankResult.applied}, rerankCacheHit=${rerankResult.cacheHit}, rerankElapsed=${rerankResult.latencyMs}ms, elapsed=${Date.now() - startedAt}ms`,
@@ -269,15 +277,26 @@ export class RetrievalService {
       ...(agentRounds
         ? {
             agent: {
-              rounds: agentRounds,
-              ...(agentMcpEvidence?.length
-                ? { mcpEvidence: agentMcpEvidence }
-                : {}),
+              ...presentAgent({ rounds: agentRounds })!,
+              ...(agentMcpEvidence?.length ? { mcpEvidence: agentMcpEvidence } : {}),
             },
           }
         : {}),
       results,
     };
+  }
+
+  async filterCurrentEvidence<T extends { documentId: string }>(
+    evidence: readonly T[], user: Pick<SearchDocumentDto, 'userId' | 'teamIds'>,
+  ) {
+    return await this.authorizationService?.filterReadableDocumentEvidence(evidence, user, 'read') ?? [];
+  }
+
+  async mayUseEvidence(
+    evidence: readonly { documentId: string }[],
+    user: Pick<SearchDocumentDto, 'userId' | 'teamIds'>,
+  ) {
+    return (await this.filterCurrentEvidence(evidence, user)).length === evidence.length;
   }
 
   private normalizeTopK(topK?: number) {
@@ -295,6 +314,7 @@ export class RetrievalService {
       return this.authorizationService.resolveRetrievalContext(
         dto.userId ?? null,
         dto.teamIds ?? [],
+        true,
       );
     }
     return {
@@ -326,7 +346,7 @@ export class RetrievalService {
       const parent = result.parentChunkId
         ? parents.get(result.parentChunkId)
         : undefined;
-      if (parent) {
+      if (parent?.documentId === result.documentId) {
         result.parentContent = parent.content;
         result.parentHeadingPath = parent.headingPath;
       }

@@ -20,6 +20,7 @@ import {
 import type { McpAgentToolDefinition } from '../../mcp/mcp.types';
 import { AgentSecurityService } from '../../security/agent-security.service';
 import { McpAgentService } from '../../mcp/mcp-agent.service';
+import { AuthorizationService } from '../../rbac/authorization.service';
 
 @Injectable()
 export class AgenticRetrievalService {
@@ -34,6 +35,7 @@ export class AgenticRetrievalService {
     configService: ConfigService,
     @Optional() private readonly mcpAgent?: McpAgentService,
     @Optional() private readonly security?: AgentSecurityService,
+    @Optional() private readonly authorization?: AuthorizationService,
   ) {
     const retrievalConfig = configService.get<RetrievalConfig>(
       RETRIEVAL_CONFIG_NAMESPACE,
@@ -67,6 +69,29 @@ export class AgenticRetrievalService {
     const mcpEvidence: AgenticSearchResult['mcpEvidence'] = [];
     const rounds: AgenticSearchResult['rounds'] = [];
     const observations: AgenticToolObservation[] = [];
+    const evidenceByObservation = new Map<AgenticToolObservation, RetrievalCandidate[]>();
+    const refreshEvidence = async () => {
+      const allowed = await this.authorization?.readableDocumentIds(
+        [...vector, ...bm25, ...graph].map((item) => item.documentId),
+        options.user,
+      );
+      for (const candidates of [vector, bm25, graph]) {
+        const filtered = candidates.filter((item) => allowed?.has(item.documentId));
+        candidates.splice(0, candidates.length, ...filtered);
+      }
+      for (const [observation, candidates] of evidenceByObservation) {
+        const filtered = candidates.filter((item) => allowed?.has(item.documentId));
+        evidenceByObservation.set(observation, filtered);
+        observation.hitCount = filtered.length;
+        observation.topDocuments = [...new Set(filtered.map((item) =>
+          item.documentTitle ?? item.documentId,
+        ))].slice(0, 5);
+        observation.topSnippet = filtered.find((item) =>
+          item.content.trim(),
+        )?.content.trim().slice(0, 200) ?? null;
+      }
+      return allowed;
+    };
     const executedCalls = new Set<string>();
     let toolCallCount = 0;
     let mcpToolCallCount = 0;
@@ -116,6 +141,7 @@ export class AgenticRetrievalService {
         ),
       );
     let deferredStep: AgenticToolStep | undefined;
+    let supplementDocuments = new Set<string>();
     for (let round = 1; round <= this.maxRounds; round++) {
       options.abortSignal?.throwIfAborted();
       const mcpTools = availableMcpTools;
@@ -140,6 +166,11 @@ export class AgenticRetrievalService {
       ) {
         void this.executor.warmEmbedding(query).catch(() => undefined);
       }
+      const allowedBeforePlan = await refreshEvidence();
+      if (deferredStep && [...supplementDocuments].some((id) => !allowedBeforePlan?.has(id))) {
+        deferredStep = undefined;
+      }
+      const planningDocuments = [...(allowedBeforePlan ?? [])];
       const plan = deferredStep
         ? { steps: [deferredStep] }
         : await measureStage('agent.planner', () => this.planner.plan({
@@ -218,6 +249,7 @@ export class AgenticRetrievalService {
               newCalls >= roundLimit
             ) {
               deferredStep = step;
+              supplementDocuments = new Set([...vector, ...bm25, ...graph].map((item) => item.documentId));
             }
             return false;
           }
@@ -268,6 +300,10 @@ export class AgenticRetrievalService {
       const execute = async (step: AgenticToolStep, index: number) => {
         if (ready) await ready;
         options.abortSignal?.throwIfAborted();
+        const current = await this.authorization?.readableDocumentIds(planningDocuments, options.user);
+        if (planningDocuments.some((id) => !current?.has(id))) {
+          throw new Error('规划引用的文档已不可用');
+        }
         const mcpTool = mcpTools.find((tool) => tool.alias === step.tool);
         const call = mcpTool
           ? {
@@ -366,9 +402,16 @@ export class AgenticRetrievalService {
         bm25.push(...result.bm25);
         graph.push(...result.graph);
         mcpEvidence.push(...(result.mcpEvidence ?? []));
+        if (result.observation.source !== 'mcp' && !result.observation.error) {
+          evidenceByObservation.set(result.observation, [
+            ...result.vector, ...result.bm25, ...result.graph,
+          ]);
+        }
         observations.push(result.observation);
         roundObservations.push(result.observation);
       }
+
+      await refreshEvidence();
 
       // 缺少 MCP 入参时，表单已经通过回调写入当前流。继续让 Judge 规划下一轮
       // 只会延迟用户看到表单，并可能重复尝试同一工具。
@@ -427,6 +470,7 @@ export class AgenticRetrievalService {
         available() > 0 &&
         !steps.some((step) => step.query === decision.supplement)
       ) {
+        supplementDocuments = new Set(candidates.map((item) => item.documentId));
         deferredStep = {
           tool: deferredStep?.tool ?? 'keyword_search',
           query: decision.supplement,
@@ -438,6 +482,7 @@ export class AgenticRetrievalService {
       if (!available() || (options.toolScope === 'mcp' && mcpToolCallCount > 0)) break;
     }
 
+    await refreshEvidence();
     this.logger.log(
       `Agentic 检索完成：rounds=${rounds.length}, vector=${vector.length}, bm25=${bm25.length}, graph=${graph.length}`,
     );

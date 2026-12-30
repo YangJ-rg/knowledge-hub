@@ -1,9 +1,13 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectEntityManager } from '@nestjs/typeorm';
 import { ChatOpenAI } from '@langchain/openai';
 import { randomUUID } from 'node:crypto';
-import { EntityManager, MoreThan } from 'typeorm';
+import { EntityManager, In } from 'typeorm';
+import { isUUID } from 'class-validator';
+import { AuthorizationService } from '../rbac/authorization.service';
+import { evidenceDependencies } from '../chat/qa-sources.service';
+import { QaRecordEntity } from '../chat/entities/qa-record.entity';
 import {
   CONVERSATION_CONTEXT_CONFIG_NAMESPACE,
   type ConversationContextConfig,
@@ -38,6 +42,7 @@ import {
 export interface PreparedConversationContext {
   text: string;
   standaloneQuery: string;
+  checkDocumentEvidence?: () => Promise<boolean>;
   stats: {
     enabled: boolean;
     budgetChecked?: boolean;
@@ -64,12 +69,14 @@ export interface ConversationContextLifecycleOptions {
   additionalQueryContext?: string;
   skipRewrite?: boolean;
   signal?: AbortSignal;
+  user?: { userId?: string | null; teamIds?: string[] };
 }
 
 interface ContextState {
   snapshot: ChatContextSnapshotEntity | null;
   messages: ChatMessageEntity[];
   estimatedTokens: number;
+  documentIds: string[];
 }
 
 @Injectable()
@@ -84,6 +91,7 @@ export class ConversationContextService {
     private readonly em: EntityManager,
     configService: ConfigService,
     private readonly langfuse: LangfuseService,
+    @Optional() private readonly authorization?: AuthorizationService,
   ) {
     const contextConfig = configService.get<ConversationContextConfig>(
       CONVERSATION_CONTEXT_CONFIG_NAMESPACE,
@@ -111,9 +119,10 @@ export class ConversationContextService {
     const state = await this.langfuse.span(
       'conversation.context.load',
       { input: { sessionId, query: normalizedQuery } },
-      () => this.loadState(sessionId),
+      () => this.loadState(sessionId, lifecycle.user),
       'retriever',
     );
+    const checkDocumentEvidence = () => this.canUseHistory(state.documentIds, lifecycle.user);
     const assembled = this.assembleContext(state, normalizedQuery);
     const rewriteContext = [
       assembled.text,
@@ -134,14 +143,18 @@ export class ConversationContextService {
         },
       },
       () =>
-        lifecycle.skipRewrite
+        (lifecycle.skipRewrite
           ? Promise.resolve({ query: normalizedQuery, changed: false })
-          : this.rewriteQuery(normalizedQuery, rewriteContext),
+          : checkDocumentEvidence().then((allowed) =>
+              allowed ? this.rewriteQuery(normalizedQuery, rewriteContext)
+                : { query: normalizedQuery, changed: false })),
+
       'chain',
     );
 
     return {
       text: assembled.text,
+      checkDocumentEvidence,
       standaloneQuery: rewritten.query,
       stats: {
         enabled: true,
@@ -165,7 +178,7 @@ export class ConversationContextService {
     lifecycle: ConversationContextLifecycleOptions = {},
   ): Promise<string> {
     if (!this.config.enabled) return '';
-    let state = await this.loadState(sessionId);
+    let state = await this.loadState(sessionId, lifecycle.user);
     if (this.llm && state.messages.length > this.recentMessageLimit) {
       this.notifyCompression(lifecycle, {
         phase: 'started',
@@ -182,6 +195,7 @@ export class ConversationContextService {
             state,
             maxHistoryTokens,
             lifecycle.signal,
+            () => this.canUseHistory(state.documentIds, lifecycle.user),
           ),
         'chain',
       );
@@ -189,25 +203,60 @@ export class ConversationContextService {
         phase: compacted ? 'completed' : 'failed',
         reason: 'prompt_budget',
       });
-      if (compacted) state = await this.loadState(sessionId);
+      if (compacted) state = await this.loadState(sessionId, lifecycle.user);
     }
     return this.assembleContext(state, '', maxHistoryTokens).text;
   }
 
-  private async loadState(sessionId: string): Promise<ContextState> {
+  private async canUseHistory(ids: string[], user?: ConversationContextLifecycleOptions['user']) {
+    if (!ids.length) return true;
+    const allowed = await this.authorization?.readableDocumentIds(ids, user, 'read');
+    return ids.every((id) => allowed?.has(id));
+  }
+
+  private async loadState(
+    sessionId: string, user?: ConversationContextLifecycleOptions['user'],
+  ): Promise<ContextState> {
+    if (!user?.userId) return { snapshot: null, messages: [], estimatedTokens: 0, documentIds: [] };
+    const session = { id: sessionId, userId: user.userId, deleted: false };
     const snapshot = await this.em.findOne(ChatContextSnapshotEntity, {
-      where: { sessionId },
+      where: { sessionId, session },
       order: { version: 'DESC' },
     });
-    const coveredThroughSequence = snapshot?.coveredThroughSequence ?? 0;
     const messages = await this.em.find(ChatMessageEntity, {
-      where: {
-        sessionId,
-        sequenceNo: MoreThan(coveredThroughSequence),
-      },
+      where: { sessionId, session },
       order: { sequenceNo: 'ASC' },
     });
-    return { snapshot, messages, estimatedTokens: 0 };
+    const safeHistory = () => ({
+      snapshot: null, messages: messages.filter((message) => message.role === ChatMessageRole.User),
+      estimatedTokens: 0, documentIds: [],
+    });
+    try {
+      const assistants = messages.filter((message) => message.role === ChatMessageRole.Assistant);
+      const documents = assistants.flatMap((message) => evidenceDependencies(message).documents);
+      const refs = assistants.flatMap((message) =>
+        typeof message.metadata?.qaRecordId === 'string' ? [message.metadata.qaRecordId] : [],
+      );
+      if (refs.some((id) => !isUUID(id))) return safeHistory();
+      if (refs.length) {
+        const records = await this.em.find(QaRecordEntity, {
+          where: { id: In([...new Set(refs)]), sessionId },
+          select: { id: true, citations: true },
+        });
+        if (records.length !== new Set(refs).size) return safeHistory();
+        documents.push(...records.flatMap((record) => (record.citations ?? []).map((citation) => citation.documentId)));
+      }
+      const ids = [...new Set(documents)];
+      // A summary and later replies can paraphrase earlier evidence without copying its citations.
+      if (!(await this.canUseHistory(ids, user))) return safeHistory();
+      return {
+        snapshot,
+        messages: messages.filter((message) => message.sequenceNo > (snapshot?.coveredThroughSequence ?? 0)),
+        estimatedTokens: 0, documentIds: ids,
+      };
+    } catch {
+      return safeHistory();
+    }
   }
 
   private notifyCompression(
@@ -227,6 +276,7 @@ export class ConversationContextService {
     state: ContextState,
     targetTokens: number,
     signal?: AbortSignal,
+    checkDocumentEvidence?: () => Promise<boolean>,
   ) {
     if (!this.llm) return false;
     const compactable = state.messages.slice(0, -this.recentMessageLimit);
@@ -258,6 +308,7 @@ export class ConversationContextService {
           this.budget.inputLimit - overhead - 128,
         );
         if (!chunk) return false;
+        if (checkDocumentEvidence && !(await checkDocumentEvidence())) return false;
         const parsed =
           await invokeStructuredPrompt<ConversationSummaryStructuredOutput>(
             this.llm,

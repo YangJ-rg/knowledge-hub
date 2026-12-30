@@ -10,6 +10,7 @@ export interface ShortTermMemoryItem {
   confidence: number;
   sourceTurnId?: string;
   sourceMessageIds: string[];
+  explicit?: boolean;
   sourceSequence: number;
   createdAt: string;
   updatedAt: string;
@@ -30,6 +31,7 @@ export interface ShortTermMemoryExtractionInput {
   answer: string;
   turnId?: string;
   sourceMessageIds?: string[];
+  explicit?: boolean;
   sourceSequence?: number;
 }
 

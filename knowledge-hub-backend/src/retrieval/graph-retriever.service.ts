@@ -1,8 +1,5 @@
 import { analyze, factQuery, type Fact } from '../graph/graph-analysis';
-import { Injectable, Logger } from '@nestjs/common';
-import { InjectEntityManager } from '@nestjs/typeorm';
-import { EntityManager, In } from 'typeorm';
-import { DocumentEntity } from '../document/entities/document.entity';
+import { Injectable } from '@nestjs/common';
 import { AuthorizationService } from '../rbac/authorization.service';
 import neo4j from 'neo4j-driver';
 import { Neo4jService } from '../graph/neo4j.service';
@@ -13,11 +10,8 @@ import {
 
 @Injectable()
 export class GraphRetrieverService {
-  private readonly logger = new Logger(GraphRetrieverService.name);
-
   constructor(
     private readonly neo4j: Neo4jService,
-    @InjectEntityManager() private readonly em: EntityManager,
     private readonly authorization: AuthorizationService,
   ) {}
 
@@ -227,20 +221,7 @@ export class GraphRetrieverService {
   }
 
   private async authorizedDocuments(documentIds: string[], user?: RetrievalUserContext) {
-    const ids = [...new Set(documentIds.filter(Boolean))];
-    if (!ids.length) return new Set<string>();
-    try {
-      const context = await this.authorization.resolveRetrievalContext(user?.userId, user?.teamIds, true);
-      const docs = await this.em.find(DocumentEntity, {
-        where: { id: In(ids), deleted: false },
-      });
-      return new Set(docs
-        .filter((doc) => this.authorization.canAccessDocument(doc, 'search', context))
-        .map((doc) => doc.id));
-    } catch {
-      this.logger.warn('无法核验当前文档权限，已舍弃图谱证据');
-      return new Set<string>();
-    }
+    return this.authorization.readableDocumentIds(documentIds, user);
   }
 
   private extractKeywords(query: string) {

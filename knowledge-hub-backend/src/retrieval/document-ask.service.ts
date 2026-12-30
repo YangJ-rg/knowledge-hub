@@ -219,7 +219,10 @@ export class DocumentAskService {
         ),
       'retriever',
     );
-    const answerRetrieval = this.withAnswerQuery(retrieval, originalQuery);
+    const answerRetrieval = this.withAnswerQuery({
+      ...retrieval,
+      results: await this.retrievalService.filterCurrentEvidence(retrieval.results, dto),
+    }, originalQuery);
     const context = this.langfuse.span(
       'answer.context_build',
       {
@@ -249,11 +252,13 @@ export class DocumentAskService {
       },
       () =>
         this.answerGeneration.generateDetailed(answerRetrieval.query, context, {
+          checkDocumentEvidence: (items) => this.retrievalService.mayUseEvidence(items, dto),
           memoryContext,
           skillInstructions: dto.skillInstructions,
         }),
     );
-    const answer = generated.text;
+    const evidenceCurrent = await this.retrievalService.mayUseEvidence(context.citations, dto);
+    const answer = evidenceCurrent ? generated.text : '当前知识库证据不足，无法可靠回答该问题。';
     const answerInsufficient = this.answerIndicatesInsufficient(answer);
     const citations = answerInsufficient ? [] : context.citations;
 
@@ -446,10 +451,15 @@ export class DocumentAskService {
               originalQuery,
               {
                 onCompressionStatus: onContextCompressionStatus,
+                user: dto,
                 additionalQueryContext: shortTermMemoryContext,
                 skipRewrite,
               },
             );
+            if (!(await conversation.checkDocumentEvidence?.() ?? true)) {
+              conversation.text = '';
+              conversation.standaloneQuery = originalQuery;
+            }
             const routingQuery = skipRewrite
               ? originalQuery
               : conversation.standaloneQuery || originalQuery;
@@ -501,6 +511,7 @@ export class DocumentAskService {
                 : undefined;
               const multiResponse = await this.multiIntent.runPlan(dto, plan, {
                 ...intentInput,
+                checkHistory: conversation.checkDocumentEvidence,
                 onPreview,
                 sessionId: options.sessionId,
                 pendingQuestionId: options.pendingQuestionId,
@@ -512,6 +523,7 @@ export class DocumentAskService {
                         target,
                         {
                           onCompressionStatus: onContextCompressionStatus,
+                          user: dto,
                           signal: options.abortSignal,
                         },
                       )
@@ -875,6 +887,7 @@ export class DocumentAskService {
                 (onModelPrompt) =>
                   this.answerGeneration.generateGeneralStream(originalQuery, {
                     onModelPrompt,
+                    checkDocumentEvidence: conversation.checkDocumentEvidence,
                     memoryContext,
                     shortTermMemoryContext,
                     conversationContext: conversation.text,
@@ -885,6 +898,7 @@ export class DocumentAskService {
                             target,
                             {
                               onCompressionStatus: onContextCompressionStatus,
+                              user: dto,
                               signal: options.abortSignal,
                             },
                           )
@@ -892,6 +906,7 @@ export class DocumentAskService {
                     abortSignal: options.abortSignal,
                   }),
                 (delta) => {
+                  if (conversation.text) return;
                   if (delta) mark('firstText');
                   answer += delta;
                   writer.write({
@@ -903,7 +918,9 @@ export class DocumentAskService {
                 options.abortSignal,
               );
               this.throwIfAborted(options.abortSignal);
-              answer = generated.text;
+              answer = (await conversation.checkDocumentEvidence?.() ?? true)
+                ? generated.text : '当前知识库证据不足，无法可靠回答该问题。';
+              if (conversation.text) writer.write({ type: 'text-delta', id: textId, delta: answer });
               writer.write({ type: 'text-end', id: textId });
 
               const doneData = this.directResponse(
@@ -1086,7 +1103,10 @@ export class DocumentAskService {
               return;
             }
             const answerRetrieval = this.withAnswerQuery(
-              retrieval,
+              {
+                ...retrieval,
+                results: await this.retrievalService.filterCurrentEvidence(retrieval.results, dto),
+              },
               routingQuery,
             );
             writer.write({
@@ -1127,6 +1147,7 @@ export class DocumentAskService {
             });
 
             let answer = '';
+            const holdForAuthorization = context.citations.length > 0 || Boolean(conversation.text);
             writer.write({ type: 'text-start', id: textId });
 
             const generated = await this.consumeGenerationStream(
@@ -1146,6 +1167,9 @@ export class DocumentAskService {
               },
               (onModelPrompt) =>
                 this.answerGeneration.generateStream(originalQuery, context, {
+                  checkDocumentEvidence: async (items) =>
+                    (await conversation.checkDocumentEvidence?.() ?? true) &&
+                    this.retrievalService.mayUseEvidence(items, dto),
                   onModelPrompt,
                   memoryContext,
                   shortTermMemoryContext,
@@ -1157,6 +1181,7 @@ export class DocumentAskService {
                           target,
                           {
                             onCompressionStatus: onContextCompressionStatus,
+                          user: dto,
                             signal: options.abortSignal,
                           },
                         )
@@ -1164,6 +1189,7 @@ export class DocumentAskService {
                   abortSignal: options.abortSignal,
                 }),
               (delta) => {
+                if (holdForAuthorization) return;
                 if (delta) mark('firstText');
                 answer += delta;
                 writer.write({
@@ -1175,7 +1201,13 @@ export class DocumentAskService {
               options.abortSignal,
             );
             this.throwIfAborted(options.abortSignal);
-            answer = generated.text;
+            const evidenceCurrent = (await conversation.checkDocumentEvidence?.() ?? true) &&
+              await this.retrievalService.mayUseEvidence(context.citations, dto);
+            answer = evidenceCurrent ? generated.text : '当前知识库证据不足，无法可靠回答该问题。';
+            if (holdForAuthorization) {
+              mark('firstText');
+              writer.write({ type: 'text-delta', id: textId, delta: answer });
+            }
 
             writer.write({ type: 'text-end', id: textId });
             const answerInsufficient = this.answerIndicatesInsufficient(answer);
@@ -1432,6 +1464,7 @@ export class DocumentAskService {
         userId: dto.userId,
         query,
         limit: 5,
+        manualOnly: true,
       });
 
       return this.memoryService.formatForPrompt(memories);
@@ -1451,7 +1484,7 @@ export class DocumentAskService {
         sessionId,
         query,
       });
-      return this.shortTermMemory.formatForPrompt(memories);
+      return this.shortTermMemory.formatForPrompt(memories.filter((item) => item.memory.explicit === true));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.warn(`短时记忆召回失败，已跳过：${message}`);

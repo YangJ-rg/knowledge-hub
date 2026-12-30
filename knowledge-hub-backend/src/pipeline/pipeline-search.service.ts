@@ -23,9 +23,9 @@ export class PipelineSearchService {
     const vector = await this.embeddingService.embed(trimmed);
 
     const context = this.authorization
-      ? await this.authorization.resolveRetrievalContext(userId, teamIds)
+      ? await this.authorization.resolveRetrievalContext(userId, teamIds, true)
       : undefined;
-    return this.vectorIndexService.searchChunksByVector(vector, {
+    const hits = await this.vectorIndexService.searchChunksByVector(vector, {
       k,
       userId: context?.userId,
       teamIds: context?.teamIds,
@@ -33,5 +33,6 @@ export class PipelineSearchService {
       permissionCodes: context?.permissionCodes,
       isSystemAdmin: context?.isSystemAdmin,
     });
+    return await this.authorization?.filterReadableDocumentEvidence(hits, { userId, teamIds }) ?? [];
   }
 }

@@ -233,12 +233,13 @@ export class MemoryService {
     userId?: string | null;
     query: string;
     limit?: number;
+    manualOnly?: boolean;
   }): Promise<MemoryRetrievalItem[]> {
     const userId = options.userId?.trim();
     if (!userId) return [];
 
     let mem0Items: MemoryRetrievalItem[] = [];
-    if (this.mem0?.enabled) {
+    if (!options.manualOnly && this.mem0?.enabled) {
       try {
         const results = await this.mem0.search(
           userId,
@@ -273,12 +274,13 @@ export class MemoryService {
     userId?: string | null;
     query: string;
     limit?: number;
+    manualOnly?: boolean;
   }): Promise<MemoryRetrievalItem[]> {
     const userId = options.userId?.trim();
     if (!userId) return [];
 
     const memories = await this.em.find(UserMemoryEntity, {
-      where: { userId, deleted: false },
+      where: { userId, deleted: false, ...(options.manualOnly ? { source: 'manual' } : {}) },
       order: { updatedAt: 'DESC' },
       take: 300,
     });
