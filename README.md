@@ -20,6 +20,8 @@
 
 开始前请按[公开镜像安装指南](deploy/public/registry-rc3/README.md)部署并配置向量模型和回答模型。下方实拍使用合成的 `差旅住宿标准.xlsx` 和 `差旅管理规定.md`，回答由本地模拟模型生成。仓库另附的 `travel-policy.xlsx` 对应独立的上海示例。
 
+> 补充图片为源码候选 `d681e8b` 的真实中文前端，使用合成本地只读接口替身，只展示控件和预设状态。补图未提交写入、后端工具调用或生成 Key。实际结果以原步骤图为准；补图不作为公开 RC3、后端成功或门禁通过的证据。390 像素窄屏下可点击图片，打开原图查看细字。
+
 <a name="upload"></a>
 
 ### 01 上传工作簿
@@ -30,7 +32,7 @@
 
 使用具有 `document:create` 权限的账号进入顶部「知识管理」，选择左侧「我的文档」，点击「文件上传」，选择 Excel 工作簿并提交。实拍使用「差旅资料上传员」账号，上传后列表出现 `差旅住宿标准.xlsx`，文档状态为「草稿」，审核状态为「待审核」，权限范围为「仅本人可见」。
 
-![我的文档中，差旅住宿标准.xlsx 的文档状态为草稿、审核状态为待审核](docs/images/knowledge-hub-demo-01-upload.png)
+[![我的文档中，差旅住宿标准.xlsx 的文档状态为草稿、审核状态为待审核](docs/images/knowledge-hub-demo-01-upload.png)](docs/images/knowledge-hub-demo-01-upload.png)
 
 <a name="review"></a>
 
@@ -42,7 +44,7 @@
 
 切换到具有 `document:review` 权限的账号，进入「知识管理 → 审核工作台」。在文档审核列表中找到待审核的「差旅住宿标准」，可先点击该行的「下载源文件」核查内容，再点击「通过」。实拍使用「差旅资料审核员」账号，工作簿在「已通过」筛选结果中显示为「已通过」。
 
-![审核工作台显示差旅住宿标准已通过](docs/images/knowledge-hub-demo-02-review.png)
+[![审核工作台显示差旅住宿标准已通过](docs/images/knowledge-hub-demo-02-review.png)](docs/images/knowledge-hub-demo-02-review.png)
 
 <a name="publish"></a>
 
@@ -54,7 +56,7 @@
 
 用有 `document:publish` 权限的原上传账号回到「知识管理 → 我的文档」。在工作簿行右侧打开「更多」（…），选择「发布文档」并确认。界面提示「文档已发布」，该行的文档状态变为「已发布」，构建记录列出现「查看详情」。
 
-![我的文档显示工作簿已发布，构建记录可查看详情](docs/images/knowledge-hub-demo-03-publish.png)
+[![我的文档显示工作簿已发布，构建记录可查看详情](docs/images/knowledge-hub-demo-03-publish.png)](docs/images/knowledge-hub-demo-03-publish.png)
 
 <a name="indexing"></a>
 
@@ -66,7 +68,7 @@
 
 用上传账号在「我的文档」找到工作簿，在「构建记录」列点击「查看详情」。等后台构建完成后，实拍中的「全文索引」「向量索引」「知识图谱」均显示「完成」。确认这些状态后再继续查询。
 
-![构建记录展开后显示全文索引、向量索引和知识图谱均已完成](docs/images/knowledge-hub-demo-04-index.png)
+[![构建记录展开后显示全文索引、向量索引和知识图谱均已完成](docs/images/knowledge-hub-demo-04-index.png)](docs/images/knowledge-hub-demo-04-index.png)
 
 <a name="graph-exploration"></a>
 
@@ -77,7 +79,29 @@
 **操作步骤**
 
 1. 使用具有全局图谱查看权限（`graph:global_view`）且能读取示例文档的账号，打开「知识图谱 → 全局图谱」。先用页面顶部的关键词、来源或分类取得子图，再用画布上的「搜索节点」定位当前可见节点。点击节点会高亮其相邻节点及连边。选择「展开邻点」加载当前查询范围内的一跳邻点，已在图中的关系不会重复追加。显示「邻点已展开」且新增 0 条时，先核对邻点是否已经在图中。
-2. 在画布「筛选」中组合选择实体类型和关系类型，核对剩余节点和连边。找不到先前的节点时可「清除筛选」。选中节点后，在「更多」内点击「查看局部」，只看其已加载的一跳邻域；「退出局部」返回当前子图。「全屏」扩大画布，「复位视图」恢复平移和缩放，筛选和路径有各自的清除按钮。
+2. 在画布「筛选」中组合选择实体类型和关系类型，核对剩余节点和连边。找不到先前的节点时可「清除筛选」。
+
+   [![实体与关系类型组合筛选](docs/images/readme-ui/05-graph-combined-filters.png)](docs/images/readme-ui/05-graph-combined-filters.png)
+
+   *实体与关系类型组合筛选。源码候选界面预览，使用本地只读接口替身。中文界面。*
+
+   选中节点后，在「更多」内点击「查看局部」，只看其已加载的一跳邻域；「退出局部」返回当前子图。
+
+   [![银桥枢纽的局部视图与退出入口](docs/images/readme-ui/05-graph-neighborhood.png)](docs/images/readme-ui/05-graph-neighborhood.png)
+
+   *银桥枢纽的局部视图与退出入口。源码候选界面预览，使用本地只读接口替身。中文界面。*
+
+   「全屏」扩大画布。
+
+   [![全屏画布和退出全屏按钮](docs/images/readme-ui/05-graph-fullscreen.png)](docs/images/readme-ui/05-graph-fullscreen.png)
+
+   *全屏画布和退出全屏按钮。源码候选界面预览，使用本地只读接口替身。中文界面。*
+
+   「复位视图」恢复平移和缩放，筛选和路径有各自的清除按钮。
+
+[![展开邻点后的选中节点与连边](docs/images/knowledge-hub-frame-05-graph-expanded.png)](docs/images/knowledge-hub-frame-05-graph-expanded.png)
+
+*展开邻点后的选中节点与连边。 取自已验 GIF 第 05 帧的界面裁图。*
 
 <a name="graph-path"></a>
 
@@ -89,6 +113,10 @@
 
 打开「更多 → 探索路径」，从当前可见节点选择不同的起点和终点，也可在选中节点后用「设为起点」或「设为终点」。例如在有对应投影的合成图谱中，从青岚货港到暮星仓站，经银桥枢纽会高亮两条有向关系。搜索只在当前加载且筛选后可见的子图中按边方向找最短路径。若端点被隐藏或当前子图没有路径，可清除筛选、展开邻点或退出局部；反向关系需要独立存在。
 
+[![两节点之间的有向路径](docs/images/knowledge-hub-frame-06-graph-path.png)](docs/images/knowledge-hub-frame-06-graph-path.png)
+
+*两节点之间的有向路径。 取自已验 GIF 第 06 帧的界面裁图。*
+
 <a name="graph-evidence"></a>
 
 ### 07 打开授权证据
@@ -98,6 +126,14 @@
 **操作步骤**
 
 点击连边、路径中的关系，或在「选择关系」后点击「查看原文」，核对证据抽屉的来源片段。原文需要当前账号具备来源文档读取权限；看不到证据时检查授权和关系是否有来源。打开「更多」导出 PNG 或 SVG，范围为当前视口内可见且经重新授权的子图和标签。若范围或权限变化，重新加载并确认当前视图后再导出。
+
+[![更多菜单中的复位与 PNG/SVG 导出范围](docs/images/readme-ui/07-graph-view-export-controls.png)](docs/images/readme-ui/07-graph-view-export-controls.png)
+
+*更多菜单中的复位与 PNG/SVG 导出范围。源码候选界面预览，使用本地只读接口替身。中文界面。*
+
+[![打开关系证据并查看授权原文](docs/images/knowledge-hub-frame-07-graph-authorized-evidence.png)](docs/images/knowledge-hub-frame-07-graph-authorized-evidence.png)
+
+*打开关系证据并查看授权原文。 取自已验 GIF 第 07 帧的界面裁图。*
 
 <a name="search-demo"></a>
 
@@ -109,7 +145,7 @@
 
 用有搜索权限（`search:module_view`）及文档读取权限的账号点击顶部「智能搜索」，输入 `杭州 住宿限额` 并点击「搜索」。实拍沿用上传账号，返回 5 条结果。首条 `差旅住宿标准.xlsx` 的片段显示了单位「元/人/晚」和杭州的数值 450。
 
-![智能搜索返回 5 条结果，首条工作簿片段显示杭州 450](docs/images/knowledge-hub-demo-06-search.png)
+[![智能搜索返回 5 条结果，首条工作簿片段显示杭州 450](docs/images/knowledge-hub-demo-06-search.png)](docs/images/knowledge-hub-demo-06-search.png)
 
 <a name="qa-demo"></a>
 
@@ -121,7 +157,7 @@
 
 用有 `chat:module_view`（进入问答模块）、`chat:module_use`（发问）及文档读取权限的账号打开「AI智能问答」，点击左侧「新建会话」，在输入框下将「知识范围」设为「文档」。输入「杭州每晚住宿限额是多少？请给出《差旅住宿标准》的依据。」并点击「发送」。实拍沿用上传账号，本地模拟模型回答 **450 元/人/晚**，并显示一条参考来源。
 
-![AI 问答显示杭州住宿限额为每人每晚 450 元，并提供一条引用](docs/images/knowledge-hub-demo-07-answer.png)
+[![AI 问答显示杭州住宿限额为每人每晚 450 元，并提供一条引用](docs/images/knowledge-hub-demo-07-answer.png)](docs/images/knowledge-hub-demo-07-answer.png)
 
 <a name="citation"></a>
 
@@ -133,7 +169,7 @@
 
 用同一问答账号展开答案下的「参考来源 1」，在「差旅住宿标准」来源卡上点击「展开引用」。右侧抽屉的「正文引用」显示工作表「住宿标准」及单元格范围 **A1:C4**。核对表头「住宿限额（元/人/晚）」和高亮的杭州一行，确认合成数据中的限额为 **450 元/人/晚**。
 
-![引用抽屉显示工作表住宿标准的 A1:C4，并高亮含有杭州 450 的证据](docs/images/knowledge-hub-demo-08-citation.png)
+[![引用抽屉显示工作表住宿标准的 A1:C4，并高亮含有杭州 450 的证据](docs/images/knowledge-hub-demo-08-citation.png)](docs/images/knowledge-hub-demo-08-citation.png)
 
 <a name="agent-logs"></a>
 
@@ -143,7 +179,17 @@
 
 **操作步骤**
 
-有 `agent:audit_read` 权限的账号可打开「系统管理 → Agent 日志监控」(`#/system/agent-audit`)。完成合成库存问答后按日期、请求 ID 或会话 ID 找到对应记录，展开详情核对状态、耗时及实际记录的调用步骤。普通账号只看自己的记录；平台管理员可查看该隔离环境的记录。找不到时先清除状态和慢请求过滤，核对登录账号与时段。没有 Langfuse 链接时，仍可查看本地日志；演示中不要导出或展示真实日志。
+有 `agent:audit_read` 权限的账号可打开「系统管理 → Agent 日志监控」(`#/system/agent-audit`)。完成合成库存问答后按日期、请求 ID 或会话 ID 找到对应记录。
+
+[![Agent 日志的日期、请求 ID 与会话 ID 筛选](docs/images/readme-ui/11-agent-filter-controls.png)](docs/images/readme-ui/11-agent-filter-controls.png)
+
+*Agent 日志的日期、请求 ID 与会话 ID 筛选。源码候选界面预览，使用本地只读接口替身。中文界面。*
+
+展开详情核对状态、耗时及实际记录的调用步骤。普通账号只看自己的记录；平台管理员可查看该隔离环境的记录。找不到时先清除状态和慢请求过滤，核对登录账号与时段。没有 Langfuse 链接时，仍可查看本地日志；演示中不要导出或展示真实日志。
+
+[![请求详情中的状态和耗时](docs/images/knowledge-hub-frame-11-agent-audit.png)](docs/images/knowledge-hub-frame-11-agent-audit.png)
+
+*请求详情中的状态和耗时。 合成数据隔离实拍原图。*
 
 <a name="mcp-skill"></a>
 
@@ -153,7 +199,29 @@
 
 **操作步骤**
 
-1. 打开「系统管理 → MCP」(`#/system/mcp`)。点击「添加 MCP 服务」，填写后端可达且已获授权的 Streamable HTTP 服务端点。实拍使用「合成仓库」服务，仅允许只读工具 `warehouse_stock`。本步骤按操作核对权限：查看服务和工具目录需 `mcp:service_read`，新增或编辑服务需 `mcp:service_manage`，发现工具、测试连接和同步工具需 `mcp:service_test`，实际调用工具需 `mcp:service_use`。保存后点击「测试」，再点「同步工具」，核对目录中有一个获准的只读工具。在 AI 问答输入「请调用 warehouse_stock 工具查询演示灯笼库存」。到 Agent 日志打开对应请求详情，查看工具输入及回执，实拍返回合成库存 47 件。测试成功但目录没有工具时，检查同步状态及允许列表。普通用户只管理自己的服务。
+1. 打开「系统管理 → MCP」(`#/system/mcp`)。点击「添加 MCP 服务」，填写后端可达且已获授权的 Streamable HTTP 服务端点。
+
+   [![添加 Streamable HTTP 服务的表单与端点输入](docs/images/readme-ui/12-mcp-add-form.png)](docs/images/readme-ui/12-mcp-add-form.png)
+
+   *添加 Streamable HTTP 服务的表单与端点输入。源码候选界面预览，使用本地只读接口替身。中文界面。*
+
+   实拍使用「合成仓库」服务，仅允许只读工具 `warehouse_stock`。本步骤按操作核对权限：查看服务和工具目录需 `mcp:service_read`，新增或编辑服务需 `mcp:service_manage`，发现工具、测试连接和同步工具需 `mcp:service_test`，实际调用工具需 `mcp:service_use`。
+
+   [![合成服务的只读工具允许列表与保存入口](docs/images/readme-ui/12-mcp-allowlist-form.png)](docs/images/readme-ui/12-mcp-allowlist-form.png)
+
+   *合成服务的只读工具允许列表与保存入口。源码候选界面预览，使用本地只读接口替身。中文界面。*
+
+   保存后点击「测试」，再点「同步工具」，核对目录中有一个获准的只读工具。
+
+   [![合成服务行的测试与同步工具入口](docs/images/readme-ui/12-mcp-test-sync-controls.png)](docs/images/readme-ui/12-mcp-test-sync-controls.png)
+
+   *合成服务行的测试与同步工具入口。源码候选界面预览，使用本地只读接口替身。中文界面。*
+
+   在 AI 问答输入「请调用 warehouse_stock 工具查询演示灯笼库存」。到 Agent 日志打开对应请求详情，查看工具输入及回执，实拍返回合成库存 47 件。测试成功但目录没有工具时，检查同步状态及允许列表。普通用户只管理自己的服务。
+
+[![MCP 工具返回 47 件合成库存](docs/images/knowledge-hub-frame-12-mcp-call.png)](docs/images/knowledge-hub-frame-12-mcp-call.png)
+
+*MCP 工具返回 47 件合成库存。 合成数据隔离实拍原图。*
 
 <a name="skill-workflow"></a>
 
@@ -163,8 +231,24 @@
 
 **操作步骤**
 
-1. 在已验收的本地源码候选中打开「系统管理 → Skill」(`#/system/skills`)，点击「创建 Skill」。以所有者账号新建私有 Skill，绑定可读取的已发布合成库存文档和上一步已获准的 `warehouse_stock`。说明可写「先读取合成库存资料，核对库存时仅调用 warehouse_stock」。保存后确认列表显示草稿、版本 1，最近审计有 `created`。
-2. 用同一所有者账号直接发布新建草稿并确认，检查状态为「已发布」、版本仍为 1，并有 `published` 审计。发布后可选练习：点击列表中的「编辑」，例如调整说明，保存后核对版本增加一次，并产生对应版本的 `updated` 审计。创建、编辑、发布或暂停的业务写入与审计同事务；若审计写失败，刷新确认操作未留下部分状态后，再按原记录重试。
+1. 在已验收的本地源码候选中打开「系统管理 → Skill」(`#/system/skills`)，点击「创建 Skill」。以所有者账号新建私有 Skill，绑定可读取的已发布合成库存文档和上一步已获准的 `warehouse_stock`。说明可写「先读取合成库存资料，核对库存时仅调用 warehouse_stock」。
+
+   [![创建私有 Skill 并绑定演示文档和工具](docs/images/readme-ui/13-skill-create-form.png)](docs/images/readme-ui/13-skill-create-form.png)
+
+   *创建私有 Skill 并绑定演示文档和工具。源码候选界面预览，使用本地只读接口替身。中文界面。*
+
+   保存后确认列表显示草稿、版本 1，最近审计有 `created`。
+2. 用同一所有者账号直接发布新建草稿并确认，检查状态为「已发布」、版本仍为 1，并有 `published` 审计。发布后可选练习：点击列表中的「编辑」，例如调整说明。
+
+   [![编辑 Skill 表单中的说明、文档和工具绑定](docs/images/readme-ui/13-skill-edit-form.png)](docs/images/readme-ui/13-skill-edit-form.png)
+
+   *编辑 Skill 表单中的说明、文档和工具绑定。源码候选界面预览，使用本地只读接口替身。中文界面。*
+
+   保存后核对版本增加一次，并产生对应版本的 `updated` 审计。创建、编辑、发布或暂停的业务写入与审计同事务；若审计写失败，刷新确认操作未留下部分状态后，再按原记录重试。
+
+[![Skill 版本 1 已发布](docs/images/knowledge-hub-frame-13-skill-published.png)](docs/images/knowledge-hub-frame-13-skill-published.png)
+
+*Skill 版本 1 已发布。 取自已验 GIF 第 13 帧的界面裁图。*
 
 <a name="skill-invoke"></a>
 
@@ -180,6 +264,10 @@
 
 Skill 只编排已授权的文档、工具和回答规则，不能执行用户上传的脚本。即使把 Skill 设为公开，调用仍受文档 ACL 和 MCP 服务及工具权限约束；记忆写入默认关闭。
 
+[![问答选择 Skill 并展示工具回执](docs/images/knowledge-hub-frame-14-skill-call.png)](docs/images/knowledge-hub-frame-14-skill-call.png)
+
+*问答选择 Skill 并展示工具回执。 取自已验 GIF 第 14 帧的界面裁图。*
+
 <a name="quality-evaluation"></a>
 
 ### 15 查看质量评估结果
@@ -189,8 +277,26 @@ Skill 只编排已授权的文档、工具和回答规则，不能执行用户�
 **操作步骤**
 
 1. 从顶部「质量评估」(`#/evaluation`) 新建实验。使用具有 `evaluation:module_view` 权限的账号。评估接口的读取、编辑和运行权限在当前实现中归到该模块权限，资源仍按归属检查。普通用户只能访问和操作自己的实验及其运行记录，系统管理员可访问其他用户的实验与运行记录。准备隔离的 Langfuse 项目和可检索的演示文档。公开 RC3 安装默认关闭 Langfuse，需在隔离评估环境由维护者启用并配置后再继续同步和运行。
-2. 添加启用的测试用例，问题填「Fictional Lantern KH151 的库存 Quantity 是多少？」。该用例通过文档知识库检索库存，参考答案填「47 件」，答案关键词填 `47`，期望文档填 `synthetic-stock`（使用同一夹具时）或实际发布的合成文档标题。保存后点击「同步到 Langfuse Dataset」，同步完成再运行实验。
+
+   [![质量评估的新建实验表单](docs/images/readme-ui/15-evaluation-experiment-form.png)](docs/images/readme-ui/15-evaluation-experiment-form.png)
+
+   *质量评估的新建实验表单。源码候选界面预览，使用本地只读接口替身。中文界面。*
+2. 添加启用的测试用例，问题填「Fictional Lantern KH151 的库存 Quantity 是多少？」。该用例通过文档知识库检索库存，参考答案填「47 件」，答案关键词填 `47`，期望文档填 `synthetic-stock`（使用同一夹具时）或实际发布的合成文档标题。
+
+   [![启用的库存用例与参考答案、关键词和预期文档](docs/images/readme-ui/15-evaluation-case-form.png)](docs/images/readme-ui/15-evaluation-case-form.png)
+
+   *启用的库存用例与参考答案、关键词和预期文档。源码候选界面预览，使用本地只读接口替身。中文界面。*
+
+   保存后点击「同步到 Langfuse Dataset」，同步完成再运行实验。
+
+   [![同步 Dataset 和同步前禁用的运行按钮](docs/images/readme-ui/15-evaluation-sync-run-controls.png)](docs/images/readme-ui/15-evaluation-sync-run-controls.png)
+
+   *同步 Dataset 和同步前禁用的运行按钮。源码候选界面预览，使用本地只读接口替身。中文界面。*
 3. 从运行记录打开详情，查看每题结果、汇总分数和门禁结论。若无法启动，检查同步是否成功、用例是否启用，以及修改用例后是否重新同步；若结果偏低，先检查文档索引和问答账号的读取权限，再检查期望答案与实际返回。
+
+[![模拟评分数据无效，门禁未通过](docs/images/knowledge-hub-frame-15-evaluation-result.png)](docs/images/knowledge-hub-frame-15-evaluation-result.png)
+
+*模拟评分数据无效，门禁未通过。 合成数据隔离实拍原图。*
 
 [独立上海工作簿示例](examples/travel-policy.xlsx) · [问题与预期答案](examples/travel-policy.md)
 
@@ -207,7 +313,17 @@ python3 deploy/public/prepare.py --install
 安装器从 [Docker Hub](https://hub.docker.com/r/yangjia8620/knowledge-hub/tags) 匿名拉取公开的 `frontend-1.0.0-rc.3` 和 `backend-1.0.0-rc.3`，均为 `linux/amd64`，并按 [RC3 清单](deploy/public/registry-rc3/release.json)中的 manifest 摘要固定镜像。此方式无需本地构建、Node.js 或开发用 `.env`。旧检出请使用其自带的安装指南。
 
 - **环境**　Linux 或 macOS、Python ≥ 3.9、本机 Docker Linux 引擎（默认上下文使用 Unix socket）、Compose ≥ 2.24。应用为 `linux/amd64`，ARM 需仿真。首次安装需联网获取镜像和 IK 插件。
-- **访问与首管**　打开 [http://127.0.0.1:39830/](http://127.0.0.1:39830/)，注册并激活账号。将下方用户名换成实际账号执行授权，最多等待 60 秒后重新登录，在「AI智能问答 → 模型配置」接入自备的 1024 维向量模型和回答模型。
+- **访问与首管**　打开 [http://127.0.0.1:39830/](http://127.0.0.1:39830/)，注册并激活账号。
+
+[![源码候选的注册表单，字段为空](docs/images/readme-ui/candidate-register.png)](docs/images/readme-ui/candidate-register.png)
+
+*源码候选的注册表单，字段为空。源码候选界面预览，使用本地只读接口替身。中文界面。*
+
+将下方用户名换成实际账号执行授权，最多等待 60 秒后重新登录，在「AI智能问答 → 模型配置」接入自备的 1024 维向量模型和回答模型。
+
+[![源码候选的回答与向量模型配置，密钥为空](docs/images/readme-ui/candidate-model-config.png)](docs/images/readme-ui/candidate-model-config.png)
+
+*源码候选的回答与向量模型配置，密钥为空。源码候选界面预览，使用本地只读接口替身。中文界面。*
 
 ```sh
 cd "$HOME/knowledge-hub-rc3" && python3 install.py --admin 已注册用户名
@@ -358,7 +474,13 @@ MCP_SERVER_ENABLED=true
 MCP_PUBLIC_BASE_URL=https://knowledge.example.com
 ```
 
-在“系统管理 > MCP 应用发布”中创建应用后，选择至少一篇有权访问的文档；可选地绑定自己配置、已连接、可信且满足服务级 `allowedTools` / `blockedTools` 工具边界的外部工具。发布并生成 API Key 后，外部客户端使用列表中的完整 Endpoint 和 Key 调用：
+在“系统管理 > MCP 应用发布”中创建应用后，选择至少一篇有权访问的文档；可选地绑定自己配置、已连接、可信且满足服务级 `allowedTools` / `blockedTools` 工具边界的外部工具。
+
+[![MCP 应用创建表单与合成文档、工具绑定](docs/images/readme-ui/mcp-app-create-form.png)](docs/images/readme-ui/mcp-app-create-form.png)
+
+*MCP 应用创建表单与合成文档、工具绑定。源码候选界面预览，使用本地只读接口替身。中文界面。*
+
+发布并生成 API Key 后，外部客户端使用列表中的完整 Endpoint 和 Key 调用：
 
 ```http
 POST https://knowledge.example.com/mcp/apps/product-support
@@ -366,6 +488,14 @@ X-API-Key: khmcp_...
 ```
 
 也可使用 `Authorization: Bearer khmcp_...`。Key 只在生成时展示一次，后端只保存其哈希；暂停应用会立即拒绝外部调用，重新发布后未撤销的 Key 可以继续使用。应用调用审计会记录工具、状态和耗时，但不会保存 Key 明文。
+
+[![合成应用列表的生成 Key 和暂停入口，未生成 Key](docs/images/readme-ui/mcp-app-key-pause-controls.png)](docs/images/readme-ui/mcp-app-key-pause-controls.png)
+
+*合成应用列表的生成 Key 和暂停入口，未生成 Key。源码候选界面预览，使用本地只读接口替身。中文界面。*
+
+[![夹具中已发布和暂停状态及发布入口](docs/images/readme-ui/mcp-app-publish-republish-controls.png)](docs/images/readme-ui/mcp-app-publish-republish-controls.png)
+
+*夹具中已发布和暂停状态及发布入口。源码候选界面预览，使用本地只读接口替身。中文界面。*
 
 更换域名时，仅修改 `MCP_PUBLIC_BASE_URL` 并重启后端、刷新应用列表即可。应用标识、资源绑定和 API Key 无需修改；同时应确保新域名的反向代理将 `/mcp/apps/*` 转发到后端，并且使用 HTTPS。历史部署若已设置 `MCP_BASE_URL`，仍可作为兼容别名读取，但新部署建议统一使用 `MCP_PUBLIC_BASE_URL`。
 
